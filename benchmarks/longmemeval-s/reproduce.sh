@@ -34,13 +34,15 @@ echo "Reader: Opus 4.7 (hard categories) + Sonnet 4.5 (rest)"
 echo "Judge:  Sonnet 4.5 (strict)"
 echo ""
 
+# --rerank takes a provider name. --reader-model sets the default reader; the harness
+# routes the hard categories to Opus 4.7 itself. The judge model is fixed in the
+# harness (JUDGE_MODEL), so there is no judge flag.
 cd misc/scripts
 exec npx tsx longmemeval-benchmark.ts \
   --variant s \
   --run-id "$RUN_ID" \
   --skip-cleanup \
-  --rerank \
+  --rerank voyage \
   --concurrency 4 \
   --batch-sleep 1500 \
-  --reader claude-sonnet-4-5-20250929 \
-  --judge claude-sonnet-4-5-20250929
+  --reader-model claude-sonnet-4-5-20250929

@@ -2,7 +2,7 @@
 
 Headline: **85.0% (425 / 500)** on LongMemEval-S, judged by `claude-sonnet-4-5-20250929`.
 
-LongMemEval (Wu et al., ICLR 2025 — [arXiv 2410.10813](https://arxiv.org/abs/2410.10813)) is a 500-question benchmark for long-term memory in chat assistants. The S variant uses single long sessions per question. We run the official cleaned dataset (`xiaowu0162/longmemeval-cleaned` on HuggingFace) end-to-end through Clude: seed every conversation as memories, retrieve, read, answer, judge.
+LongMemEval (Wu et al., ICLR 2025 — [arXiv 2410.10813](https://arxiv.org/abs/2410.10813)) is a 500-question benchmark for long-term memory in chat assistants. The S variant gives each question a chat history of roughly 115k tokens (about 40 sessions). We run the official cleaned dataset (`xiaowu0162/longmemeval-cleaned` on HuggingFace) end-to-end through Clude: seed every conversation as memories, retrieve, read, answer, judge.
 
 Per-question outputs are in [`results.json`](./results.json) so you can audit or rejudge them yourself.
 
@@ -29,7 +29,7 @@ We judge with `claude-sonnet-4-5-20250929`, which is stricter than the GPT-4o ju
 ### Requirements
 
 - Node.js 22.x, pnpm
-- API keys: `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (Supabase project with pgvector and the migrations from `/migrations/` applied)
+- API keys: `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (Supabase project with pgvector and the migrations from [`packages/database/migrations/`](../../packages/database/migrations/) applied)
 
 ### Steps
 
@@ -51,12 +51,13 @@ npx tsx longmemeval-benchmark.ts \
   --variant s \
   --run-id "my-run-$(date -u +%Y%m%dT%H%M)" \
   --skip-cleanup \
-  --rerank \
+  --rerank voyage \
   --concurrency 4 \
   --batch-sleep 1500 \
-  --reader claude-sonnet-4-5-20250929 \
-  --judge claude-sonnet-4-5-20250929
+  --reader-model claude-sonnet-4-5-20250929
 ```
+
+`--reader-model` sets the default reader; the harness routes the harder categories to Opus 4.7 on its own (see Methodology). The judge model is fixed in the harness (`JUDGE_MODEL`), so there is no judge flag. [`reproduce.sh`](./reproduce.sh) wraps the same command.
 
 Results land at `misc/scripts/.longmemeval-cache/results_s.json`.
 
@@ -81,6 +82,8 @@ The full pipeline lives in [`misc/scripts/longmemeval-benchmark.ts`](../../misc/
 ## Methodology notes (important)
 
 **Seed a fresh wallet for every comparison run.** Reading from a seeded wallet mutates its retrieval state — recall updates `last_accessed` timestamps, link-strengthening boosts (Hebbian), and dream/reflection cycle outputs all accumulate. We measured **+2.6pp** of aggregate score drift on the same code by reusing a wallet across 5 prior runs vs. seeding a clean one. If you're A/B-testing code changes, isolate each variant on its own `--run-id`.
+
+**There is a second LongMemEval-S results file in this repo, and it is not this run.** [`misc/scripts/.longmemeval-cache/results_s.json`](../../misc/scripts/.longmemeval-cache/results_s.json) holds a later regression-gate run (2026-07-04, 414/499 = 83.0%) on a reused, already-seeded wallet with all feature flags off ([#371](https://github.com/sebbsssss/clude/pull/371)). A reused wallet is not comparable to a fresh one, for the reason above, so the fresh-wallet run in this folder is the published number. A reproduce run writes its output to that same cache path.
 
 **The 76.7% evidence hit rate on SS-Preference is a known retrieval gap** — preference questions sometimes ask about topics the user mentioned in passing across multiple sessions. The reader does what it can with partial recall.
 
