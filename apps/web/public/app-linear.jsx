@@ -28,7 +28,7 @@ function Nav() {
               <span className="nav-brand-word">Clude</span>
             </a>
             <div className="nav-links">
-              <a href="#hallucination" className="nav-link">Accuracy</a>
+              <a href="#benchmark" className="nav-link">Accuracy</a>
               <a href="#compaction" className="nav-link">Compaction</a>
               <a href="#scale" className="nav-link">Scale</a>
               <a href="#how" className="nav-link">How it works</a>
@@ -66,7 +66,7 @@ function Hero() {
             <a href="#get-started" className="btn btn-primary btn-lg">Install @clude/sdk <span className="arr">→</span></a>
             <a href="#how" className="btn btn-ghost btn-lg">See how it works</a>
           </div>
-          <div className="hero-meta"><b>2% hallucination rate.</b> Grounded or abstain. Never fabricate. Open source, local-first.</div>
+          <div className="hero-meta"><b>85.0% on LongMemEval-S (425/500).</b> Open source, local-first.</div>
         </div>
         <div className="hero-mockup">
           <ChatMockup />
@@ -92,22 +92,22 @@ function Trusted() {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// HALLUCINATION BAND — 2%, front & centre
+// BENCHMARK BAND — LongMemEval-S accuracy, figures from benchmarks/longmemeval-s
 // ────────────────────────────────────────────────────────────────────────────
-function HallucinationBand() {
+function BenchmarkBand() {
   const steps = [
-  { n: "01", h: "Ingest", p: "Facts are written into Clude's memory once, each typed, embedded, and verifiable. Nothing is invented at answer time." },
-  { n: "02", h: "Recall", p: "At question time, hybrid vector + keyword recall surfaces only the few memories that actually answer the question." },
-  { n: "03", h: "Ground", p: "The model answers from what it found, or says “I don't know” when recall comes back empty. It never guesses." }];
+  { n: "01", h: "Seed", p: "Every benchmark conversation is written into Clude as typed, embedded memories." },
+  { n: "02", h: "Recall", p: "For each question, hybrid vector + keyword recall and a reranker pick the memories the reader sees." },
+  { n: "03", h: "Answer and judge", p: "A reader model answers from those memories. Claude Sonnet 4.5 grades each answer against the gold answer." }];
   return (
-    <section className="halluc" id="hallucination">
+    <section className="halluc" id="benchmark">
       <div className="container">
-        <div className="eyebrow-row"><span className="eyebrow-pill brand"><span className="dot" />Trust the output</span></div>
-        <div className="halluc-cap">Hallucination rate · HaluMem benchmark</div>
-        <div className="halluc-figure"><span className="halluc-num" data-count data-to="2" data-dec="0" data-display="2">2</span><span className="pct">%</span></div>
-        <h2 className="halluc-h">Grounded or abstain. <em>Never fabricate.</em></h2>
+        <div className="eyebrow-row"><span className="eyebrow-pill brand"><span className="dot" />Benchmarked in the open</span></div>
+        <div className="halluc-cap">Accuracy · LongMemEval-S benchmark</div>
+        <div className="halluc-figure"><span className="halluc-num" data-count data-to="85.0" data-dec="1" data-display="85.0">85.0</span><span className="pct">%</span></div>
+        <h2 className="halluc-h">425 of 500 questions. <em>Every answer published.</em></h2>
         <p className="halluc-sub">
-          Clude answers from verified memory, or says "I don't know." No guessing, no confident wrong answers. The lowest hallucination rate of any open memory system, by 7.8×.
+          85.0% on LongMemEval-S (425/500). Reproducible: the harness, per-question outputs, and judge model ship <a href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>in the repo</a>.
         </p>
         <div className="halluc-steps">
           {steps.map((s) =>
@@ -481,7 +481,7 @@ function Footer() {
   const cols = [
   { h: "Product", links: [["SDK", "#"], ["MCP Server", "#"], ["Dashboard", "/dashboard"], ["CLI", "#"], ["Cloud", "#"]] },
   { h: "Developers", links: [["Docs", "/docs"], ["API Reference", "#"], ["Examples", "#"], ["GitHub ↗", "https://github.com/sebbsssss/clude"], ["Changelog", "#"]] },
-  { h: "Research", links: [["HaluMem Benchmark", "#"], ["Architecture", "#"], ["Memory Spec", "#"], ["Blog", "#"]] },
+  { h: "Research", links: [["LongMemEval-S Benchmark", "https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s"], ["Architecture", "#"], ["Memory Spec", "#"], ["Blog", "#"]] },
   { h: "Company", links: [["About", "#"], ["Careers", "#"], ["Privacy", "/privacy"], ["X ↗", "https://x.com/cludeproject"]] }];
   return (
     <footer className="footer">
@@ -524,7 +524,7 @@ function AppLinear() {
       <Nav />
       <Hero />
       <Trusted />
-      <HallucinationBand />
+      <BenchmarkBand />
       <CompactionSection />
       <ScaleProof />
       <Problem />

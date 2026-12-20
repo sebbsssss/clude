@@ -339,6 +339,6 @@ Memories are nodes; bonds are typed weighted edges: `causes` (1.0), `supports` (
 - Agent install guide: https://clude.io/install
 - npm: https://www.npmjs.com/package/@clude/sdk
 - GitHub: https://github.com/sebbsssss/clude
-- Benchmark: https://clude.io/benchmark
+- Benchmark: https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s
 - Dashboard: https://clude.io/dashboard
 - License: MIT

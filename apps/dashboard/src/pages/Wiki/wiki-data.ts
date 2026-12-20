@@ -113,7 +113,7 @@ export const TOPICS: Topic[] = [
   { id: 'agent-loops',      name: 'Agent Loops',                 cluster: 'architecture', color: '#2244FF', count: 18, summary: "How the agent's plan→act→reflect cycle accumulates state across runs." },
   { id: 'user-frustrations',name: 'User Frustrations',           cluster: 'product',      color: '#10B981', count: 12, summary: "Recurring complaints from the developer's own session logs and Cludebot's 1-line postmortems." },
   { id: 'billing-design',   name: 'Billing Model',               cluster: 'product',      color: '#10B981', count: 9,  summary: 'Per-token vs per-memory; the founder vs CTO tension surfaced across three threads.' },
-  { id: 'halumem-bench',    name: 'HaluMem Benchmark',           cluster: 'research',     color: '#F59E0B', count: 31, summary: '1.96% hallucination, run methodology, and where the next-best system breaks.' },
+  { id: 'longmemeval-bench', name: 'LongMemEval-S Benchmark',    cluster: 'research',     color: '#F59E0B', count: 31, summary: '85.0% on LongMemEval-S (425/500), run methodology, and the single-session preference gap.' },
   { id: 'stanford-agents',  name: 'Stanford Generative Agents',  cluster: 'research',     color: '#F59E0B', count: 7,  summary: "Notes from re-reading the paper; what mapped onto Clude's design and what didn't." },
   { id: 'founder-burnout',  name: 'Founder Burnout',             cluster: 'self',         color: '#8B5CF6', count: 5,  summary: 'Personal — the agent has noticed three Friday-night patterns. Tagged self_model so it survives consolidation.' },
   { id: 'shipping-rituals', name: 'Shipping Rituals',            cluster: 'self',         color: '#8B5CF6', count: 8,  summary: 'What you do before/after every ship; the agent has started suggesting these unprompted.' },
@@ -124,7 +124,7 @@ export const ENTITIES: Entity[] = [
   { id: 'anya',           name: 'Anya',           kind: 'person',  cluster: 'product',      color: '#10B981' },
   { id: 'cludebot',       name: '@Cludebot',      kind: 'agent',   cluster: 'architecture', color: '#2244FF' },
   { id: 'research-agent', name: 'research-agent', kind: 'agent',   cluster: 'architecture', color: '#2244FF' },
-  { id: 'halumem',        name: 'HaluMem',        kind: 'project', cluster: 'research',     color: '#F59E0B' },
+  { id: 'longmemeval',    name: 'LongMemEval',    kind: 'project', cluster: 'research',     color: '#F59E0B' },
   { id: 'memgpt',         name: 'MemGPT/Letta',   kind: 'project', cluster: 'research',     color: '#F59E0B' },
   { id: 'claude-code',    name: 'Claude Code',    kind: 'tool',    cluster: 'architecture', color: '#2244FF' },
 ];
@@ -153,9 +153,9 @@ export const FRAGMENTS: Fragment[] = [
   },
   {
     id: 'f-004', source: '@Cludebot', actor: 'agent', time: '2h ago', status: 'synthesized',
-    raw: 'halumem run #847 done. 1.96%. next best (mem0): 15.2%. i think this is the lead number for any deck.',
-    reframed: 'HaluMem run #847 complete: Clude 1.96% hallucination, next best 15.2% (Mem0). This delta — ~7.7× — is the headline metric for the pitch deck and the SDK README.',
-    topic: 'halumem-bench',
+    raw: 'longmemeval-s run done. 425/500, 85.0%. per-question outputs are in the repo. this is the number to lead with.',
+    reframed: 'LongMemEval-S run complete: 85.0% (425/500), judged by Claude Sonnet 4.5. The harness and per-question outputs ship in the repo, so this is the benchmark number to lead with in the SDK README.',
+    topic: 'longmemeval-bench',
     confidence: 0.97,
   },
   {
@@ -213,7 +213,7 @@ export const WIKI_ARTICLE: Article = {
 
 export const BACKLINKS: Backlink[] = [
   { id: 'agent-loops',       title: 'Agent Loops',                 color: '#2244FF', snip: '…the loop reads decay before deciding to recall…' },
-  { id: 'halumem-bench',     title: 'HaluMem Benchmark',           color: '#F59E0B', snip: '…decay tuning was the dominant factor in the 1.96% number…' },
+  { id: 'longmemeval-bench', title: 'LongMemEval-S Benchmark',     color: '#F59E0B', snip: '…recall updates last_accessed, so every run seeds a fresh wallet…' },
   { id: 'shipping-rituals',  title: 'Shipping Rituals',            color: '#8B5CF6', snip: '…ship-day notes get importance × 1.4 to resist decay…' },
   { id: 'stanford-agents',   title: 'Stanford Generative Agents',  color: '#F59E0B', snip: '…Park et al. reflect, we decay — converging goals…' },
   { id: 'user-frustrations', title: 'User Frustrations',           color: '#10B981', snip: '…Seb has asked about decay rates 3 times this week…' },
@@ -221,7 +221,7 @@ export const BACKLINKS: Backlink[] = [
 
 export const RECENT_EDITS: RecentEdit[] = [
   { icon: '+', text: 'Reframed fragment from <strong>@Cludebot</strong> into <strong>Decay Rates</strong>', time: '12m' },
-  { icon: '↗', text: '<strong>HaluMem Benchmark</strong> linked here as supporting evidence', time: '1h' },
+  { icon: '↗', text: '<strong>LongMemEval-S Benchmark</strong> linked here as supporting evidence', time: '1h' },
   { icon: '⚠', text: 'Contradiction flagged: episodic 7%/day vs old note (5%/day)', time: '2h' },
   { icon: '✓', text: '<strong>Seb</strong> accepted reframe in <strong>Why These Rates</strong>', time: '5h' },
   { icon: '◇', text: '<strong>research-agent</strong> consolidated 4 fragments into this article', time: '1d' },
@@ -233,7 +233,7 @@ export const GRAPH_NODES: GraphNode[] = [
   { id: 'agent-loops',       label: 'Agent Loops',       cluster: 'architecture', x: 600, y: 220, r: 26, weight: 18 },
   { id: 'cludebot',          label: '@Cludebot',         cluster: 'architecture', x: 380, y: 180, r: 18, weight: 14, kind: 'entity' },
   { id: 'research-agent',    label: 'research-agent',    cluster: 'architecture', x: 280, y: 260, r: 18, weight: 11, kind: 'entity' },
-  { id: 'halumem-bench',     label: 'HaluMem',           cluster: 'research',     x: 720, y: 380, r: 34, weight: 31 },
+  { id: 'longmemeval-bench', label: 'LongMemEval-S',     cluster: 'research',     x: 720, y: 380, r: 34, weight: 31 },
   { id: 'stanford-agents',   label: 'Stanford Agents',   cluster: 'research',     x: 820, y: 280, r: 22, weight: 7 },
   { id: 'memgpt',            label: 'MemGPT/Letta',      cluster: 'research',     x: 760, y: 180, r: 18, weight: 9, kind: 'entity' },
   { id: 'user-frustrations', label: 'User Frustrations', cluster: 'product',      x: 360, y: 460, r: 22, weight: 12 },
@@ -246,14 +246,14 @@ export const GRAPH_NODES: GraphNode[] = [
 
 export const GRAPH_EDGES: GraphEdge[] = [
   { source: 'memory-decay',      target: 'agent-loops',       kind: 'supports',    weight: 0.9 },
-  { source: 'memory-decay',      target: 'halumem-bench',     kind: 'supports',    weight: 0.85 },
+  { source: 'memory-decay',      target: 'longmemeval-bench', kind: 'supports',    weight: 0.85 },
   { source: 'memory-decay',      target: 'user-frustrations', kind: 'elaborates',  weight: 0.6 },
   { source: 'memory-decay',      target: 'stanford-agents',   kind: 'relates',     weight: 0.55 },
   { source: 'memory-decay',      target: 'shipping-rituals',  kind: 'relates',     weight: 0.4 },
   { source: 'agent-loops',       target: 'cludebot',          kind: 'relates',     weight: 0.7 },
   { source: 'agent-loops',       target: 'research-agent',    kind: 'relates',     weight: 0.7 },
-  { source: 'halumem-bench',     target: 'stanford-agents',   kind: 'elaborates',  weight: 0.7 },
-  { source: 'halumem-bench',     target: 'memgpt',            kind: 'contradicts', weight: 0.5 },
+  { source: 'longmemeval-bench', target: 'stanford-agents',   kind: 'elaborates',  weight: 0.7 },
+  { source: 'longmemeval-bench', target: 'memgpt',            kind: 'relates',     weight: 0.5 },
   { source: 'stanford-agents',   target: 'memgpt',            kind: 'elaborates',  weight: 0.6 },
   { source: 'user-frustrations', target: 'billing-design',    kind: 'causes',      weight: 0.5 },
   { source: 'billing-design',    target: 'anya',              kind: 'relates',     weight: 0.6 },

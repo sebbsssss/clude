@@ -43,6 +43,21 @@ complete artifact, no gaming):
 | QA correct | 39.6% | Mem0 53% · MemOS 67% |
 | QA omission | 48.6% | — |
 
+> **Correction (2026-12-20): the Field column above mixes two HaluMem metrics.** 0.42% (MemOS) and
+> 0.45% (Mem0) are those systems' *Memory Updating* hallucination rates. On the *Question Answering*
+> hallucination metric, which is what Clude's 11.77% measures, the HaluMem-Medium table in the
+> [MemTensor/HaluMem README](https://github.com/MemTensor/HaluMem) lists MemOS 15.17%, Mem0 19.17%,
+> Mem0-Graph 19.28%, Zep 21.92%, Supermemory 22.24% and Memobase 29.97%. The QA-correct row is on
+> the right metric (Mem0 53.02%, MemOS 67.23%); QA omission for those two is 27.81% and 17.59%.
+> So on QA hallucination Clude's 11.77% is lower than every listed system, but with fewer correct
+> answers than all of them except Memobase (39.6% against 53 to 67%) and more omissions than any
+> of them (48.6% against 17.59 to 34.71%): it abstains more, it does not answer better. The setups
+> also differ (this run used the v1 adapter with its own extraction and answer model), so this is
+> not a like-for-like ranking. The "~0.4% hallucination" attributed to Mem0 and MemOS in §3 is the
+> same Memory Updating figure. Clude's own numbers in this doc are unchanged. None of them is
+> published under `benchmarks/`, so none of them is a public claim (see
+> [`benchmarks/README.md`](../benchmarks/README.md)).
+
 Per-type hallucination: Dynamic-Update 35.6%, Generalization 22.8%, Multi-hop 16.7%, Basic-Fact
 14.9% (Memory-Boundary 2.4% and Memory-Conflict 1.3% are fine — Clude abstains correctly there).
 

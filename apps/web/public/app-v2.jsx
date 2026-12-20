@@ -62,7 +62,7 @@ function Hero() {
             <a href="#how" className="btn btn-ghost btn-lg">See how it works</a>
           </div>
           <div className="hero-meta">
-            <b>2% hallucination rate.</b> Grounded or abstain. Never fabricate. Free, open source, local-first.
+            <b>85.0% on LongMemEval-S (425/500).</b> Free, open source, local-first.
           </div>
         </div>
 
@@ -523,7 +523,7 @@ function Footer() {
           <div className="footer-col">
             <h4>Research</h4>
             <ul>
-              <li><a href="#">HaluMem Benchmark</a></li>
+              <li><a href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener">LongMemEval-S Benchmark</a></li>
               <li><a href="#">Architecture</a></li>
               <li><a href="#">Memory Spec</a></li>
               <li><a href="#">Blog</a></li>
@@ -558,27 +558,27 @@ function Footer() {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// HALLUCINATION BAND — 2%, front & centre, grounded-or-abstain
+// BENCHMARK BAND — LongMemEval-S accuracy, figures from benchmarks/longmemeval-s
 // ────────────────────────────────────────────────────────────────────────────
-function HallucinationBand() {
+function BenchmarkBand() {
   const steps = [
-  { n: "01", h: "Ingest", p: "Facts are written into Clude's memory once, each typed, embedded, and verifiable. Nothing is invented at answer time." },
-  { n: "02", h: "Recall", p: "At question time, hybrid vector + keyword recall surfaces only the few memories that actually answer the question." },
-  { n: "03", h: "Ground", p: "The model answers from what it found, or says \"I don't know\" when recall comes back empty. It never guesses." }];
+  { n: "01", h: "Seed", p: "Every benchmark conversation is written into Clude as typed, embedded memories." },
+  { n: "02", h: "Recall", p: "For each question, hybrid vector + keyword recall and a reranker pick the memories the reader sees." },
+  { n: "03", h: "Answer and judge", p: "A reader model answers from those memories. Claude Sonnet 4.5 grades each answer against the gold answer." }];
 
   return (
-    <section className="halluc" id="hallucination">
+    <section className="halluc" id="benchmark">
       <div className="container">
         <div className="eyebrow-row">
-          <span className="eyebrow-pill brand"><span className="dot" />Trust the output</span>
+          <span className="eyebrow-pill brand"><span className="dot" />Benchmarked in the open</span>
         </div>
-        <div className="halluc-cap">Hallucination rate · HaluMem benchmark</div>
+        <div className="halluc-cap">Accuracy · LongMemEval-S benchmark</div>
         <div className="halluc-figure">
-          <span className="halluc-num">2<span className="pct">%</span></span>
+          <span className="halluc-num">85.0<span className="pct">%</span></span>
         </div>
-        <h2 className="halluc-h">Grounded or abstain. <em>Never fabricate.</em></h2>
+        <h2 className="halluc-h">425 of 500 questions. <em>Every answer published.</em></h2>
         <p className="halluc-sub">
-          Clude answers from verified memory, or says "I don't know." No guessing, no confident wrong answers. The lowest hallucination rate of any open memory system, by 7.8×.
+          85.0% on LongMemEval-S (425/500). Reproducible: the harness, per-question outputs, and judge model ship <a href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>in the repo</a>.
         </p>
         <div className="halluc-steps">
           {steps.map((s) =>
@@ -730,7 +730,7 @@ function AppV2() {
     <div className="page">
       <Nav />
       <Hero />
-      <HallucinationBand />
+      <BenchmarkBand />
       <Problem />
       <Insight />
       <UseCases />

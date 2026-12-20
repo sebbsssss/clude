@@ -1423,7 +1423,7 @@ html { scroll-behavior: smooth; }
 }
 
 /* ============================================================ */
-/* HALLUCINATION BAND — 2% front & centre                    */
+/* BENCHMARK BAND — LongMemEval-S accuracy (.halluc-* classes) */
 /* ============================================================ */
 .halluc {
   background: var(--paper-blue);

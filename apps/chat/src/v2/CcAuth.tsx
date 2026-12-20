@@ -112,18 +112,36 @@ export function CcAuth({
             </h1>
             <p>
               Every model on your terms. Every conversation on your memory. Typed,
-              decay‑aware, portable across agents — and{' '}
+              decay‑aware, portable across agents.{' '}
               <strong style={{ color: 'var(--fg-1)', fontWeight: 600 }}>
-                1.96% hallucination
+                85.0% on LongMemEval-S (425/500).
               </strong>{' '}
-              on HaluMem vs. 15.2% next best.
+              Reproducible: the harness, per-question outputs, and judge model ship{' '}
+              <a
+                href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  color: 'var(--fg-1)',
+                  textDecoration: 'underline',
+                  textDecorationColor: 'var(--line-contrast)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                in the repo
+              </a>
+              .
             </p>
           </div>
 
           <div className="cc-auth__stats">
             <div className="cc-auth__stat">
-              <div className="cc-auth__stat__v cc-auth__stat__v--brand">1.96%</div>
-              <div className="cc-auth__stat__k">halu · halumem</div>
+              <div className="cc-auth__stat__v cc-auth__stat__v--brand">85.0%</div>
+              <div className="cc-auth__stat__k">
+                longmem
+                <wbr />
+                <span style={{ whiteSpace: 'nowrap' }}>eval-s</span>
+              </div>
             </div>
             <div className="cc-auth__stat">
               <div className="cc-auth__stat__v cc-auth__stat__v--good">−78%</div>

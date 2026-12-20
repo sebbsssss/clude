@@ -1,11 +1,11 @@
 /* =========================================================================
    Clude — Linear sections
-   hallucination · scale · problem · insight · usecases · compare · stats
+   benchmark · scale · problem · insight · usecases · compare · stats
    how · testimonials · founder · trust · cta
    ========================================================================= */
 
 /* ============================================================ */
-/* HALLUCINATION BAND — 2%, front & centre                   */
+/* BENCHMARK BAND — LongMemEval-S accuracy (.halluc-* classes) */
 /* ============================================================ */
 .halluc { padding: 128px 0; position: relative; text-align: center; overflow: hidden; }
 .halluc::before {

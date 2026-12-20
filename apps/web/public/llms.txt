@@ -1,6 +1,6 @@
 # Clude
 
-> Cognitive memory for AI agents. Not just storage — synthesis. Clude gives any agent persistent, typed memory with hybrid retrieval (vector + keyword + tags + importance), differential decay, a bond-typed memory graph, and autonomous dream cycles (consolidation, reflection, contradiction resolution). Benchmarked at 1.96% hallucination on HaluMem.
+> Cognitive memory for AI agents. Not just storage — synthesis. Clude gives any agent persistent, typed memory with hybrid retrieval (vector + keyword + tags + importance), differential decay, a bond-typed memory graph, and autonomous dream cycles (consolidation, reflection, contradiction resolution). Benchmarked: 85.0% on LongMemEval-S (425/500). Reproducible: the harness, per-question outputs, and judge model ship [in the repo](https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s).
 
 Three ways to integrate, pick one:
 
@@ -34,6 +34,6 @@ Memory types and daily decay: `episodic` 7% (events), `semantic` 2% (facts/knowl
 
 ## Optional
 
-- [Benchmark](https://clude.io/benchmark): HaluMem hallucination benchmark results and methodology
+- [Benchmark](https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s): LongMemEval-S results (85.0%, 425/500), per-question outputs, methodology, and reproduce script
 - [Compare](https://clude.io/compare): Clude vs other agent memory systems
 - [Memory trace](https://clude.io/trace): Live view of retrieval scoring internals

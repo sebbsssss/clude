@@ -9,7 +9,7 @@ Clude gives any agent persistent, typed memory with hybrid retrieval (vector + k
 
 - **Local-first:** SQLite + local embeddings. Zero API keys, zero network, full semantic search offline.
 - **Hosted:** one API key, no infrastructure — `npx @clude/sdk register`
-- **Benchmarked:** 85.0% on [LongMemEval-S](https://arxiv.org/abs/2410.10813), reproducible — the harness, per-question outputs, and judge model ship [in the repo](https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s). 1.96% hallucination on [HaluMem](https://arxiv.org/abs/2511.03506).
+- **Benchmarked:** 85.0% on [LongMemEval-S](https://arxiv.org/abs/2410.10813) (425/500). Reproducible: the harness, per-question outputs, and judge model ship [in the repo](https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s).
 - **Portable:** export/import memories as JSON, Markdown, ChatGPT, Claude, or Gemini packs.
 
 Works with Claude Code, Claude Desktop, Cursor, and any MCP-compatible runtime.

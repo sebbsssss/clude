@@ -73,12 +73,12 @@ function Hero({ tokensSaved }) {
           </div>
           <div className="hero__signal">
             <div>
-              <strong>2%</strong>
-              HaluMem hallucination
+              <strong>85.0%</strong>
+              LongMemEval-S
             </div>
             <div>
-              <strong>15.2%</strong>
-              Next best system
+              <strong>425/500</strong>
+              Correct answers
             </div>
             <div>
               <strong>0.04ms</strong>
@@ -601,7 +601,7 @@ function Footer() {
             <h4>Resources</h4>
             <ul>
               <li><a href="/docs">Docs</a></li>
-              <li><a href="/benchmark">HaluMem benchmark</a></li>
+              <li><a href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener">LongMemEval-S benchmark ↗</a></li>
               <li><a href="/install">Install</a></li>
               <li><a href="https://github.com/sebbsssss/clude" target="_blank" rel="noopener">GitHub ↗</a></li>
             </ul>
