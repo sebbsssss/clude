@@ -13,7 +13,7 @@
 
 A cognitive memory system. Most memory SDKs store and retrieve. Clude also processes memories over time — decay, consolidation, contradiction resolution, reflection.
 
-- **Benchmarked:** 85.0% on [LongMemEval-S](https://arxiv.org/abs/2410.10813) (425/500). Reproducible: the harness, per-question outputs, and judge model ship [in the repo](https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s).
+- **Benchmarked:** 85.0% on [LongMemEval-S](https://arxiv.org/abs/2410.10813) (425/500). The harness, judge prompt and per-question outputs are published [in the repo](https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s).
 - **Local-first:** SQLite + local embeddings. Zero API keys, zero network, full semantic search offline.
 - **Hosted:** One API key, no infrastructure. `npx @clude/sdk register`
 - **Portable memory:** export/import in JSON, Markdown, ChatGPT, Claude, and Gemini formats. Your memories move between agents, frameworks, and models.

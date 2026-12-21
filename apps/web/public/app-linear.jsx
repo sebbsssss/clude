@@ -96,9 +96,9 @@ function Trusted() {
 // ────────────────────────────────────────────────────────────────────────────
 function BenchmarkBand() {
   const steps = [
-  { n: "01", h: "Seed", p: "Every benchmark conversation is written into Clude as typed, embedded memories." },
-  { n: "02", h: "Recall", p: "For each question, hybrid vector + keyword recall and a reranker pick the memories the reader sees." },
-  { n: "03", h: "Answer and judge", p: "A reader model answers from those memories. Claude Sonnet 4.5 grades each answer against the gold answer." }];
+  { n: "01", h: "Seed", p: "Every benchmark conversation is loaded into Clude's memory store." },
+  { n: "02", h: "Recall", p: "For each question, Clude recalls memories from that question's conversations and a reranker narrows them down for the reader." },
+  { n: "03", h: "Answer and judge", p: "Claude Opus 4.7 or Sonnet 4.5, depending on the question type, answers from those memories. Claude Sonnet 4.5 grades each answer against the gold answer, using Clude's judge prompt." }];
   return (
     <section className="halluc" id="benchmark">
       <div className="container">
@@ -107,7 +107,7 @@ function BenchmarkBand() {
         <div className="halluc-figure"><span className="halluc-num" data-count data-to="85.0" data-dec="1" data-display="85.0">85.0</span><span className="pct">%</span></div>
         <h2 className="halluc-h">425 of 500 questions. <em>Every answer published.</em></h2>
         <p className="halluc-sub">
-          85.0% on LongMemEval-S (425/500). Reproducible: the harness, per-question outputs, and judge model ship <a href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>in the repo</a>.
+          85.0% on LongMemEval-S (425/500). The harness, judge prompt and per-question outputs are published <a href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>in the repo</a>.
         </p>
         <div className="halluc-steps">
           {steps.map((s) =>
@@ -356,7 +356,7 @@ function StatsBand() {
         <p className="section-lede">Built on open research. Measured on open benchmarks. The numbers we actually publish.</p>
         <div className="stats-grid">
           <div className="stat-block"><div className="stat-num">~82<span className="small">%</span></div><div className="stat-meta"><b>Fewer tokens per session.</b> Memory recalls ~6 facts instead of re-reading the whole transcript every turn.</div></div>
-          <div className="stat-block"><div className="stat-num">8×</div><div className="stat-meta"><b>Better multi-turn recall</b> than the next leading SDK on factual consistency.</div></div>
+          <div className="stat-block"><div className="stat-num">85.0<span className="small">%</span></div><div className="stat-meta"><b>On LongMemEval-S.</b> 425 of 500 questions correct, with every answer published in the repo.</div></div>
           <div className="stat-block"><div className="stat-num">~60s</div><div className="stat-meta"><b>From npm install to first stored memory.</b> One command, zero config, no API key.</div></div>
           <div className="stat-block"><div className="stat-num">100<span className="small">%</span></div><div className="stat-meta"><b>Local-first.</b> Runs offline. Embeddings on-device. Your memories never leave your machine.</div></div>
         </div>

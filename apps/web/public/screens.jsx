@@ -266,7 +266,7 @@ function HeroDashboard() {
           <div style={{display:"grid", gridTemplateColumns:"repeat(3, 1fr)", gap:1, background:"var(--line)", border:"1px solid var(--line)", marginBottom:16}}>
             {[
               { label:"MEMORIES", val:"3,247", color:null },
-              { label:"LONGMEMEVAL-S", val:"85.0%", color:"var(--brand)" },
+              { label:"LONGMEM\u200BEVAL-S", val:"85.0%", color:"var(--brand)" },
               { label:"DREAM", val:"03:00", color:null },
             ].map(s => (
               <div key={s.label} style={{background:"var(--bg-1)", padding:"14px 12px"}}>

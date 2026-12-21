@@ -116,7 +116,7 @@ export function CcAuth({
               <strong style={{ color: 'var(--fg-1)', fontWeight: 600 }}>
                 85.0% on LongMemEval-S (425/500).
               </strong>{' '}
-              Reproducible: the harness, per-question outputs, and judge model ship{' '}
+              The harness, judge prompt and per-question outputs are published{' '}
               <a
                 href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s"
                 target="_blank"
@@ -144,8 +144,8 @@ export function CcAuth({
               </div>
             </div>
             <div className="cc-auth__stat">
-              <div className="cc-auth__stat__v cc-auth__stat__v--good">−78%</div>
-              <div className="cc-auth__stat__k">tok vs frontier</div>
+              <div className="cc-auth__stat__v">425/500</div>
+              <div className="cc-auth__stat__k">correct answers</div>
             </div>
             <div className="cc-auth__stat">
               <div className="cc-auth__stat__v">8</div>

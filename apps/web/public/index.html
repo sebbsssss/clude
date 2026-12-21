@@ -76,6 +76,7 @@
   .bench-a:hover{color:#F4F4F0;text-decoration-color:#F4F4F0}
   .stat-v{white-space:nowrap}
   .stat-k{transition:color .15s ease}
+  .stat-l .stat-k{color:#7E7F88}
   .stat-l:hover .stat-k{color:#C2C3CC}
 
   /* ============ RESPONSIVE ============ */
@@ -177,8 +178,8 @@
           <a class="bg" href="#product" style="text-decoration:none;font-family:'Inconsolata',monospace;font-size:12px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;padding:14px 24px;border-radius:3px">Explore the engine</a>
         </div>
         <div class="hero-stats" style="display:grid;grid-template-columns:repeat(3,auto);gap:44px">
-          <a class="stat-l" href="#benchmark" style="display:block;text-decoration:none"><div class="stat-v" style="font-family:'Inconsolata',monospace;font-size:30px;font-weight:700;letter-spacing:-.02em;color:#22D3EE;font-variant-numeric:tabular-nums">85.0%</div><div class="stat-k" style="font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:#7E7F88;margin-top:6px">LongMemEval-S</div></a>
-          <a class="stat-l" href="#benchmark" style="display:block;text-decoration:none"><div class="stat-v" style="font-family:'Inconsolata',monospace;font-size:30px;font-weight:700;letter-spacing:-.02em;color:#F4F4F0;font-variant-numeric:tabular-nums">425/500</div><div class="stat-k" style="font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:#7E7F88;margin-top:6px">Correct answers</div></a>
+          <a class="stat-l" href="#benchmark" style="display:block;text-decoration:none"><div class="stat-v" style="font-family:'Inconsolata',monospace;font-size:30px;font-weight:700;letter-spacing:-.02em;color:#22D3EE;font-variant-numeric:tabular-nums">85.0%</div><div class="stat-k" style="font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:.16em;text-transform:uppercase;margin-top:6px">LongMemEval-S</div></a>
+          <a class="stat-l" href="#benchmark" style="display:block;text-decoration:none"><div class="stat-v" style="font-family:'Inconsolata',monospace;font-size:30px;font-weight:700;letter-spacing:-.02em;color:#F4F4F0;font-variant-numeric:tabular-nums">425/500</div><div class="stat-k" style="font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:.16em;text-transform:uppercase;margin-top:6px">Correct answers</div></a>
           <div><div class="stat-v" style="font-family:'Inconsolata',monospace;font-size:30px;font-weight:700;letter-spacing:-.02em;color:#F4F4F0;font-variant-numeric:tabular-nums">4-tier</div><div class="stat-k" style="font-family:'Inconsolata',monospace;font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:#7E7F88;margin-top:6px">Decay model</div></div>
         </div>
       </div>
@@ -398,7 +399,7 @@
     <div class="sec-pad" style="max-width:1240px;margin:0 auto;padding:96px 40px">
       <div style="font-family:'Inconsolata',monospace;font-size:11px;font-weight:600;letter-spacing:.22em;text-transform:uppercase;color:#9DB0FF;margin-bottom:18px">LongMemEval-S benchmark</div>
       <h2 class="sec-h2" style="font-size:62px;line-height:1.0;letter-spacing:-.038em;font-weight:800;margin:0 0 16px;color:#F6F6F2;max-width:680px">Benchmarked<br>in the open.</h2>
-      <p style="font-size:21px;line-height:1.5;color:#C2C3CC;max-width:600px;margin:0 0 60px;font-weight:500;text-wrap:pretty">85.0% on LongMemEval-S (425/500). Reproducible: the harness, per-question outputs, and judge model ship <a class="bench-a" style="white-space:nowrap" href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener">in the repo</a>.</p>
+      <p style="font-size:21px;line-height:1.5;color:#C2C3CC;max-width:600px;margin:0 0 60px;font-weight:500;text-wrap:pretty">85.0% on LongMemEval-S (425/500). The harness, judge prompt and per-question outputs are published <a class="bench-a" style="white-space:nowrap" href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener">in the repo</a>.</p>
       <div class="bench-card" style="border:1px solid rgba(255,255,255,.1);padding:40px 44px;background:#0C0C10">
         <div class="bench-row bench-row--total" title="Overall: 425 of 500 questions correct (85.0%)">
           <div class="bench-label"><span style="display:flex;align-items:center;gap:8px"><img src="/logo/Clude-Logo-Icon-White.png" style="height:15px" alt="">Clude overall</span><span class="bench-n">425/500</span></div>
@@ -443,7 +444,7 @@
           <div class="bench-scale"><span>0%</span><span>100%</span></div>
           <div class="bench-val"></div>
         </div>
-        <div class="bench-foot"><span>Higher is better · LongMemEval-S accuracy · 500 questions · Claude Sonnet 4.5 judge · measured 30 May 2026</span><a class="bench-a" href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener">Results and reproduce script ↗</a></div>
+        <div class="bench-foot"><span>Higher is better · LongMemEval-S accuracy · 500 questions · one run, 30 May 2026 · answers by Claude Opus 4.7 and Sonnet 4.5 · graded by Claude Sonnet 4.5 with Clude's judge prompt</span><a class="bench-a" href="https://github.com/sebbsssss/clude/tree/main/benchmarks/longmemeval-s" target="_blank" rel="noopener">Results and methodology ↗</a></div>
       </div>
     </div>
   </section>
