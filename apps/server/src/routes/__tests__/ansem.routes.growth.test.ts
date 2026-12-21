@@ -120,8 +120,8 @@ const GOOD = {
 const EMPTY = { total: 0, added24h: 0, added7d: 0, perDay: 0, pct7d: 0, series: [] };
 
 // How a failed head-count reaches the caller. supabase-js does not throw (the client is
-// created without throwOnError): it resolves, and there is no usable `count`. The shapes
-// below are what supabase-js 2.99 returned from a stub PostgREST server in each case.
+// created without throwOnError): it resolves, and there is no usable `count`. The first
+// four shapes below are what supabase-js 2.99 returned from a stub PostgREST server.
 //
 // An HTTP error from PostgREST, e.g. a statement timeout. A HEAD response carries no body,
 // so `error` is just `{ message: '' }` — truthy, with nothing in it.
@@ -140,6 +140,15 @@ const NETWORK_ERROR: CountResponse = {
 const NO_COUNT: CountResponse = { data: null, count: null, error: null, status: 200, statusText: 'OK' };
 // A 2xx whose Content-Range has no total (`0-0/*`): the client parses that to NaN.
 const NAN_COUNT: CountResponse = { data: null, count: NaN, error: null, status: 200, statusText: 'OK' };
+// An error next to a count. The client did not produce this one (an error always came with
+// a null count); it is here because a count that arrives with an error is not to be used.
+const ERROR_WITH_COUNT: CountResponse = {
+  data: null,
+  count: 143_000,
+  error: { message: 'canceling statement due to statement timeout', code: '57014' },
+  status: 500,
+  statusText: 'Internal Server Error',
+};
 
 /** A fresh copy of the route module, so every test starts with a cold growth cache. */
 async function coldApp() {
@@ -216,6 +225,12 @@ describe('GET /api/ansem/growth', () => {
     const after = await getGrowth(app);
     expect(after.status).toBe(200);
     expect(after.body).toEqual(GOOD);
+
+    // The refresh rejected, and the handler logged it rather than passing zeros along.
+    expect(H.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ err: expect.any(Error) }),
+      'Ansem growth background refresh failed',
+    );
   });
 
   it.each([
@@ -223,6 +238,7 @@ describe('GET /api/ansem/growth', () => {
     ['fails with a network error', NETWORK_ERROR],
     ['comes back without a count', NO_COUNT],
     ['comes back with a count that is not a number', NAN_COUNT],
+    ['reports an error next to a count', ERROR_WITH_COUNT],
   ])('returns the empty payload on a cold cache when a count query %s, and does not cache it', async (_label, failure) => {
     const app = await coldApp();
     H.db.failures.set(0, failure); // the total
