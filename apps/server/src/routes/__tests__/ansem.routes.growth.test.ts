@@ -256,4 +256,51 @@ describe('GET /api/ansem/growth', () => {
     expect(wallet).toEqual(expect.any(String));
     expect(loggedText()).not.toContain(wallet);
   });
+
+  // A failed refresh is not cached, so the TTL no longer spaces out the retries. Without a
+  // cooldown every request would start another ten counts against a failing database.
+  describe('after a failed refresh', () => {
+    it('leaves the database alone until the retry cooldown has passed, serving the stale stats', async () => {
+      const app = await coldApp();
+      expect((await getGrowth(app)).body).toEqual(GOOD);
+
+      const failedAt = T0 + 31 * MINUTE;
+      vi.setSystemTime(failedAt);
+      H.db.failures.set(7, HTTP_ERROR);
+      expect((await getGrowth(app)).body).toEqual(GOOD);
+      await settle();
+
+      // The database is healthy again, but inside the 5-minute cooldown nobody asks it.
+      H.db.failures.clear();
+      H.db.total = 150_000;
+      const queries = H.db.queries;
+      vi.setSystemTime(failedAt + 4 * MINUTE);
+      expect((await getGrowth(app)).body).toEqual(GOOD);
+      await settle();
+      expect(H.db.queries).toBe(queries);
+
+      // Once it has passed, the next request refreshes in the background as usual...
+      vi.setSystemTime(failedAt + 6 * MINUTE);
+      expect((await getGrowth(app)).body).toEqual(GOOD);
+      await settle();
+      expect(H.db.queries).toBeGreaterThan(queries);
+      // ...and the one after that gets the new numbers.
+      expect((await getGrowth(app)).body).toMatchObject({ total: 150_000, added7d: 3_500 });
+    });
+
+    it('answers a cold cache with the empty payload, without waiting on the database, until the cooldown has passed', async () => {
+      const app = await coldApp();
+      H.db.failures.set(0, HTTP_ERROR);
+      expect((await getGrowth(app)).body).toEqual(EMPTY);
+
+      H.db.failures.clear();
+      const queries = H.db.queries;
+      vi.setSystemTime(T0 + 4 * MINUTE);
+      expect((await getGrowth(app)).body).toEqual(EMPTY);
+      expect(H.db.queries).toBe(queries);
+
+      vi.setSystemTime(T0 + 6 * MINUTE);
+      expect((await getGrowth(app)).body).toEqual(GOOD);
+    });
+  });
 });

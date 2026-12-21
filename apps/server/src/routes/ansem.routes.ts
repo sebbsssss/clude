@@ -69,6 +69,15 @@ const GROWTH_EMPTY: GrowthData = {
 let growthCache: { at: number; data: GrowthData } | null = null;
 let growthInFlight: Promise<GrowthData> | null = null;
 const GROWTH_TTL_MS = 30 * 60_000; // was 15 — halves the refresh rate
+// A failed refresh is not cached (the cache holds the last GOOD payload only), so the TTL
+// does not space out the retries. Without a cooldown every request past the TTL would
+// launch another set of counts at a database that is already failing, which is the same
+// amplifier the single-flight guard removes. Stale stats (zeros while cold) are served in
+// the meantime. Single-flight is released on the FIRST failed count; the cooldown is well
+// past the statement timeout, so the counts still running then are done before the next
+// refresh starts.
+let growthFailedAt = 0;
+const GROWTH_RETRY_COOLDOWN_MS = 5 * 60_000;
 // Measured ~4.6s for the full parallel count set post-index; 12s leaves cold-cache
 // headroom while still capping far below the Postgres statement timeout.
 const GROWTH_DEADLINE_MS = 12_000;
@@ -1178,6 +1187,7 @@ export function ansemRoutes(): Router {
    * ALL-OR-NOTHING: every count has to succeed. If one fails, the refresh rejects and
    * growthCache is left alone, so it only ever holds the last GOOD payload (as /graph's
    * cache does) and the handler keeps serving that, or GROWTH_EMPTY while still cold.
+   * A failure also starts the retry cooldown, so callers must check it before calling.
    */
   function refreshGrowth(): Promise<GrowthData> {
     if (growthInFlight) return growthInFlight;
@@ -1230,9 +1240,14 @@ export function ansemRoutes(): Router {
       };
       growthCache = { at: Date.now(), data };
       return data;
-    })().finally(() => {
-      growthInFlight = null;
-    });
+    })()
+      .catch((err: unknown) => {
+        growthFailedAt = Date.now(); // starts the retry cooldown
+        throw err;
+      })
+      .finally(() => {
+        growthInFlight = null;
+      });
     return growthInFlight;
   }
 
@@ -1255,13 +1270,25 @@ export function ansemRoutes(): Router {
       return;
     }
 
+    // A refresh that failed moments ago is not retried yet (GROWTH_RETRY_COOLDOWN_MS).
+    const coolingDown = Date.now() - growthFailedAt < GROWTH_RETRY_COOLDOWN_MS;
+
     // Stale-while-revalidate: with ANY previous data, answer instantly and refresh in
     // the background. A visitor never waits on the database once the cache is warm.
     if (growthCache) {
-      void refreshGrowth().catch((err) =>
-        log.warn({ err }, "Ansem growth background refresh failed"),
-      );
+      if (!coolingDown) {
+        void refreshGrowth().catch((err) =>
+          log.warn({ err }, "Ansem growth background refresh failed"),
+        );
+      }
       res.json(growthCache.data);
+      return;
+    }
+
+    // Cold cache and the last refresh just failed: zeros now, rather than holding every
+    // request open on a database that is not answering.
+    if (coolingDown) {
+      res.json(GROWTH_EMPTY);
       return;
     }
 
