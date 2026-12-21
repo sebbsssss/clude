@@ -70,14 +70,13 @@ let growthCache: { at: number; data: GrowthData } | null = null;
 let growthInFlight: Promise<GrowthData> | null = null;
 const GROWTH_TTL_MS = 30 * 60_000; // was 15 — halves the refresh rate
 // A failed refresh is not cached (the cache holds the last GOOD payload only), so the TTL
-// does not space out the retries. Without a cooldown every request past the TTL would
-// launch another set of counts at a database that is already failing, which is the same
-// amplifier the single-flight guard removes. Stale stats (zeros while cold) are served in
-// the meantime. Single-flight is released on the FIRST failed count; the cooldown is well
-// past the statement timeout, so the counts still running then are done before the next
-// refresh starts.
+// alone no longer spaces out the retries: every request past it would start a new refresh
+// as soon as the last one had failed, ten exact counts at a time, against a database that
+// is already failing. So a failed refresh waits as long as a successful one before the
+// next attempt, and stale stats (zeros while cold) are served in the meantime. A shorter
+// cooldown recovers sooner and costs more counts during an outage.
 let growthFailedAt = 0;
-const GROWTH_RETRY_COOLDOWN_MS = 5 * 60_000;
+const GROWTH_RETRY_COOLDOWN_MS = GROWTH_TTL_MS;
 // Measured ~4.6s for the full parallel count set post-index; 12s leaves cold-cache
 // headroom while still capping far below the Postgres statement timeout.
 const GROWTH_DEADLINE_MS = 12_000;
@@ -1270,7 +1269,7 @@ export function ansemRoutes(): Router {
       return;
     }
 
-    // A refresh that failed moments ago is not retried yet (GROWTH_RETRY_COOLDOWN_MS).
+    // A refresh that failed recently is not retried yet (GROWTH_RETRY_COOLDOWN_MS).
     const coolingDown = Date.now() - growthFailedAt < GROWTH_RETRY_COOLDOWN_MS;
 
     // Stale-while-revalidate: with ANY previous data, answer instantly and refresh in
@@ -1285,7 +1284,7 @@ export function ansemRoutes(): Router {
       return;
     }
 
-    // Cold cache and the last refresh just failed: zeros now, rather than holding every
+    // Cold cache and the last refresh failed recently: zeros now, rather than holding every
     // request open on a database that is not answering.
     if (coolingDown) {
       res.json(GROWTH_EMPTY);

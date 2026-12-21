@@ -249,10 +249,11 @@ describe('GET /api/ansem/growth', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual(EMPTY);
 
-    // Not cached: once the database answers again, so does the endpoint. Ten minutes is
-    // well inside the TTL, so a cached failure would still be served here.
+    // Not cached: once the retry cooldown is over and the database answers again, so does
+    // the endpoint, on the first request. A cached failure would be served once more here,
+    // by the stale-while-revalidate branch.
     H.db.failures.clear();
-    vi.setSystemTime(T0 + 10 * MINUTE);
+    vi.setSystemTime(T0 + 31 * MINUTE);
     const recovered = await getGrowth(app);
     expect(recovered.status).toBe(200);
     expect(recovered.body).toEqual(GOOD);
@@ -273,8 +274,9 @@ describe('GET /api/ansem/growth', () => {
     expect(loggedText()).not.toContain(wallet);
   });
 
-  // A failed refresh is not cached, so the TTL no longer spaces out the retries. Without a
-  // cooldown every request would start another ten counts against a failing database.
+  // A failed refresh is not cached, so the TTL alone no longer spaces out the retries.
+  // Without a cooldown every request would start another ten counts against a failing
+  // database. With it, a failed refresh waits as long as a successful one: 30 minutes.
   describe('after a failed refresh', () => {
     it('leaves the database alone until the retry cooldown has passed, serving the stale stats', async () => {
       const app = await coldApp();
@@ -286,17 +288,17 @@ describe('GET /api/ansem/growth', () => {
       expect((await getGrowth(app)).body).toEqual(GOOD);
       await settle();
 
-      // The database is healthy again, but inside the 5-minute cooldown nobody asks it.
+      // The database is healthy again, but inside the 30-minute cooldown nobody asks it.
       H.db.failures.clear();
       H.db.total = 150_000;
       const queries = H.db.queries;
-      vi.setSystemTime(failedAt + 4 * MINUTE);
+      vi.setSystemTime(failedAt + 29 * MINUTE);
       expect((await getGrowth(app)).body).toEqual(GOOD);
       await settle();
       expect(H.db.queries).toBe(queries);
 
       // Once it has passed, the next request refreshes in the background as usual...
-      vi.setSystemTime(failedAt + 6 * MINUTE);
+      vi.setSystemTime(failedAt + 31 * MINUTE);
       expect((await getGrowth(app)).body).toEqual(GOOD);
       await settle();
       expect(H.db.queries).toBeGreaterThan(queries);
@@ -311,11 +313,11 @@ describe('GET /api/ansem/growth', () => {
 
       H.db.failures.clear();
       const queries = H.db.queries;
-      vi.setSystemTime(T0 + 4 * MINUTE);
+      vi.setSystemTime(T0 + 29 * MINUTE);
       expect((await getGrowth(app)).body).toEqual(EMPTY);
       expect(H.db.queries).toBe(queries);
 
-      vi.setSystemTime(T0 + 6 * MINUTE);
+      vi.setSystemTime(T0 + 31 * MINUTE);
       expect((await getGrowth(app)).body).toEqual(GOOD);
     });
   });
