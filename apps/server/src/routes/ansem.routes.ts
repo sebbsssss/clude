@@ -1174,6 +1174,10 @@ export function ansemRoutes(): Router {
    * The counts also run in PARALLEL now. Sequentially, a cold refresh against a slow
    * table took as long as ~10 statement timeouts stacked end to end (minutes), with
    * the HTTP request held open the whole time.
+   *
+   * ALL-OR-NOTHING: every count has to succeed. If one fails, the refresh rejects and
+   * growthCache is left alone, so it only ever holds the last GOOD payload (as /graph's
+   * cache does) and the handler keeps serving that, or GROWTH_EMPTY while still cold.
    */
   function refreshGrowth(): Promise<GrowthData> {
     if (growthInFlight) return growthInFlight;
@@ -1188,8 +1192,19 @@ export function ansemRoutes(): Router {
           .eq("owner_wallet", ANSEM_WALLET)
           .in("source", ANSEM_SOURCES);
         if (ms) q = q.lt("created_at", new Date(ms).toISOString());
-        const { count } = await q;
-        return count ?? 0;
+        const { count, error, status } = await q;
+        // Fail closed. supabase-js does not throw on a failed query (statement timeout,
+        // network error): it resolves with { count: null, error }. Read as 0, that would
+        // be cached for the full TTL as "0 memories" or, for an offset count, as a week's
+        // growth equal to the whole corpus.
+        if (error || count === null || !Number.isFinite(count)) {
+          log.warn(
+            { err: error, status, count, before: ms ? new Date(ms).toISOString() : null },
+            "Ansem growth count failed",
+          );
+          throw new Error("ansem_growth_count_failed");
+        }
+        return count;
       };
       const offsets = [14, 12, 10, 8, 6, 4, 2];
       const [total, total1d, total7d, ...cumulative] = await Promise.all([
