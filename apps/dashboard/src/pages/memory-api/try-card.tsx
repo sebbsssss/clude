@@ -147,7 +147,7 @@ function describe({ event, memory, previous_memory }: Change): string {
     case 'UPDATE':
       return `Replaced: ${previous_memory} → ${memory}`;
     case 'DELETE':
-      return `Forgotten: ${memory}`;
+      return `Forgotten: ${previous_memory}`;
     case 'NONE':
       return `Known already: ${memory}`;
   }
