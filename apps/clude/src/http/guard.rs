@@ -1,0 +1,182 @@
+//! Who is calling, and how often.
+
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Mutex, PoisonError},
+    time::Instant,
+};
+
+use axum::{
+    extract::{ConnectInfo, FromRequestParts, Request, State},
+    http::{HeaderMap, Method, StatusCode, header, request::Parts},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+
+use super::Shared;
+use crate::{
+    accounts::{self, Session},
+    error::{ApiError, Result},
+    secrets,
+};
+
+// ── How often ────────────────────────────────────────────────────────────────────────────────────
+
+/// Counts calls per minute. Every copy of the program counts for itself, so this only keeps single
+/// callers from taking up everything. What costs money is counted in the database.
+#[derive(Default)]
+pub struct Limits {
+    counters: Mutex<(Option<Instant>, HashMap<String, u32>)>,
+}
+
+impl Limits {
+    /// false when `who` has used up their calls of this minute.
+    pub fn allow(&self, who: &str, per_minute: u32) -> bool {
+        let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
+        if counters.0.is_none_or(|begin| begin.elapsed().as_secs() >= 60) {
+            *counters = (Some(Instant::now()), HashMap::new());
+        }
+        let count = counters.1.entry(who.to_owned()).or_default();
+        *count += 1;
+        *count <= per_minute
+    }
+}
+
+pub fn too_fast() -> ApiError {
+    ApiError::too_many("Too many requests in one minute. Slow down and try again").retry_after(30)
+}
+
+/// The address somebody calls from. Whoever runs the program says which header of the host in front
+/// of it can be trusted, because callers can send any header they like.
+pub fn address(app: &Shared, parts: &Parts) -> String {
+    let named = app.config.address_header.as_deref().and_then(|name| parts.headers.get(name)).and_then(|v| v.to_str().ok());
+    match named.and_then(|v| v.split(',').next()).map(str::trim).filter(|v| !v.is_empty()) {
+        Some(address) => address.to_owned(),
+        None => parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or_else(|| "unknown".to_owned(), |ConnectInfo(address)| address.ip().to_string()),
+    }
+}
+
+/// For everything that is not a page or a picture.
+pub async fn per_address(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    if !app.limits.allow(&format!("a {}", address(&app, &parts)), 1_200) {
+        return too_fast().into_response();
+    }
+    next.run(Request::from_parts(parts, body)).await
+}
+
+// ── Programs with a key ──────────────────────────────────────────────────────────────────────────
+
+/// The fingerprint of the key that was shown.
+pub struct KeyHash(pub String);
+
+impl FromRequestParts<Shared> for KeyHash {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self> {
+        let header = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        let hash = secrets::fingerprint(accounts::key_in(header).ok_or_else(wrong_key)?);
+        if !app.limits.allow(&hash, 600) {
+            return Err(too_fast());
+        }
+        Ok(Self(hash))
+    }
+}
+
+pub fn wrong_key() -> ApiError {
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invalid_key",
+        "Send a valid API key as \"Authorization: Bearer clude_sk_…\". You can create one in Clude under Developers",
+    )
+}
+
+// ── People with a browser ────────────────────────────────────────────────────────────────────────
+
+/// `__Host-` makes browsers insist on https and on this exact site. It does not work on localhost.
+fn cookie_name(app: &Shared) -> &'static str {
+    if app.config.site.starts_with("https://") { "__Host-clude" } else { "clude" }
+}
+
+pub fn cookie_in(app: &Shared, headers: &HeaderMap) -> Option<String> {
+    let name = cookie_name(app);
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('=').map(str::to_owned))
+        .filter(|secret| secret.len() == 43 && secret.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// `None` removes the cookie.
+pub fn set_cookie(app: &Shared, secret: Option<&str>) -> String {
+    let secure = if app.config.site.starts_with("https://") { "; Secure" } else { "" };
+    let (value, age) = secret.map_or(("", 0), |secret| (secret, 30 * 24 * 3600));
+    format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}", cookie_name(app))
+}
+
+/// Somebody who is signed in. Everybody else is told to sign in.
+impl FromRequestParts<Shared> for Session {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self> {
+        let session = match cookie_in(app, &parts.headers) {
+            Some(secret) => app.accounts.session(&secret).await?,
+            None => None,
+        };
+        let session = session.ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "not_signed_in", "Sign in first"))?;
+        if !app.limits.allow(&session.account.to_string(), 600) {
+            return Err(too_fast());
+        }
+        Ok(session)
+    }
+}
+
+/// A cookie is sent along by the browser, whoever wrote the page that caused the call. So every call
+/// that changes something has to come from our own pages.
+pub async fn own_pages_only(request: Request, next: Next) -> Response {
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD);
+    if !reads && !from_own_page(request.headers()) {
+        return ApiError::new(StatusCode::FORBIDDEN, "wrong_origin", "This only works from Clude's own pages").into_response();
+    }
+    next.run(request).await
+}
+
+fn from_own_page(headers: &HeaderMap) -> bool {
+    let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
+    let origin = text(header::ORIGIN).and_then(|origin| origin.split_once("://")).map(|(_, host)| host);
+    // The name in the address bar. A host in front of us passes it on.
+    let own = headers.get("x-forwarded-host").and_then(|v| v.to_str().ok()).or_else(|| text(header::HOST));
+    origin.is_some() && origin == own
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_every_caller_for_themselves() {
+        let limits = Limits::default();
+        assert!((0..3).all(|_| limits.allow("ana", 3)));
+        assert!(!limits.allow("ana", 3));
+        assert!(limits.allow("ben", 3));
+    }
+
+    #[test]
+    fn only_our_own_pages_may_change_things() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            pairs.iter().map(|(k, v)| (header::HeaderName::from_static(k), header::HeaderValue::from_static(v))).collect::<HeaderMap>()
+        };
+        assert!(from_own_page(&headers(&[("origin", "https://clude.io"), ("host", "clude.io")])));
+        assert!(from_own_page(&headers(&[("origin", "http://localhost:3000"), ("host", "localhost:3000")])));
+        assert!(from_own_page(&headers(&[("origin", "https://clude.io"), ("host", "127.0.0.1"), ("x-forwarded-host", "clude.io")])));
+        assert!(!from_own_page(&headers(&[("origin", "https://evil.example"), ("host", "clude.io")])));
+        assert!(!from_own_page(&headers(&[("origin", "null"), ("host", "clude.io")])));
+        assert!(!from_own_page(&headers(&[("host", "clude.io")])));
+    }
+}

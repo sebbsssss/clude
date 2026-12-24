@@ -29,10 +29,14 @@ pub struct Config {
     pub support_email: Option<String>,
     /// `CRON_SECRET`: whoever calls the clean-up address has to know it.
     pub cron_secret: Option<String>,
+    /// `CLIENT_ADDRESS_HEADER`: the header in which the host in front of us says who is calling, for
+    /// example `x-real-ip`. Only name one that callers cannot set themselves.
+    pub address_header: Option<String>,
     /// `CLUDE_WEB_DIR`: read the pages from this folder instead of those built in. For development.
     pub web_dir: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct Embedding {
     /// `EMBEDDING_PROVIDER`: "voyage" (default) or "openai", which many others imitate.
     pub provider: Provider,
@@ -109,6 +113,7 @@ impl Config {
             },
             support_email: text("SUPPORT_EMAIL"),
             cron_secret: text("CRON_SECRET"),
+            address_header: text("CLIENT_ADDRESS_HEADER").or_else(|| text("VERCEL").map(|_| "x-real-ip".into())),
             web_dir: text("CLUDE_WEB_DIR"),
         })
     }

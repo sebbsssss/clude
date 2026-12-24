@@ -1,0 +1,272 @@
+//! Reads what a caller sent. A field we do not know is refused, not ignored: a mistyped `user_id`
+//! must never turn into a search or a delete for somebody else.
+
+use std::collections::HashMap;
+
+use axum::{
+    body::to_bytes,
+    extract::{FromRequest, Request},
+    http::StatusCode,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+use crate::{
+    error::{ApiError, Result},
+    memory::{Names, text},
+};
+
+/// For everything but files. Conversations are the largest thing people send.
+const MAX_BODY: usize = 1024 * 1024;
+
+/// The JSON of a request, whatever its Content-Type says, because that is easily forgotten.
+pub struct Body(pub Value);
+
+impl<S: Send + Sync> FromRequest<S> for Body {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, _: &S) -> Result<Self> {
+        let bytes = to_bytes(request.into_body(), MAX_BODY).await.map_err(|error| {
+            // The library wraps its own error, so ask for the reason in both places.
+            let too_large = std::error::Error::source(&error).is_some_and(|e| e.is::<http_body_util::LengthLimitError>());
+            if too_large {
+                ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The request is larger than 1 MB. Send the conversation in parts")
+            } else {
+                ApiError::refused("The request could not be read")
+            }
+        })?;
+        if bytes.is_empty() {
+            return Ok(Self(Value::Null));
+        }
+        serde_json::from_slice(&bytes).map(Self).map_err(|_| ApiError::refused("The body is not valid JSON"))
+    }
+}
+
+/// The fields of an object, taken out one by one. What is left at the end is not known to us.
+pub struct Fields {
+    left: Map<String, Value>,
+    /// In an address everything is text, so numbers and objects are read from it first.
+    from_address: bool,
+}
+
+impl Fields {
+    pub fn of(value: Value) -> Result<Self> {
+        match value {
+            Value::Object(left) => Ok(Self { left, from_address: false }),
+            _ => Err(ApiError::refused("Send a JSON object")),
+        }
+    }
+
+    /// From an address, where everything is text.
+    pub fn of_query(query: Option<&str>) -> Result<Self> {
+        let mut left = Map::new();
+        for (name, value) in parse_query(query.unwrap_or_default()) {
+            if left.insert(name.clone(), Value::String(value)).is_some() {
+                return Err(ApiError::refused(format!("{} is given twice", text::cut(&name, 100))));
+            }
+        }
+        Ok(Self { left, from_address: true })
+    }
+
+    pub fn raw(&mut self, name: &str) -> Option<Value> {
+        self.left.shift_remove(name)
+    }
+
+    /// `rule` completes the sentence "<name> must be …".
+    pub fn take<T>(&mut self, name: &str, rule: &str, read: impl FnOnce(Value) -> Option<T>) -> Result<Option<T>> {
+        match self.raw(name) {
+            None => Ok(None),
+            Some(value) => read(value).map(Some).ok_or_else(|| ApiError::refused(format!("{name} {rule}"))),
+        }
+    }
+
+    /// A text without spaces at its ends, at most `max` characters long.
+    pub fn text(&mut self, name: &str, max: usize) -> Result<Option<String>> {
+        let rule = format!("must be a text of 1 to {} characters", with_commas(max as i64));
+        self.take(name, &rule, |value| {
+            let text = text::storable(value.as_str()?).trim().to_owned();
+            (!text.is_empty() && text::length(&text) <= max).then_some(text)
+        })
+    }
+
+    pub fn needed<T>(name: &str, value: Option<T>, rule: &str) -> Result<T> {
+        value.ok_or_else(|| ApiError::refused(format!("{name} {rule}")))
+    }
+
+    pub fn flag(&mut self, name: &str) -> Result<Option<bool>> {
+        self.take(name, "must be true or false", |value| value.as_bool())
+    }
+
+    /// A number or an object, also from an address.
+    fn unpacked(from_address: bool, value: Value) -> Option<Value> {
+        if from_address { serde_json::from_str(value.as_str()?).ok() } else { Some(value) }
+    }
+
+    /// How many to return.
+    pub fn limit(&mut self, otherwise: i32) -> Result<i32> {
+        let from_address = self.from_address;
+        let read = |value| {
+            let number = Self::unpacked(from_address, value)?.as_f64()?;
+            (number.fract() == 0.0 && (1.0..=100.0).contains(&number)).then_some(number as i32)
+        };
+        Ok(self.take("limit", "must be a whole number from 1 to 100", read)?.unwrap_or(otherwise))
+    }
+
+    /// Extra data of the developer, stored with a memory or used as a filter.
+    pub fn metadata(&mut self) -> Result<Option<Value>> {
+        let from_address = self.from_address;
+        self.take("metadata", "must be an object of at most 4 KB", |value| {
+            let value = Self::unpacked(from_address, value)?;
+            let fits = value.is_object() && value.to_string().chars().count() <= 4_096 && is_storable(&value);
+            fits.then_some(value)
+        })
+    }
+
+    /// Whose memory a call is about. `finish` makes sure that somebody is named.
+    pub fn names(&mut self) -> Result<Names> {
+        let mut name = |field: &str| {
+            let rule = "must be a text of 1 to 200 characters without a space at the start or end";
+            let read = |value: Value| {
+                let id = match value {
+                    Value::String(text) => text,
+                    // People often use numbers as ids.
+                    Value::Number(number) if number.is_i64() || number.is_u64() => number.to_string(),
+                    _ => return None,
+                };
+                let fine = !id.is_empty() && text::length(&id) <= 200 && id.trim() == id && !id.contains('\0');
+                fine.then_some(id)
+            };
+            Ok::<_, ApiError>(self.take(field, rule, read)?.unwrap_or_default())
+        };
+        Ok(Names { user: name("user_id")?, agent: name("agent_id")?, app: name("app_id")?, run: name("run_id")? })
+    }
+
+    pub fn cursor<T: DeserializeOwned>(&mut self) -> Result<Option<T>> {
+        self.take("cursor", "must be the next_cursor of the page before", |value| {
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(value.as_str()?).ok()?).ok()
+        })
+    }
+
+    /// Nothing may be left.
+    pub fn done(self) -> Result<()> {
+        if self.left.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = self.left.keys().map(String::as_str).collect();
+        Err(ApiError::refused(format!("Unknown field: {}", text::cut(&names.join(", "), 200))))
+    }
+
+    /// The same, and somebody has to be named. In this order, because "Unknown field: userid" helps more.
+    pub fn done_for(self, names: &Names) -> Result<()> {
+        self.done()?;
+        if *names == Names::default() {
+            return Err(ApiError::refused(
+                "Say whose memory this is: send at least one of user_id, agent_id, app_id or run_id",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where the next page starts, packed so that nobody has to look inside.
+pub fn cursor(place: impl Serialize) -> String {
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&place).unwrap_or_default())
+}
+
+fn is_storable(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.contains('\0'),
+        Value::Array(items) => items.iter().all(is_storable),
+        Value::Object(map) => map.iter().all(|(key, inner)| !key.contains('\0') && is_storable(inner)),
+        _ => true,
+    }
+}
+
+/// 32000 → "32,000"
+pub fn with_commas(number: i64) -> String {
+    let digits = number.unsigned_abs().to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    if number < 0 { format!("-{text}") } else { text }
+}
+
+pub fn parse_query(query: &str) -> Vec<(String, String)> {
+    reqwest::Url::parse(&format!("http://x/?{query}"))
+        .map(|url| url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect())
+        .unwrap_or_default()
+}
+
+/// For pages and sign-in steps, where unknown parts of an address do not matter.
+pub fn query_map(query: Option<&str>) -> HashMap<String, String> {
+    parse_query(query.unwrap_or_default()).into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn message<T>(result: Result<T>) -> String {
+        result.err().map(|e| e.message.into_owned()).unwrap_or_default()
+    }
+
+    #[test]
+    fn unknown_fields_are_refused() {
+        let mut fields = Fields::of(json!({ "user_id": "mia", "userid": "x", "z": 1 })).unwrap();
+        assert_eq!(fields.names().unwrap().user, "mia");
+        assert_eq!(message(fields.done()), "Unknown field: userid, z");
+        assert_eq!(message(Fields::of(json!([]))), "Send a JSON object");
+        assert_eq!(message(Fields::of_query(Some("user_id=a&user_id=b"))), "user_id is given twice");
+    }
+
+    #[test]
+    fn names_are_checked() {
+        let names = |value| {
+            let mut fields = Fields::of(value)?;
+            let names = fields.names()?;
+            fields.done_for(&names).map(|()| names)
+        };
+        assert_eq!(names(json!({ "user_id": 42 })).unwrap().user, "42");
+        assert_eq!(names(json!({ "run_id": "a b" })).unwrap().run, "a b");
+        for wrong in [json!(""), json!(" me"), json!("a\n"), json!(1.5), json!(null), json!("x".repeat(201)), json!("a\0")] {
+            assert!(message(names(json!({ "user_id": wrong }))).starts_with("user_id must be a text"));
+        }
+        assert!(message(names(json!({}))).starts_with("Say whose memory this is"));
+        assert_eq!(message(names(json!({ "userid": "mia" }))), "Unknown field: userid");
+    }
+
+    #[test]
+    fn numbers_and_objects_can_come_from_an_address() {
+        let mut fields = Fields::of_query(Some("limit=7&metadata=%7B%22a%22%3A1%7D")).unwrap();
+        assert_eq!(fields.limit(50).unwrap(), 7);
+        assert_eq!(fields.metadata().unwrap(), Some(json!({ "a": 1 })));
+        for wrong in ["0", "101", "1.5", "x", ""] {
+            assert!(Fields::of_query(Some(&format!("limit={wrong}"))).unwrap().limit(50).is_err());
+        }
+        assert!(Fields::of(json!({ "limit": 10.0 })).unwrap().limit(50).is_ok());
+        assert!(Fields::of(json!({ "limit": "10" })).unwrap().limit(50).is_err());
+        assert!(Fields::of(json!({ "metadata": "{}" })).unwrap().metadata().is_err());
+        assert!(Fields::of(json!({ "metadata": { "a": "x".repeat(5000) } })).unwrap().metadata().is_err());
+        assert!(Fields::of(json!({ "metadata": { "a": ["\0"] } })).unwrap().metadata().is_err());
+    }
+
+    #[test]
+    fn cursors_come_back_as_they_were() {
+        let packed = cursor(("a", 1));
+        let mut fields = Fields::of(json!({ "cursor": packed })).unwrap();
+        assert_eq!(fields.cursor::<(String, i32)>().unwrap(), Some(("a".to_owned(), 1)));
+        assert!(Fields::of(json!({ "cursor": "x" })).unwrap().cursor::<String>().is_err());
+    }
+
+    #[test]
+    fn numbers_get_commas() {
+        assert_eq!([0, 999, 1000, 1_234_567, -1000].map(with_commas), ["0", "999", "1,000", "1,234,567", "-1,000"]);
+    }
+}

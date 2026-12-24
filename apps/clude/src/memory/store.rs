@@ -6,7 +6,7 @@ use serde_json::Value;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Applied, Event, Known, Memory, MemoryError, Names, Person, Version};
+use super::{Applied, Event, Known, ME, Memory, MemoryError, Names, Person, Version, Whose};
 use crate::{
     db::{Db, DbError},
     params,
@@ -158,27 +158,27 @@ impl Store {
         Ok(rows.iter().map(memory).collect())
     }
 
-    pub async fn get(&self, account: Uuid, id: Uuid) -> Result<Option<Memory>, MemoryError> {
+    pub async fn get(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Memory>, MemoryError> {
         let row = self
             .db
             .row(
                 "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
-                   FROM clude.memories WHERE id = $2 AND account_id = $1",
-                params![account, id],
+                   FROM clude.memories WHERE id = $2 AND account_id = $1 AND (user_id = $4) = $3",
+                params![account, id, whose == Whose::Mine, ME],
             )
             .await?;
         Ok(row.as_ref().map(memory))
     }
 
     /// Every version of a memory, oldest first. Nothing when there is no such memory.
-    pub async fn history(&self, account: Uuid, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
+    pub async fn history(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
         let rows = self
             .db
             .rows(
                 "SELECT m.memory, m.created_at, h.old_memory, h.new_memory, h.changed_at
                    FROM clude.memories m LEFT JOIN clude.memory_history h ON h.memory_id = m.id
-                  WHERE m.id = $2 AND m.account_id = $1 ORDER BY h.id",
-                params![account, id],
+                  WHERE m.id = $2 AND m.account_id = $1 AND (m.user_id = $4) = $3 ORDER BY h.id",
+                params![account, id, whose == Whose::Mine, ME],
             )
             .await?;
         let Some(first) = rows.first() else { return Ok(None) };
@@ -203,6 +203,7 @@ impl Store {
     pub async fn update(
         &self,
         account: Uuid,
+        whose: Whose,
         id: Uuid,
         text: Option<&str>,
         vector: Option<Vec<f32>>,
@@ -210,13 +211,17 @@ impl Store {
     ) -> Result<bool, MemoryError> {
         let row = self
             .db
-            .one("SELECT clude.update_memory($1, $2, $3, $4, $5)", params![account, id, text, vector, metadata.cloned()])
+            .one(
+                "SELECT clude.update_memory($1, $2, $3, $4, $5, $6)",
+                params![account, whose == Whose::Mine, id, text, vector, metadata.cloned()],
+            )
             .await?;
         Ok(row.get(0))
     }
 
-    pub async fn delete(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
-        let gone: i32 = self.db.one("SELECT clude.delete_memory($1, $2)", params![account, id]).await?.get(0);
+    pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<bool, MemoryError> {
+        let gone: i32 =
+            self.db.one("SELECT clude.delete_memory($1, $2, $3)", params![account, whose == Whose::Mine, id]).await?.get(0);
         Ok(gone > 0)
     }
 
@@ -236,7 +241,7 @@ impl Store {
                 "SELECT user_id, count(*), max(created_at) FROM clude.memories
                   WHERE account_id = $1 AND user_id > $2 AND user_id <> $4
                   GROUP BY user_id ORDER BY user_id LIMIT $3::int",
-                params![account, after, limit, super::ME],
+                params![account, after, limit, ME],
             )
             .await?;
         Ok(rows

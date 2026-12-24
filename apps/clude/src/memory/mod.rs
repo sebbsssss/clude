@@ -12,7 +12,7 @@ pub mod vectors;
 use std::time::Duration;
 
 use jiff::{Timestamp, civil::Date};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -80,6 +80,16 @@ impl Names {
     }
 }
 
+/// Which memories an id may lead to. What a developer's server asks for never leads to what the
+/// developer has told Clude about themselves, and the other way round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// The account holder's own, see `ME`.
+    Mine,
+    /// All others in the account.
+    Theirs,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     User,
@@ -113,7 +123,8 @@ impl Message {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Written out the way developers get to see it.
+#[derive(Clone, Debug, Serialize)]
 pub struct Memory {
     pub id: Uuid,
     pub memory: String,
@@ -124,6 +135,7 @@ pub struct Memory {
     /// The day the fact happened or began, when the conversation said so.
     pub event_date: Option<Date>,
     pub metadata: Value,
+    #[serde(skip)]
     pub source: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -137,7 +149,7 @@ pub struct Known {
     pub event_date: Option<Date>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Event {
     Add,
@@ -158,7 +170,7 @@ impl Event {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Applied {
     pub id: Uuid,
     pub event: Event,
@@ -371,18 +383,19 @@ impl Engine {
         self.store.list(account, names, metadata, limit, before).await
     }
 
-    pub async fn get(&self, account: Uuid, id: Uuid) -> Result<Option<Memory>, MemoryError> {
-        self.store.get(account, id).await
+    pub async fn get(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Memory>, MemoryError> {
+        self.store.get(account, whose, id).await
     }
 
-    pub async fn history(&self, account: Uuid, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
-        self.store.history(account, id).await
+    pub async fn history(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
+        self.store.history(account, whose, id).await
     }
 
     /// Nothing comes back when there is no such memory.
     pub async fn update(
         &self,
         account: Uuid,
+        whose: Whose,
         id: Uuid,
         text: Option<&str>,
         metadata: Option<&Value>,
@@ -390,19 +403,19 @@ impl Engine {
         let mut vector = None;
         if let Some(text) = text {
             // A vector costs money, so look first whether there is something to change.
-            if self.store.get(account, id).await?.is_none() {
+            if self.store.get(account, whose, id).await?.is_none() {
                 return Ok(None);
             }
             vector = Some(self.stored_vectors(&[text]).await?).filter(|v| !v.is_empty());
         }
-        if !self.store.update(account, id, text, vector, metadata).await? {
+        if !self.store.update(account, whose, id, text, vector, metadata).await? {
             return Ok(None);
         }
-        self.store.get(account, id).await
+        self.store.get(account, whose, id).await
     }
 
-    pub async fn delete(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
-        self.store.delete(account, id).await
+    pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<bool, MemoryError> {
+        self.store.delete(account, whose, id).await
     }
 
     /// Delete everything about one person (or one agent, app or run without a person). A lesson that

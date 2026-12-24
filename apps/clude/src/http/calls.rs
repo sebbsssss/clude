@@ -1,0 +1,68 @@
+//! Work that takes something from the monthly allowance, whichever door it came through.
+
+use std::future::Future;
+
+use axum::http::StatusCode;
+use jiff::{Timestamp, tz::TimeZone};
+use tracing::Instrument;
+
+use super::{App, Shared, fields::with_commas};
+use crate::{
+    accounts::{Caller, Kind},
+    error::{ApiError, Result, storage_full},
+    memory::{Applied, Lesson},
+    models::Spent,
+};
+
+/// Does the work, and gives the call back when it failed on our side. The caller's count is kept right.
+pub async fn counted<T>(app: &App, caller: &mut Caller, kind: Kind, work: impl Future<Output = Result<T>>) -> Result<T> {
+    if !caller.allowed {
+        return Err(used_up(kind, caller));
+    }
+    let result = work.await;
+    let failed = matches!(&result, Err(error) if !error.counts);
+    if failed && kind != Kind::Nothing {
+        match app.accounts.give_back(caller, kind).await {
+            Ok(()) => caller.used -= 1,
+            Err(_) => tracing::error!(account = %caller.account, ?kind, "a call could not be given back"),
+        }
+    }
+    result
+}
+
+/// Learn from a conversation. The work goes on when the caller hangs up, because it is paid for already.
+pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Result<Vec<Applied>>) {
+    let (app, mut caller, before) = (app.clone(), caller.clone(), caller);
+    let work = async move {
+        let account = caller.account;
+        let (full, period) = (caller.storage_is_full(), caller.clone());
+        let result = counted(&app, &mut caller, Kind::Add, async {
+            if full {
+                return Err(storage_full());
+            }
+            let mut spent = Spent::default();
+            let learned = app.engine.learn(account, &lesson, &mut spent).await;
+            if spent != Spent::default() && app.accounts.count_tokens(&period, spent).await.is_err() {
+                tracing::error!(%account, "what a lesson used could not be counted");
+            }
+            Ok(learned?)
+        })
+        .await;
+        (caller, result)
+    };
+    tokio::spawn(work.in_current_span()).await.unwrap_or_else(|_| (before, Err(ApiError::internal())))
+}
+
+fn used_up(kind: Kind, caller: &Caller) -> ApiError {
+    let what = if kind == Kind::Add { "adds" } else { "searches" };
+    let (limit, day) = (with_commas(caller.limit.unwrap_or(0).into()), day_of(caller.resets_at));
+    ApiError::new(
+        StatusCode::PAYMENT_REQUIRED,
+        "monthly_limit_reached",
+        format!("All {limit} {what} of this month are used. They start again on {day}, or choose a bigger plan"),
+    )
+}
+
+pub fn day_of(moment: Timestamp) -> jiff::civil::Date {
+    moment.to_zoned_datetime(TimeZone::UTC).date()
+}

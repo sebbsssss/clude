@@ -1,0 +1,29 @@
+[
+  {
+    "id": "free",
+    "name": "Free",
+    "monthly_usd": 0,
+    "chat_usd": 0.5,
+    "adds": 2000,
+    "searches": 10000,
+    "memories": 10000
+  },
+  {
+    "id": "starter",
+    "name": "Starter",
+    "monthly_usd": 19,
+    "chat_usd": 6,
+    "adds": 20000,
+    "searches": 100000,
+    "memories": 100000
+  },
+  {
+    "id": "pro",
+    "name": "Pro",
+    "monthly_usd": 99,
+    "chat_usd": 30,
+    "adds": 120000,
+    "searches": 600000,
+    "memories": 1000000
+  }
+]

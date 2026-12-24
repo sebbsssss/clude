@@ -1,0 +1,145 @@
+//! The web server: which address leads where, and what all answers have in common.
+
+mod calls;
+mod conversation;
+mod fields;
+mod guard;
+mod v1;
+
+use std::{any::Any, net::SocketAddr, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::{MatchedPath, Request, State},
+    http::{HeaderName, HeaderValue, header},
+    middleware::{Next, from_fn, from_fn_with_state},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde_json::json;
+use tokio::net::TcpListener;
+use tower_http::catch_panic::CatchPanicLayer;
+use tracing::Instrument;
+use uuid::Uuid;
+
+use crate::{
+    accounts::Accounts,
+    config::Config,
+    db::Db,
+    error::ApiError,
+    memory::{Engine, reader::Reader, vectors::Vectors},
+    models,
+};
+
+/// Everything a request may need.
+pub struct App {
+    pub config: Config,
+    pub db: Db,
+    pub accounts: Accounts,
+    pub engine: Engine,
+    pub limits: guard::Limits,
+}
+
+pub type Shared = Arc<App>;
+
+impl App {
+    pub fn new(config: Config) -> Result<Shared, String> {
+        let db = Db::new(&config.database_url, config.database_ca.as_deref(), config.database_connections)?;
+        let http = reqwest::Client::builder()
+            .user_agent("clude")
+            .connect_timeout(Duration::from_secs(8))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let reader = claude(&config)?.map(|client| Reader { client, model: models::HELPER.into() });
+        let vectors = config.embedding.clone().map(|settings| Vectors::new(http.clone(), settings));
+        Ok(Arc::new(Self {
+            engine: Engine::new(db.clone(), reader, vectors),
+            accounts: Accounts { db: db.clone() },
+            db,
+            config,
+            limits: guard::Limits::default(),
+        }))
+    }
+}
+
+/// The connection to Claude. It tries again by itself when the first try fails.
+fn claude(config: &Config) -> Result<Option<anthropic::Client>, String> {
+    let Some(key) = &config.anthropic_key else { return Ok(None) };
+    let mut builder = anthropic::Client::builder().api_key(key).max_retries(2).connect_timeout(Duration::from_secs(8));
+    if let Some(url) = &config.anthropic_url {
+        builder = builder.base_url(url);
+    }
+    builder.build().map(Some).map_err(|e| format!("ANTHROPIC_API_KEY: {e}"))
+}
+
+pub fn router(app: Shared) -> Router {
+    let api = Router::new()
+        .nest("/api/v1", v1::routes())
+        .layer(from_fn_with_state(app.clone(), guard::per_address))
+        .layer(from_fn(no_store));
+    Router::new()
+        .route("/health", get(health))
+        .merge(api)
+        .fallback(|| async { ApiError::not_found("There is nothing at this address") })
+        .layer(CatchPanicLayer::custom(panicked))
+        .layer(from_fn(traced))
+        .layer(from_fn_with_state(app.clone(), security_headers))
+        .with_state(app)
+}
+
+pub async fn serve(app: Shared, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> std::io::Result<()> {
+    let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service).with_graceful_shutdown(stop).await
+}
+
+/// For the host: whether to send people here. Also says what is not set up, without details.
+async fn health(State(app): State<Shared>) -> Response {
+    match app.db.ready().await {
+        Ok(true) => Json(json!({ "status": "ok" })).into_response(),
+        Ok(false) => ApiError::not_set_up("The database is not up to date. Run: clude migrate").into_response(),
+        Err(error) => ApiError::from(error).into_response(),
+    }
+}
+
+/// Gives every request a number, which the caller sees and every line of the log carries.
+async fn traced(request: Request, next: Next) -> Response {
+    let id = Uuid::now_v7();
+    // The pattern of the address, not the address itself: that can hold somebody's name.
+    let path = request.extensions().get::<MatchedPath>().map_or("other", MatchedPath::as_str).to_owned();
+    let span = tracing::info_span!("request", %id, method = %request.method(), path);
+    let mut response = next.run(request).instrument(span).await;
+    if let Ok(id) = HeaderValue::from_str(&id.to_string()) {
+        response.headers_mut().insert("clude-request-id", id);
+    }
+    response
+}
+
+async fn no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn security_headers(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    let mut set = |name: HeaderName, value: &'static str| {
+        headers.entry(name).or_insert(HeaderValue::from_static(value));
+    };
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::REFERRER_POLICY, "strict-origin-when-cross-origin");
+    set(header::X_FRAME_OPTIONS, "DENY");
+    set(header::CONTENT_SECURITY_POLICY, "default-src 'none'; frame-ancestors 'none'");
+    set(HeaderName::from_static("cross-origin-opener-policy"), "same-origin-allow-popups");
+    set(HeaderName::from_static("permissions-policy"), "camera=(), geolocation=(), microphone=(), payment=()");
+    if app.config.site.starts_with("https://") {
+        set(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000");
+    }
+    response
+}
+
+fn panicked(reason: Box<dyn Any + Send>) -> Response {
+    let reason = reason.downcast_ref::<String>().map(String::as_str).or_else(|| reason.downcast_ref::<&str>().copied());
+    tracing::error!(reason = reason.unwrap_or("unknown"), "a request ran into a bug");
+    ApiError::internal().into_response()
+}
