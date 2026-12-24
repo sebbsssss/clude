@@ -108,10 +108,8 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     fields.done_for(&names)?;
 
     let mut caller = open(&app, key, Kind::Search).await?;
-    let (account, search) = (
-        caller.account,
-        Search { names: &names, query: &query, metadata: metadata.as_ref(), limit, min_score: min_score.unwrap_or(0.0) },
-    );
+    let (account, search) =
+        (caller.account, Search { names: &names, query: &query, metadata: metadata.as_ref(), limit, min_score: min_score.unwrap_or(0.0) });
     let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(account, search).await?) }).await;
     let shown = found.map(|found| {
         results(found.into_iter().map(|(memory, score)| Found { memory, score: (score * 1e4).round() / 1e4 }).collect::<Vec<_>>())

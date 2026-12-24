@@ -81,7 +81,9 @@ impl Privy {
             Err(error) => {
                 tracing::error!(error = %error.without_url(), "Privy's keys could not be read");
                 // Better an older list than nobody getting in.
-                known.map(|(_, key)| Some(key)).ok_or_else(|| ApiError::unavailable("Signing in does not work right now. Try again in a moment"))
+                known
+                    .map(|(_, key)| Some(key))
+                    .ok_or_else(|| ApiError::unavailable("Signing in does not work right now. Try again in a moment"))
             }
         }
     }

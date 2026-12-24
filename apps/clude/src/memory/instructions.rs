@@ -77,24 +77,15 @@ struct Line<'a> {
 /// JSON, so nothing written inside a conversation can pass itself off as another speaker or as memory.
 pub fn material(known: &[Known], day: Date, conversation: &[Message]) -> String {
     let material = Material {
-        memory: known
-            .iter()
-            .enumerate()
-            .map(|(i, k)| Fact { number: i + 1, text: &k.memory, date: k.event_date })
-            .collect(),
+        memory: known.iter().enumerate().map(|(i, k)| Fact { number: i + 1, text: &k.memory, date: k.event_date }).collect(),
         conversation_date: format!("{day}, {}", weekday(day)),
         conversation: conversation
             .iter()
-            .map(|m| Line {
-                speaker: m.role.name(),
-                name: m.name.as_deref().filter(|n| !n.is_empty()),
-                text: &m.content,
-            })
+            .map(|m| Line { speaker: m.role.name(), name: m.name.as_deref().filter(|n| !n.is_empty()), text: &m.content })
             .collect(),
     };
     let mut json = Vec::new();
-    let mut writer =
-        serde_json::Serializer::with_formatter(&mut json, serde_json::ser::PrettyFormatter::with_indent(b" "));
+    let mut writer = serde_json::Serializer::with_formatter(&mut json, serde_json::ser::PrettyFormatter::with_indent(b" "));
     // Only text, numbers and lists: this cannot fail.
     let _ = material.serialize(&mut writer);
     String::from_utf8(json).unwrap_or_default()

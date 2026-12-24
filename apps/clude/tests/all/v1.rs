@@ -52,11 +52,15 @@ async fn learns_replaces_finds_and_forgets() {
     assert_eq!(find("Where does this person live?", "ben").await, json!({ "results": [] }));
 
     let history = world.api(&dev, "GET", &format!("/memories/{id}/history"), None).await.ok();
-    let versions: Vec<_> = history["results"].as_array().unwrap().iter().map(|v| (&v["event"], &v["memory"], &v["previous_memory"])).collect();
-    assert_eq!(versions, [
-        (&json!("ADD"), &json!("Lives in Berlin"), &Value::Null),
-        (&json!("UPDATE"), &json!("Lives in Lisbon"), &json!("Lives in Berlin")),
-    ]);
+    let versions: Vec<_> =
+        history["results"].as_array().unwrap().iter().map(|v| (&v["event"], &v["memory"], &v["previous_memory"])).collect();
+    assert_eq!(
+        versions,
+        [
+            (&json!("ADD"), &json!("Lives in Berlin"), &Value::Null),
+            (&json!("UPDATE"), &json!("Lives in Lisbon"), &json!("Lives in Berlin")),
+        ]
+    );
 
     assert_eq!(events(&world.api(&dev, "POST", "/memories", say("Please forget where I live.")).await), ["DELETE"]);
     assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), ["Is allergic to peanuts"]);
@@ -255,7 +259,8 @@ async fn one_persons_conversations_are_read_in_order_even_by_two_servers() {
     let dev = one.customer().await;
     // The first answer takes long. The second must wait for it and see what it stored.
     one.outside.plan(
-        Planned::changes(json!([{ "action": "add", "number": null, "memory": "Lives in Lisbon", "date": null }])).after(Duration::from_millis(700)),
+        Planned::changes(json!([{ "action": "add", "number": null, "memory": "Lives in Lisbon", "date": null }]))
+            .after(Duration::from_millis(700)),
     );
     let first = one.api(&dev, "POST", "/memories", say("I moved to Lisbon"));
     let second = async {
@@ -273,7 +278,8 @@ async fn what_was_deleted_meanwhile_does_not_come_back() {
     let world = World::new().await;
     let dev = world.customer().await;
     world.outside.plan(
-        Planned::changes(json!([{ "action": "add", "number": null, "memory": "Lives in Lisbon", "date": null }])).after(Duration::from_millis(500)),
+        Planned::changes(json!([{ "action": "add", "number": null, "memory": "Lives in Lisbon", "date": null }]))
+            .after(Duration::from_millis(500)),
     );
     let reading = world.api(&dev, "POST", "/memories", say("I live in Lisbon"));
     let wiping = async {

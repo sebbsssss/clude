@@ -38,9 +38,8 @@ pub fn clean_date(raw: Option<&str>) -> Option<Date> {
 
 pub fn check(proposed: &[Proposed], known: &[Known]) -> Result<Vec<Change>, MemoryError> {
     // Numbers are counted from 1.
-    let target_of = |p: &Proposed| {
-        p.number.and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1)).filter(|&n| n < known.len())
-    };
+    let target_of =
+        |p: &Proposed| p.number.and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_sub(1)).filter(|&n| n < known.len());
 
     // What goes is settled first. It no longer counts as known, so a new fact in its place is kept.
     let mut gone = HashSet::new();
@@ -50,8 +49,7 @@ pub fn check(proposed: &[Proposed], known: &[Known]) -> Result<Vec<Change>, Memo
             changes.push(Change::Forget { target });
         }
     }
-    let mut said: HashSet<String> =
-        known.iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, k)| gist(&k.memory)).collect();
+    let mut said: HashSet<String> = known.iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, k)| gist(&k.memory)).collect();
     let mut replaced = HashSet::new();
 
     for p in proposed.iter().filter(|p| p.action != Action::Forget) {

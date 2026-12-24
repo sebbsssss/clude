@@ -5,6 +5,8 @@ mod calls;
 mod conversation;
 mod fields;
 mod guard;
+mod mcp;
+mod oauth;
 mod v1;
 
 use std::{any::Any, net::SocketAddr, sync::Arc, time::Duration};
@@ -25,6 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     accounts::Accounts,
+    apps::Apps,
     config::Config,
     db::Db,
     error::ApiError,
@@ -38,6 +41,7 @@ pub struct App {
     pub config: Config,
     pub db: Db,
     pub accounts: Accounts,
+    pub apps: Apps,
     pub engine: Engine,
     pub privy: Option<Privy>,
     pub limits: guard::Limits,
@@ -48,17 +52,15 @@ pub type Shared = Arc<App>;
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
         let db = Db::new(&config.database_url, config.database_ca.as_deref(), config.database_connections)?;
-        let http = reqwest::Client::builder()
-            .user_agent("clude")
-            .connect_timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let http =
+            reqwest::Client::builder().user_agent("clude").connect_timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
         let reader = claude(&config)?.map(|client| Reader { client, model: models::HELPER.into() });
         let vectors = config.embedding.clone().map(|settings| Vectors::new(http.clone(), settings));
         Ok(Arc::new(Self {
             engine: Engine::new(db.clone(), reader, vectors),
             privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
             accounts: Accounts { db: db.clone() },
+            apps: Apps::new(db.clone(), !config.site.starts_with("https://"))?,
             db,
             config,
             limits: guard::Limits::default(),
@@ -80,11 +82,13 @@ pub fn router(app: Shared) -> Router {
     let api = Router::new()
         .nest("/api/v1", v1::routes())
         .nest("/api/app", app::routes())
-        .layer(from_fn_with_state(app.clone(), guard::per_address))
-        .layer(from_fn(no_store));
+        .layer(from_fn_with_state(app.clone(), guard::per_address::<1_200>));
+    // Behind one address of Claude or ChatGPT there are many people.
+    let for_apps =
+        Router::new().merge(oauth::routes()).merge(mcp::routes()).layer(from_fn_with_state(app.clone(), guard::per_address::<12_000>));
     Router::new()
         .route("/health", get(health))
-        .merge(api)
+        .merge(api.merge(for_apps).layer(from_fn(no_store)))
         .fallback(|| async { ApiError::not_found("There is nothing at this address") })
         .layer(CatchPanicLayer::custom(panicked))
         .layer(from_fn(traced))

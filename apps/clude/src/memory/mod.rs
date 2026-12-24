@@ -239,6 +239,11 @@ impl Engine {
         Self { store: Store { db }, reader, vectors, turns: Turns::default() }
     }
 
+    /// Whether there is a model that finds the facts in a conversation.
+    pub fn can_read(&self) -> bool {
+        self.reader.is_some()
+    }
+
     /// Store what is new, replace what is outdated, forget what was asked. `spent` counts what the
     /// model used, also when the lesson fails in the end.
     ///
@@ -375,9 +380,7 @@ impl Engine {
             Some(vectors) => Some(vectors.of_question(search.query).await?),
             None => None,
         };
-        self.store
-            .search(account, search.names, search.query, vector, search.metadata, search.limit, search.min_score)
-            .await
+        self.store.search(account, search.names, search.query, vector, search.metadata, search.limit, search.min_score).await
     }
 
     pub async fn list(

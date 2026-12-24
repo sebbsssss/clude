@@ -61,7 +61,7 @@ impl Fields {
     /// From an address, where everything is text.
     pub fn of_query(query: Option<&str>) -> Result<Self> {
         let mut left = Map::new();
-        for (name, value) in parse_query(query.unwrap_or_default()) {
+        for (name, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()).into_owned() {
             if left.insert(name.clone(), Value::String(value)).is_some() {
                 return Err(ApiError::refused(format!("{} is given twice", text::cut(&name, 100))));
             }
@@ -161,9 +161,7 @@ impl Fields {
     pub fn done_for(self, names: &Names) -> Result<()> {
         self.done()?;
         if *names == Names::default() {
-            return Err(ApiError::refused(
-                "Say whose memory this is: send at least one of user_id, agent_id, app_id or run_id",
-            ));
+            return Err(ApiError::refused("Say whose memory this is: send at least one of user_id, agent_id, app_id or run_id"));
         }
         Ok(())
     }
@@ -196,15 +194,9 @@ pub fn with_commas(number: i64) -> String {
     if number < 0 { format!("-{text}") } else { text }
 }
 
-pub fn parse_query(query: &str) -> Vec<(String, String)> {
-    reqwest::Url::parse(&format!("http://x/?{query}"))
-        .map(|url| url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect())
-        .unwrap_or_default()
-}
-
-/// For pages and sign-in steps, where unknown parts of an address do not matter.
-pub fn query_map(query: Option<&str>) -> HashMap<String, String> {
-    parse_query(query.unwrap_or_default()).into_iter().collect()
+/// For addresses and forms where unknown parts do not matter.
+pub fn pairs(form: &str) -> HashMap<String, String> {
+    form_urlencoded::parse(form.as_bytes()).into_owned().collect()
 }
 
 #[cfg(test)]

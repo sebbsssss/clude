@@ -46,9 +46,7 @@ impl Store {
     }
 
     pub async fn end_turn(&self, account: Uuid, who: &str, holder: Uuid) -> Result<(), MemoryError> {
-        self.db
-            .rows("DELETE FROM clude.turns WHERE account_id = $1 AND who = $2 AND holder = $3", params![account, who, holder])
-            .await?;
+        self.db.rows("DELETE FROM clude.turns WHERE account_id = $1 AND who = $2 AND holder = $3", params![account, who, holder]).await?;
         Ok(())
     }
 
@@ -112,18 +110,7 @@ impl Store {
             .rows(
                 "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, score
                    FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                params![
-                    account,
-                    names.user,
-                    names.agent,
-                    names.app,
-                    names.run,
-                    query,
-                    vector,
-                    metadata.cloned(),
-                    limit,
-                    min_score
-                ],
+                params![account, names.user, names.agent, names.app, names.run, query, vector, metadata.cloned(), limit, min_score],
             )
             .await?;
         Ok(rows.iter().map(|row| (memory(row), row.get(11))).collect())
@@ -189,12 +176,7 @@ impl Store {
             at: first.get(1),
         }];
         versions.extend(rows.iter().filter_map(|row| {
-            Some(Version {
-                event: Event::Update,
-                memory: row.get::<_, Option<String>>(3)?,
-                previous_memory: row.get(2),
-                at: row.get(4),
-            })
+            Some(Version { event: Event::Update, memory: row.get::<_, Option<String>>(3)?, previous_memory: row.get(2), at: row.get(4) })
         }));
         Ok(Some(versions))
     }
@@ -220,16 +202,13 @@ impl Store {
     }
 
     pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<bool, MemoryError> {
-        let gone: i32 =
-            self.db.one("SELECT clude.delete_memory($1, $2, $3)", params![account, whose == Whose::Mine, id]).await?.get(0);
+        let gone: i32 = self.db.one("SELECT clude.delete_memory($1, $2, $3)", params![account, whose == Whose::Mine, id]).await?.get(0);
         Ok(gone > 0)
     }
 
     pub async fn wipe(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
-        let row = self
-            .db
-            .one("SELECT clude.wipe($1, $2, $3, $4, $5)", params![account, names.user, names.agent, names.app, names.run])
-            .await?;
+        let row =
+            self.db.one("SELECT clude.wipe($1, $2, $3, $4, $5)", params![account, names.user, names.agent, names.app, names.run]).await?;
         Ok(row.get(0))
     }
 
@@ -244,10 +223,7 @@ impl Store {
                 params![account, after, limit, ME],
             )
             .await?;
-        Ok(rows
-            .iter()
-            .map(|row| Person { user_id: row.get(0), memories: row.get(1), last_added_at: row.get(2) })
-            .collect())
+        Ok(rows.iter().map(|row| Person { user_id: row.get(0), memories: row.get(1), last_added_at: row.get(2) }).collect())
     }
 }
 

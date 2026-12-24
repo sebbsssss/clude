@@ -50,9 +50,7 @@ pub fn read_add(body: Value) -> Result<Add> {
         ));
     }
     if !infer && conversation.iter().any(|m| text::length(&m.content) > MAX_MEMORY) {
-        return Err(ApiError::refused(
-            "With \"infer\": false every message becomes a memory, and a memory can have 8,000 characters",
-        ));
+        return Err(ApiError::refused("With \"infer\": false every message becomes a memory, and a memory can have 8,000 characters"));
     }
     Ok(Add { names, conversation, metadata, infer, instructions, day })
 }
@@ -205,9 +203,15 @@ mod tests {
             (json!([{ "role": "me", "content": "Hi" }]), "messages[0].role must be \"user\" or \"assistant\""),
             (json!([{ "role": "user" }]), "messages[0].content must be a text or a list of parts"),
             (json!([{ "role": "assistant" }]), "messages[0].content must be a text or a list of parts"),
-            (json!([{ "role": "user", "content": ["Hi"] }]), "messages[0].content[0] must be an object such as { \"type\": \"text\", \"text\": \"Hello\" }"),
+            (
+                json!([{ "role": "user", "content": ["Hi"] }]),
+                "messages[0].content[0] must be an object such as { \"type\": \"text\", \"text\": \"Hello\" }",
+            ),
             (json!([{ "role": "user", "content": [{ "type": "text" }] }]), "messages[0].content[0] needs a \"text\""),
-            (json!([{ "role": "user", "content": [{ "type": "txt", "text": "Hi" }] }]), "messages[0].content[0].type \"txt\" is not known. The type of a text is \"text\""),
+            (
+                json!([{ "role": "user", "content": [{ "type": "txt", "text": "Hi" }] }]),
+                "messages[0].content[0].type \"txt\" is not known. The type of a text is \"text\"",
+            ),
         ] {
             assert_eq!(problem(json!({ "user_id": "mia", "messages": messages })), expected);
         }

@@ -10,7 +10,7 @@ use clude::{
     http::{self, App, Shared},
     params,
 };
-use reqwest::{Method, header::HeaderMap};
+use reqwest::{Method, header::HeaderMap, redirect::Policy};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -126,7 +126,7 @@ impl World {
         change(&mut config);
         let app = App::new(config).expect("a working configuration");
         tokio::spawn(http::serve(app.clone(), listener, std::future::pending()));
-        let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(60)).build().unwrap();
+        let http = reqwest::Client::builder().no_proxy().redirect(Policy::none()).timeout(Duration::from_secs(60)).build().unwrap();
         Self { site, app, outside, http }
     }
 
@@ -151,8 +151,11 @@ impl World {
         if let Some(body) = body {
             request = request.body(body.to_string());
         }
-        let response = request.send().await.expect("an answer");
-        Answer { status: response.status().as_u16(), headers: response.headers().clone(), text: response.text().await.unwrap() }
+        answer(request).await
+    }
+
+    pub async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Answer {
+        answer(self.http.post(format!("{}{path}", self.site)).form(fields)).await
     }
 
     /// A call of the developer API.
@@ -170,8 +173,17 @@ impl World {
         self.call(method, &format!("/api/app{path}"), &headers, body.into().as_ref()).await
     }
 
-    /// Change something about an account directly in the database.
-    pub async fn set(&self, who: &Customer, change: &str) {
-        self.app.db.rows(&format!("UPDATE clude.accounts SET {change} WHERE id = $1"), params![who.account]).await.unwrap();
+    /// Change something directly in the database. `$1` is the account.
+    pub async fn sql(&self, who: &Customer, sql: &str) {
+        self.app.db.rows(sql, params![who.account]).await.unwrap();
     }
+
+    pub async fn set(&self, who: &Customer, change: &str) {
+        self.sql(who, &format!("UPDATE clude.accounts SET {change} WHERE id = $1")).await;
+    }
+}
+
+async fn answer(request: reqwest::RequestBuilder) -> Answer {
+    let response = request.send().await.expect("an answer");
+    Answer { status: response.status().as_u16(), headers: response.headers().clone(), text: response.text().await.unwrap() }
 }

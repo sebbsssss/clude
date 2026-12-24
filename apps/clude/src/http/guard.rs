@@ -56,20 +56,28 @@ pub fn address(app: &Shared, parts: &Parts) -> String {
         None => parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map_or_else(|| "unknown".to_owned(), |ConnectInfo(address)| address.ip().to_string()),
+            .map_or_else(|| "unknown".to_owned(), |ConnectInfo(address)| address.ip().to_canonical().to_string()),
     }
 }
 
 /// For everything that is not a page or a picture.
-pub async fn per_address(State(app): State<Shared>, request: Request, next: Next) -> Response {
+pub async fn per_address<const PER_MINUTE: u32>(State(app): State<Shared>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
-    if !app.limits.allow(&format!("a {}", address(&app, &parts)), 1_200) {
+    if !app.limits.allow(&format!("a {}", address(&app, &parts)), PER_MINUTE) {
         return too_fast().into_response();
     }
     next.run(Request::from_parts(parts, body)).await
 }
 
 // ── Programs with a key ──────────────────────────────────────────────────────────────────────────
+
+/// What is shown as "Authorization: Bearer …".
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let mut words = headers.get(header::AUTHORIZATION)?.to_str().ok()?.split_whitespace();
+    let (scheme, secret) = (words.next()?, words.next()?);
+    let known = scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token");
+    (known && words.next().is_none()).then_some(secret)
+}
 
 /// The fingerprint of the key that was shown.
 pub struct KeyHash(pub String);
@@ -78,8 +86,8 @@ impl FromRequestParts<Shared> for KeyHash {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self> {
-        let header = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        let hash = secrets::fingerprint(accounts::key_in(header).ok_or_else(wrong_key)?);
+        let key = bearer(&parts.headers).filter(|key| accounts::is_key(key)).ok_or_else(wrong_key)?;
+        let hash = secrets::fingerprint(key);
         if !app.limits.allow(&hash, 600) {
             return Err(too_fast());
         }
@@ -172,11 +180,22 @@ mod tests {
         assert!(limits.allow("ben", 3));
     }
 
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        pairs.iter().map(|(k, v)| (header::HeaderName::from_static(k), header::HeaderValue::from_static(v))).collect()
+    }
+
+    #[test]
+    fn finds_the_secret_in_a_header() {
+        for fine in ["Bearer abc", "  token   abc ", "bearer\tabc"] {
+            assert_eq!(bearer(&headers(&[("authorization", fine)])), Some("abc"), "{fine}");
+        }
+        for wrong in ["abc", "Basic abc", "Bearer abc x", "Bearer", ""] {
+            assert_eq!(bearer(&headers(&[("authorization", wrong)])), None, "{wrong}");
+        }
+    }
+
     #[test]
     fn only_our_own_pages_may_change_things() {
-        let headers = |pairs: &[(&'static str, &'static str)]| {
-            pairs.iter().map(|(k, v)| (header::HeaderName::from_static(k), header::HeaderValue::from_static(v))).collect::<HeaderMap>()
-        };
         assert!(from_own_page(&headers(&[("origin", "https://clude.io"), ("host", "clude.io")])));
         assert!(from_own_page(&headers(&[("origin", "http://localhost:3000"), ("host", "localhost:3000")])));
         assert!(from_own_page(&headers(&[("origin", "https://clude.io"), ("host", "127.0.0.1"), ("x-forwarded-host", "clude.io")])));

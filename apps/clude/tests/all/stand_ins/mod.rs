@@ -6,13 +6,15 @@ pub mod privy;
 mod vectors;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{
-    Router,
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
     routing::{get, post},
 };
 use serde_json::{Value, json};
@@ -28,6 +30,7 @@ pub struct StandIns {
 
 #[derive(Default)]
 struct Memory {
+    published: HashMap<String, Value>,
     seen: Vec<(&'static str, Value)>,
     planned: VecDeque<Planned>,
 }
@@ -80,6 +83,7 @@ impl StandIns {
             .route("/privy/api/v1/apps/{app}", get(privy::about))
             .route("/privy/api/v1/apps/{app}/jwks.json", get(privy::keys))
             .nest("/privy/api/v1", privy::routes())
+            .route("/apps/{name}", get(published))
             .with_state(own.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
         own
@@ -98,7 +102,17 @@ impl StandIns {
         self.memory.lock().unwrap().seen.iter().filter(|(name, _)| *name == service).map(|(_, v)| v.clone()).collect()
     }
 
+    /// An app describes itself at `/apps/{name}`.
+    pub fn publish(&self, name: &str, description: Value) {
+        self.memory.lock().unwrap().published.insert(name.into(), description);
+    }
+
     fn see(&self, service: &'static str, request: &Value) {
         self.memory.lock().unwrap().seen.push((service, request.clone()));
     }
+}
+
+async fn published(State(own): State<StandIns>, Path(name): Path<String>) -> Result<Json<Value>, StatusCode> {
+    own.see("apps", &json!(name));
+    own.memory.lock().unwrap().published.get(&name).cloned().map(Json).ok_or(StatusCode::NOT_FOUND)
 }

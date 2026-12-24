@@ -111,7 +111,10 @@ async fn memories_can_be_added_found_changed_and_deleted_by_hand() {
     let found = world.app(&ana, "POST", "/memories/search", json!({ "query": "Which town?" })).await.ok();
     assert_eq!(found["results"][0]["memory"], "I live in Berlin.");
     let changed = world.app(&ana, "PATCH", &format!("/memories/{id}"), json!({ "memory": "I live in Porto." })).await.ok();
-    assert_eq!((&changed["memory"], &changed["event_date"], &changed["source"]), (&json!("I live in Porto."), &json!("2024-02-01"), &json!("you")));
+    assert_eq!(
+        (&changed["memory"], &changed["event_date"], &changed["source"]),
+        (&json!("I live in Porto."), &json!("2024-02-01"), &json!("you"))
+    );
     let versions = world.app(&ana, "GET", &format!("/memories/{id}/history"), None).await.ok();
     assert_eq!(versions["results"].as_array().unwrap().len(), 2);
 

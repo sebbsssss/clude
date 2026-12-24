@@ -59,8 +59,8 @@ impl Reader {
     /// `spent` is told what each answer used, also when the answer turns out to be useless.
     pub async fn find_facts(&self, question: &Question<'_>, spent: &mut Spent) -> Result<Vec<Proposed>, MemoryError> {
         // The rules are the same for every customer, so they are read from the cache on busy days.
-        let rules = TextBlockParam::new(instructions(question.about_a_person, question.instructions))
-            .cache_control(CacheControl::ephemeral());
+        let rules =
+            TextBlockParam::new(instructions(question.about_a_person, question.instructions)).cache_control(CacheControl::ephemeral());
         let question = MessageParam::user(material(question.known, question.day, question.conversation));
         let params = MessageCreateParams::new(self.model.as_str(), [question], MAX_TOKENS)
             .system([rules])

@@ -102,7 +102,10 @@ mod tests {
         assert!(pieces.len() <= MAX_PIECES);
         assert_eq!(pieces.concat().len(), 20_000);
 
-        let many = vec!["Quite a long message, long enough to stand alone, because it has so many words in it that it is above the limit of one hundred and fifty characters. Really."; 100];
+        let many = vec![
+            "Quite a long message, long enough to stand alone, because it has so many words in it that it is above the limit of one hundred and fifty characters. Really.";
+            100
+        ];
         assert!(lookup_pieces(&said(&many)).len() <= MAX_PIECES);
     }
 }

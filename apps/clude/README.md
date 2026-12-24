@@ -19,6 +19,7 @@ Developers use the same memory for the users of their own apps, through the API.
 | Folder | What is in it |
 |---|---|
 | `src/memory` | Learning from conversations, finding, correcting and forgetting |
+| `src/accounts.rs`, `src/apps.rs` | People, their keys and plans, and the apps they have connected |
 | `src/http` | Everything that answers requests: pages, app, API, app connections, payments |
 | `src/chat` | Answers in the chat, with memory |
 | `src/billing` | Plans and payments through Stripe |
@@ -47,3 +48,19 @@ DATABASE_URL=postgres://localhost/clude cargo run     # http://localhost:3000
 ```
 
 All settings are described in `src/config.rs`.
+
+To try it without any account elsewhere, start the stand-ins of the tests. They print the settings
+to use, and sign everybody in with the code 123456:
+
+```bash
+cargo run --example stand-ins
+```
+
+## Test it
+
+The tests need a Postgres server on which they may create and drop databases of their own, with
+pgvector installed. Never point them at a server that matters.
+
+```bash
+TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432 cargo test
+```

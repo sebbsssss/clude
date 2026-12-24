@@ -39,10 +39,8 @@ fn last_text(request: &Value) -> &str {
 fn facts_in(material: &Value) -> Vec<Value> {
     let empty = Vec::new();
     let list = |name: &str| material[name].as_array().unwrap_or(&empty).clone();
-    let known: Vec<(i64, String)> = list("memory")
-        .iter()
-        .map(|m| (m["number"].as_i64().unwrap_or(0), m["text"].as_str().unwrap_or_default().to_owned()))
-        .collect();
+    let known: Vec<(i64, String)> =
+        list("memory").iter().map(|m| (m["number"].as_i64().unwrap_or(0), m["text"].as_str().unwrap_or_default().to_owned())).collect();
     let mut changes = Vec::new();
     for line in list("conversation").iter().filter(|l| l["speaker"] == "user") {
         let text = line["text"].as_str().unwrap_or_default().replace(" and I ", ". I ").replace(" and we ", ". We ");

@@ -1,6 +1,10 @@
 //! `clude` starts the server. `clude migrate` brings the database up to date and stops.
 
-use std::{io::IsTerminal, net::Ipv6Addr, process::ExitCode};
+use std::{
+    io::{ErrorKind, IsTerminal},
+    net::{Ipv4Addr, Ipv6Addr},
+    process::ExitCode,
+};
 
 use clude::{
     config::Config,
@@ -43,9 +47,17 @@ async fn serve(config: Config) -> Result<(), String> {
     if migrates {
         migrate(&app.db).await?;
     }
-    let listener = TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await.map_err(|e| format!("Port {port}: {e}"))?;
+    let listener = listen(port).await.map_err(|e| format!("Port {port}: {e}"))?;
     tracing::info!(site = app.config.site, port, "Clude is running");
     http::serve(app, listener, asked_to_stop()).await.map_err(|e| e.to_string())
+}
+
+/// On both kinds of addresses, or only on the older ones where the system knows no others.
+async fn listen(port: u16) -> std::io::Result<TcpListener> {
+    match TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await {
+        Err(error) if error.kind() != ErrorKind::AddrInUse => TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await,
+        bound => bound,
+    }
 }
 
 async fn migrate(db: &Db) -> Result<(), String> {

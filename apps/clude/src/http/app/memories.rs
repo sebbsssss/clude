@@ -45,14 +45,7 @@ struct Shown {
 
 impl From<Memory> for Shown {
     fn from(m: Memory) -> Self {
-        Self {
-            id: m.id,
-            memory: m.memory,
-            event_date: m.event_date,
-            source: m.source,
-            created_at: m.created_at,
-            updated_at: m.updated_at,
-        }
+        Self { id: m.id, memory: m.memory, event_date: m.event_date, source: m.source, created_at: m.created_at, updated_at: m.updated_at }
     }
 }
 
@@ -84,8 +77,7 @@ async fn search(State(app): State<Shared>, session: Session, Body(body): Body) -
     fields.done()?;
     let mut caller = app.accounts.open(session.account, Kind::Search).await?;
     let search = Search { names: &names, query: &query, metadata: None, limit: 30, min_score: 0.0 };
-    let found =
-        calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(session.account, search).await?) }).await?;
+    let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(session.account, search).await?) }).await?;
     Ok(Json(json!({ "results": found.into_iter().map(|(memory, _)| Shown::from(memory)).collect::<Vec<_>>() })))
 }
 
@@ -115,14 +107,8 @@ async fn learn(State(app): State<Shared>, session: Session, Body(body): Body) ->
 
 async fn teach(app: &Shared, session: &Session, names: Names, text: &str, how: How, source: &str) -> Result<Json<Value>> {
     let caller = app.accounts.open(session.account, Kind::Add).await?;
-    let lesson = Lesson {
-        names,
-        conversation: vec![Message::user(text)],
-        how,
-        metadata: json!({}),
-        source: source.into(),
-        since: caller.opened_at,
-    };
+    let lesson =
+        Lesson { names, conversation: vec![Message::user(text)], how, metadata: json!({}), source: source.into(), since: caller.opened_at };
     let (_, learned) = calls::learn(app, caller, lesson).await;
     Ok(Json(json!({ "results": learned? })))
 }
@@ -149,12 +135,7 @@ async fn change(
     Ok(Json(changed.await?.into()))
 }
 
-async fn forget(
-    State(app): State<Shared>,
-    session: Session,
-    Path(id): Path<String>,
-    RawQuery(query): RawQuery,
-) -> Result<Json<Value>> {
+async fn forget(State(app): State<Shared>, session: Session, Path(id): Path<String>, RawQuery(query): RawQuery) -> Result<Json<Value>> {
     let mut address = Fields::of_query(query.as_deref())?;
     let (_, whose) = whose(&mut address)?;
     address.done()?;
@@ -171,12 +152,7 @@ async fn forget_everything(State(app): State<Shared>, session: Session, RawQuery
     Ok(Json(json!({ "deleted": app.engine.wipe(session.account, &names).await? })))
 }
 
-async fn history(
-    State(app): State<Shared>,
-    session: Session,
-    Path(id): Path<String>,
-    RawQuery(query): RawQuery,
-) -> Result<Json<Value>> {
+async fn history(State(app): State<Shared>, session: Session, Path(id): Path<String>, RawQuery(query): RawQuery) -> Result<Json<Value>> {
     let mut address = Fields::of_query(query.as_deref())?;
     let (_, whose) = whose(&mut address)?;
     address.done()?;

@@ -1,6 +1,7 @@
 //! The calls of the app itself: `/api/app`. The caller is a signed-in browser with our cookie, so
 //! every call that changes something has to come from one of our own pages.
 
+mod consent;
 mod memories;
 
 use axum::{
@@ -35,6 +36,7 @@ pub fn routes() -> Router<Shared> {
         .route("/keys/{id}", delete(revoke_key))
         .route("/connections", get(connections))
         .route("/connections/{id}", delete(disconnect))
+        .route("/consent", get(consent::question).post(consent::decide))
         .merge(memories::routes())
         .fallback(|| async { ApiError::not_found("There is nothing at this address") })
         .layer(from_fn(guard::own_pages_only))

@@ -110,11 +110,8 @@ impl Db {
             .keepalives_idle(Duration::from_secs(20))
             .tcp_user_timeout(Duration::from_secs(20));
 
-        let manager = Manager::from_config(
-            config,
-            MakeRustlsConnect::new(tls(ca)?),
-            ManagerConfig { recycling_method: RecyclingMethod::Fast },
-        );
+        let manager =
+            Manager::from_config(config, MakeRustlsConnect::new(tls(ca)?), ManagerConfig { recycling_method: RecyclingMethod::Fast });
         let pool = Pool::builder(manager)
             .max_size(connections)
             .runtime(Runtime::Tokio1)
@@ -169,8 +166,7 @@ impl Db {
         let mut connection = self.connection().await?;
         let transaction = connection.transaction().await?;
         transaction.batch_execute("SELECT pg_advisory_xact_lock(2026122401); CREATE SCHEMA IF NOT EXISTS clude; SET LOCAL search_path = clude, public, extensions; SET LOCAL client_min_messages = warning; CREATE TABLE IF NOT EXISTS migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())").await?;
-        let done: Vec<String> =
-            transaction.query_typed("SELECT name FROM migrations", &[]).await?.iter().map(|row| row.get(0)).collect();
+        let done: Vec<String> = transaction.query_typed("SELECT name FROM migrations", &[]).await?.iter().map(|row| row.get(0)).collect();
         let mut applied = Vec::new();
         for (name, sql) in MIGRATIONS.iter().filter(|(name, _)| !done.iter().any(|d| d == name)) {
             transaction.batch_execute(sql).await?;

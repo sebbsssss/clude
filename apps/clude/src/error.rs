@@ -50,11 +50,7 @@ impl ApiError {
     }
 
     pub fn internal() -> Self {
-        Self::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "Something went wrong on our side. Try again, and tell us if it stays",
-        )
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong on our side. Try again, and tell us if it stays")
     }
 
     pub fn too_many(message: impl Into<Cow<'static, str>>) -> Self {
@@ -96,9 +92,7 @@ impl From<MemoryError> for ApiError {
             // The reason is in the log already.
             MemoryError::Unavailable(_) => Self::unavailable("Clude cannot answer right now. Try again in a moment"),
             MemoryError::Busy(text) => Self::new(StatusCode::TOO_MANY_REQUESTS, "busy", text).retry_after(5),
-            MemoryError::Declined => {
-                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "declined", error.to_string()).counted()
-            }
+            MemoryError::Declined => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "declined", error.to_string()).counted(),
             MemoryError::TooLong(text) => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "too_long", text).counted(),
             MemoryError::StorageFull => storage_full().counted(),
             MemoryError::Duplicate => Self::new(StatusCode::CONFLICT, "duplicate", error.to_string()).counted(),

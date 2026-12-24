@@ -48,8 +48,7 @@ pub struct Caller {
     pub opened_at: Timestamp,
 }
 
-const CALLER: &str =
-    "account_id, allowed, used, monthly_limit, memories_stored, max_memories, period_starts, resets_at, opened_at";
+const CALLER: &str = "account_id, allowed, used, monthly_limit, memories_stored, max_memories, period_starts, resets_at, opened_at";
 
 fn caller(row: &Row) -> Caller {
     Caller {
@@ -154,9 +153,7 @@ impl Accounts {
 
     /// Customers pay only for calls that worked.
     pub async fn give_back(&self, caller: &Caller, kind: Kind) -> Result<()> {
-        self.db
-            .rows("SELECT clude.give_back($1, $2, $3)", params![caller.account, caller.period_start, kind.name()])
-            .await?;
+        self.db.rows("SELECT clude.give_back($1, $2, $3)", params![caller.account, caller.period_start, kind.name()]).await?;
         Ok(())
     }
 
@@ -280,9 +277,7 @@ impl Accounts {
     }
 
     pub async fn set_instructions(&self, account: Uuid, text: &str) -> Result<()> {
-        self.db
-            .rows("UPDATE clude.accounts SET instructions = $2, updated_at = now() WHERE id = $1", params![account, text])
-            .await?;
+        self.db.rows("UPDATE clude.accounts SET instructions = $2, updated_at = now() WHERE id = $1", params![account, text]).await?;
         Ok(())
     }
 
@@ -357,20 +352,10 @@ impl Accounts {
 
     /// Cuts the app off at once: its tokens go with the connection.
     pub async fn disconnect(&self, account: Uuid, id: Uuid) -> Result<bool> {
-        let done = self
-            .db
-            .changed("DELETE FROM clude.connections WHERE account_id = $1 AND id = $2 RETURNING 1", params![account, id])
-            .await?;
+        let done =
+            self.db.changed("DELETE FROM clude.connections WHERE account_id = $1 AND id = $2 RETURNING 1", params![account, id]).await?;
         Ok(done > 0)
     }
-}
-
-/// The key in an `Authorization` header, if there is one that could be ours.
-pub fn key_in(header: &str) -> Option<&str> {
-    let mut parts = header.split_whitespace();
-    let (scheme, key) = (parts.next()?, parts.next()?);
-    let known = scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token");
-    (known && parts.next().is_none() && is_key(key)).then_some(key)
 }
 
 pub fn is_key(text: &str) -> bool {
@@ -383,19 +368,4 @@ fn api_key(row: &Row) -> ApiKey {
 
 fn account_is_gone() -> ApiError {
     ApiError::new(StatusCode::UNAUTHORIZED, "not_signed_in", "This account no longer exists")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_a_key_in_a_header() {
-        let key = format!("clude_sk_{}", "a1".repeat(20));
-        assert_eq!(key_in(&format!("Bearer {key}")), Some(key.as_str()));
-        assert_eq!(key_in(&format!("  token   {key} ")), Some(key.as_str()));
-        for wrong in [key.clone(), format!("Basic {key}"), format!("Bearer {key} x"), format!("Bearer {key}x"), "Bearer".into(), String::new()] {
-            assert_eq!(key_in(&wrong), None, "{wrong}");
-        }
-    }
 }
