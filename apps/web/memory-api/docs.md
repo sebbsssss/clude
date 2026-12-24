@@ -100,6 +100,7 @@ Every call says whose memory it is about, with at least one of these names. They
 - With a `user_id` you only ever get memories of exactly that person.
 - Without a `user_id` you only get memories that belong to no person, for example what an agent has learned about its work. You never get a person's memories by accident.
 - `agent_id`, `app_id` and `run_id` narrow things down. Leave one out and it does not matter: a search for `mia` also finds what she told a certain agent.
+- An add can only change or forget what a search with the same names would find. Without a `user_id` it is stricter, and all names have to match. So if you know your visitors only by a `run_id`, none of them can change what another one said.
 
 If an id is missing in your code, the clients stop with an error instead of searching without it.
 
@@ -112,7 +113,7 @@ If an id is missing in your code, the clients stop with an error instead of sear
 | `messages` | A text, or a list of up to 200 messages with `role` and `content`, as you send them to a model. Up to 32,000 characters together. |
 | `user_id`, `agent_id`, `app_id`, `run_id` | Whose memory it is. At least one. |
 | `metadata` | An object of your own, up to 4 KB, stored with every new memory. You can search by it. |
-| `timestamp` | When the conversation took place, if that was not today. "Yesterday" is counted from this day. |
+| `timestamp` | When the conversation took place, in the person's own time and with its offset, such as `2026-05-08T18:30:00-07:00`. "Yesterday" is counted from this day. Without it, Clude takes today's date in UTC, which in an American evening is already tomorrow. |
 | `instructions` | Your own rules for what is worth keeping, up to 1,500 characters. |
 | `infer` | Set it to `false` to store every message word for word, without a model. A message can then have 8,000 characters. |
 
@@ -143,8 +144,9 @@ An empty list is normal. Most small talk holds nothing worth keeping.
 
 Good to know:
 
-- Only what the `user` and the `assistant` say is read. System messages, tool results and images are skipped.
-- When Clude is not sure whether a new fact replaces an old one, it keeps both.
+- Only what the `user` and the `assistant` say is read. System messages, tool results and images are skipped. A message that holds no text we can read, for example because of a mistyped field, is refused.
+- When Clude is not sure whether a new fact replaces an old one, it keeps both. It never writes over a text of more than 1,000 characters.
+- When a person wants something forgotten, one add goes through up to 400 memories. To be sure that nothing is left about a person, [delete them](#see-change-and-delete).
 - `event_date` is the day something happened or began, if the conversation says so.
 - Clude is told never to keep passwords, access codes, card numbers or bank account numbers. A model can make mistakes, so take them out yourself if you can. `infer: false` stores exactly what you send.
 - The facts are stored when the answer arrives, so a search right after it finds them.
@@ -199,6 +201,8 @@ Each result is a memory with a `score`. Clude compares the meaning of your quest
 
 Scores depend on how a question is worded. Try a few real questions before you choose a `min_score`.
 
+Two limits for large collections: a search looks at the newest 20,000 memories of a person or an agent, and shared words count only in the first 1,000 characters of a memory. The meaning counts for the whole text.
+
 ## See, change and delete
 
 | Call | Client | What it does |
@@ -220,7 +224,7 @@ When a person asks you to delete their data, one call does it:
 await memory.deleteAll({ userId: 'mia' });
 ```
 
-Deleted memories leave our database at once, together with their history, and cannot be brought back. Copies in our backups disappear when the backups expire.
+Deleted memories leave our database at once, together with their history, and cannot be brought back. Conversations about this person that are still being read at that moment are dropped. Copies in our backups disappear when the backups expire.
 
 ## Plans and limits
 
@@ -251,7 +255,8 @@ Every error has a text for people and a `code` for programs. The code never chan
 | 404 | `not_found` | There is no such memory |
 | 409 | `duplicate` | Another memory of this person already says exactly this |
 | 413 | `too_large` | Send the conversation in parts, oldest first |
-| 422 | `declined`, `too_long` | The model would not or could not read this conversation. Sending it again does not help. |
+| 422 | `declined` | The model would not read this conversation. Sending it again does not help. |
+| 422 | `too_long` | There is more in it than one add can take in. Send it in smaller parts. |
 | 429 | `busy`, `too_many_requests` | Wait as long as `Retry-After` says |
 | 503 | `unavailable` | Try again in a moment |
 | 500 | `internal` | Our fault. Please [tell us]({{support}}) and add the `clude-request-id` of the answer. |

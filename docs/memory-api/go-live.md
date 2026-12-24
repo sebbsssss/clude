@@ -33,6 +33,8 @@ MEMORY_API_STRIPE_KEY=sk_… npx tsx src/bin/memory-api-stripe-setup.ts https://
 
 Prices and allowances come from `apps/server/src/lib/memory-api/plans.ts`. After a change there, run the script again. Existing customers keep the price and the allowance they signed up for.
 
+One setting has to be made by hand. In the Stripe dashboard, look for "Manage failed payments" in the billing settings and choose that a subscription is **cancelled** when all tries to collect a payment have failed. While Stripe calls it "past due", the customer keeps their plan, so with "leave it past due" they would keep it for nothing.
+
 Decide who handles sales tax:
 
 | `MEMORY_API_STRIPE_TAX` | Meaning |
@@ -65,7 +67,13 @@ Sign in at `/dashboard/api`, create a key, and let the script play one person fr
 CLUDE_API_KEY=clude_sk_… node scripts/memory-api-check.mjs https://your-staging-address
 ```
 
-Then buy a plan in the browser. On staging the card `4242 4242 4242 4242` works with any future date. Change the plan and cancel it with "Card, invoices and cancelling", and watch the dashboard follow. On the live site, buy one plan with a real card and refund it in Stripe.
+Then buy the Starter plan in the browser. On staging the card `4242 4242 4242 4242` works with any future date. Under "Card, invoices and cancelling":
+
+1. Replace the card with `4000 0000 0000 0341`, which can be saved but never pays, and change to Pro. The dashboard has to stay on Starter and say that the payment did not go through.
+2. Put the first card back and pay the open invoice. Now it has to show Pro.
+3. Cancel. The dashboard has to show the last day of the plan.
+
+On the live site, buy one plan with a real card, then cancel and refund it in Stripe.
 
 ## 6. The client libraries
 
@@ -95,7 +103,16 @@ SELECT date_trunc('month', period_start) AS month, sum(adds) AS adds,
 FROM platform_usage GROUP BY 1 ORDER BY 1;
 ```
 
-**A special deal.** Stripe leaves accounts alone whose plan is not on the price list:
+We expect an ordinary add to cost about a twentieth of a cent, and one that is filled to its limits around half a cent. These are estimates, so compare them with the query above in the first weeks. Somebody who fills every add to its limits all month costs more than they pay. This shows who:
+
+```sql
+SELECT a.id, a.plan, sum(u.adds) AS adds,
+       round((sum(u.input_tokens) * 0.10 + sum(u.output_tokens) * 0.50) / 1e6, 2) AS dollars
+FROM platform_usage u JOIN platform_accounts a ON a.id = u.account_id
+WHERE u.period_start > now() - interval '1 month' GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 20;
+```
+
+**A special deal.** The server leaves accounts alone whose plan is not on the price list. If the customer already pays for a plan, cancel that subscription in Stripe first, or they go on paying for both:
 
 ```sql
 UPDATE platform_accounts
@@ -109,8 +126,12 @@ WHERE id = '…';
 DELETE FROM platform_accounts WHERE id = '…';
 ```
 
-**Watch the log** for `This customer pays for more than one subscription`. Refund one in Stripe.
+**Give money back.** Always cancel and refund. A refund alone leaves the subscription running, and the next month is charged again. Do the same when somebody disputes a payment at their bank.
+
+**Watch the log** for `This customer pays for more than one subscription`. Cancel one of them in Stripe and refund it.
+
+**When notices from Stripe get lost.** Five minutes after every start, and once a day after that, the server compares all customers with Stripe and puts right what does not fit. This is one of its background jobs, so it does not run on a server with `RUN_INPROCESS_TIMERS=false`.
 
 **Switch it off.** `MEMORY_API_ENABLED=false` closes the API and hides the pages at once, and the data stays. Stripe goes on charging, so cancel the subscriptions there if it is for good.
 
-**More than one server.** New conversations of one person are handled one after the other, but only within one server. With several, two at the same moment can leave a fact twice. They never overwrite each other.
+**Run one copy of the server.** Two promises hold only within one copy: that conversations of one person are read one after the other, and that a deletion also stops what is being read at that moment. With several copies a fact could be stored twice, or come back after a deletion.
