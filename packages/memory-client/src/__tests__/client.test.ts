@@ -65,6 +65,7 @@ describe('what is sent', () => {
     const user: { id?: string } = {};
     await expect(client().deleteAll({ agentId: 'bot', userId: user.id })).rejects.toThrow('userId is undefined');
     await expect(client().search('x', JSON.parse('{"userId":null,"agentId":"bot"}'))).rejects.toThrow('userId is null');
+    await expect(client().add('x', JSON.parse('{"user_id":null,"agent_id":"bot"}'))).rejects.toThrow('user_id is null');
     await expect(client().delete('')).rejects.toThrow('The id of the memory is missing');
     expect(send).not.toHaveBeenCalled();
   });

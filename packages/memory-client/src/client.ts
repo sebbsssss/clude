@@ -33,7 +33,7 @@ export interface ClientOptions {
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 type Json = Record<string, unknown>;
 
-const OWNER_FIELDS = ['userId', 'agentId', 'appId', 'runId'];
+const OWNER_FIELDS = ['user_id', 'agent_id', 'app_id', 'run_id'];
 const LONGEST_WAIT_MS = 60_000;
 
 export class MemoryClient {
@@ -190,11 +190,9 @@ function pathOf(id: string): string {
 function toWire(options: object | undefined): Json {
   const sent: Json = {};
   for (const [name, value] of Object.entries(options ?? {})) {
-    if (value === undefined || value === null) {
-      if (OWNER_FIELDS.includes(name)) throw new TypeError(`${name} is ${value}. Leave it out if you do not mean one`);
-      continue;
-    }
-    sent[name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)] = value;
+    const field = name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+    if (value !== undefined && value !== null) sent[field] = value;
+    else if (OWNER_FIELDS.includes(field)) throw new TypeError(`${name} is ${value}. Leave it out if you do not mean one`);
   }
   return sent;
 }
