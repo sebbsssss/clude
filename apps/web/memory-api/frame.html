@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}}</title>
+  <meta name="description" content="{{description}}">
+  <link rel="canonical" href="https://clude.io{{address}}">
+  <link rel="icon" type="image/svg+xml" href="/logo/Clude-Icon-Blue.svg">
+  <meta property="og:title" content="{{title}}">
+  <meta property="og:description" content="{{description}}">
+  <meta property="og:url" content="https://clude.io{{address}}">
+  <meta property="og:type" content="website">
+  <link rel="stylesheet" href="/colors_and_type.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/memory-api.css">
+</head>
+<body>
+
+<header class="topnav">
+  <div class="container topnav__inner">
+    <a class="topnav__brand" href="/">
+      <img class="topnav__brand-mark" src="/logo/Clude-Icon-Blue.svg" alt="">
+      <span class="topnav__wm">CLUDE</span>
+    </a>
+    <nav class="topnav__links" aria-label="Clude Memory API">
+      <a class="topnav__link" href="/memory-api">Memory API</a>
+      <a class="topnav__link" href="/memory-api#plans">Plans</a>
+      <a class="topnav__link" href="/memory-api/docs">Docs</a>
+    </nav>
+    <div class="topnav__right">
+      <a class="topnav__link" href="/dashboard/api">Sign in</a>
+      <a class="btn btn--brand" href="/dashboard/api">Get a free key</a>
+    </div>
+  </div>
+</header>
+
+<main>
+{{content}}
+</main>
+
+<footer class="footer">
+  <div class="container">
+    <div class="footer__inner">
+      <div class="footer__brand">
+        <div class="topnav__brand">
+          <img class="topnav__brand-mark" src="/logo/Clude-Icon-Blue.svg" alt="">
+          <span class="topnav__wm">CLUDE</span>
+        </div>
+        <p class="footer__tag">Long-term memory for apps and agents.</p>
+      </div>
+      <div class="footer__col">
+        <h4>Memory API</h4>
+        <ul>
+          <li><a href="/memory-api">Overview</a></li>
+          <li><a href="/memory-api#plans">Plans</a></li>
+          <li><a href="/memory-api/docs">Docs</a></li>
+          <li><a href="/dashboard/api">Your keys</a></li>
+        </ul>
+      </div>
+      <div class="footer__col">
+        <h4>Help</h4>
+        <ul>
+          <li><a href="{{support}}">Ask us</a></li>
+          <li><a href="/memory-api/docs#errors">Errors</a></li>
+          <li><a href="/memory-api/docs.md">Docs as plain text</a></li>
+        </ul>
+      </div>
+      <div class="footer__col">
+        <h4>Clude</h4>
+        <ul>
+          <li><a href="/">Home</a></li>
+          <li><a href="/privacy">Privacy</a></li>
+          <li><a href="https://github.com/sebbsssss/clude" target="_blank" rel="noopener">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer__bot">
+      <span>© 2026 Clude</span>
+    </div>
+  </div>
+</footer>
+
+</body>
+</html>

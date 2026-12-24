@@ -7,6 +7,7 @@ import { optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { initOpenRouter, isOpenRouterEnabled } from '@clude/shared/core/openrouter-client';
 import { packMarketplaceStripeWebhookRoutes } from './routes/marketplace-payments.routes';
+import { memoryApiPageRoutes } from './routes/memory-api-pages.routes';
 import { memoryApiRoutes } from './routes/memory-api.routes';
 import { memoryApiWebhookRoutes } from './routes/memory-api-webhook.routes';
 
@@ -102,6 +103,8 @@ export function createServer(): express.Application {
     import('./routes/dev-proxy').then(({ setupDevProxy }: any) => setupDevProxy(app))
       .catch((err: any) => log.warn({ err }, 'Dev proxy not available'));
   }
+
+  app.use(memoryApiPageRoutes());
 
   // Static files and SPA routing (must be last — catch-all)
   app.use(staticRoutes());

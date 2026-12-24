@@ -26,6 +26,11 @@ Memory types and daily decay: `episodic` 7% (events), `semantic` 2% (facts/knowl
 - [npm package](https://www.npmjs.com/package/@clude/sdk): `@clude/sdk` — README covers the full SDK API reference
 - [GitHub repository](https://github.com/sebbsssss/clude): Source, issues, contributing
 
+## Memory API
+
+- [Overview and plans](https://clude.io/memory-api): Hosted memory for apps with many users. Send a conversation, Clude keeps the facts and replaces outdated ones; search before you answer. Free to start.
+- [Documentation](https://clude.io/memory-api/docs.md): Every call, field and error in one file, with examples for JavaScript (`npm install @clude/memory`), Python (`pip install clude-memory`) and HTTP
+
 ## Integration
 
 - [Register for hosted mode](https://clude.io/register): Get a `clk_...` API key in the browser, or `POST /api/cortex/register` with `{"name": "my-agent"}`

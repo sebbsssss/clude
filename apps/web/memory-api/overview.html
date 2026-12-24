@@ -1,0 +1,142 @@
+<section class="ma-hero">
+  <div class="container ma-hero__inner">
+    <div>
+      <p class="eyebrow eyebrow--brand">Clude Memory API</p>
+      <h1 class="ma-title">Your app should remember people.</h1>
+      <p class="ma-lede">Send Clude each conversation. It keeps the facts that matter, replaces them when life changes, and gives you the right ones before your app answers.</p>
+      <div class="ma-actions">
+        <a class="btn btn--brand btn--lg" href="/dashboard/api">Get a free key</a>
+        <a class="btn btn--ghost btn--lg" href="/memory-api/docs">Read the docs</a>
+      </div>
+      <p class="ma-small">{{free_adds}} conversations a month are free. You don't need a card.</p>
+    </div>
+
+    <ol class="ma-story" aria-label="How a memory changes over time">
+      <li>
+        <p class="ma-story__when">3 May</p>
+        <p class="ma-story__said">I'm allergic to peanuts, and I live in Berlin.</p>
+        <p class="ma-fact"><span class="ma-tag">New</span>Allergic to peanuts</p>
+        <p class="ma-fact"><span class="ma-tag">New</span>Lives in Berlin</p>
+      </li>
+      <li>
+        <p class="ma-story__when">9 November</p>
+        <p class="ma-story__said">We finally moved to Lisbon!</p>
+        <p class="ma-fact"><span class="ma-tag">Changed</span>Lives in Lisbon <s>Lives in Berlin</s></p>
+      </li>
+      <li>
+        <p class="ma-story__when">Today</p>
+        <p class="ma-story__said">Where should I eat tonight?</p>
+        <p class="ma-fact ma-fact--found"><span class="ma-tag">Your app knows</span>Lives in Lisbon. Allergic to peanuts.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container ma-split">
+    <div>
+      <h2 class="section__title">Two calls in your code</h2>
+      <p class="section__sub">Hand over what was said, and ask before you answer. It works with every model, because all you get back is short sentences for your prompt.</p>
+      <p class="section__sub"><a class="ma-link" href="/memory-api/docs#give-your-assistant-a-memory">See the whole pattern</a></p>
+    </div>
+    <div class="ma-tabs">
+      <input type="radio" name="language" id="lang-js" checked><label for="lang-js">JavaScript</label>
+      <input type="radio" name="language" id="lang-py"><label for="lang-py">Python</label>
+      <input type="radio" name="language" id="lang-http"><label for="lang-http">HTTP</label>
+<pre data-for="lang-js"><code>import { MemoryClient } from '@clude/memory';
+
+const memory = new MemoryClient();
+
+await memory.add(messages, { userId: 'mia' });
+
+const { results } = await memory.search(
+  'Where should I eat tonight?',
+  { userId: 'mia' },
+);</code></pre>
+<pre data-for="lang-py"><code>from clude_memory import MemoryClient
+
+memory = MemoryClient()
+
+memory.add(messages, user_id="mia")
+
+found = memory.search(
+    "Where should I eat tonight?",
+    user_id="mia",
+)</code></pre>
+<pre data-for="lang-http"><code>curl https://clude.io/api/v1/memories/search \
+  -H "Authorization: Bearer $CLUDE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "Where should I eat tonight?",
+    "user_id": "mia"
+  }'</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container">
+    <h2 class="section__title">What you no longer have to build</h2>
+    <div class="ma-reasons">
+      <div>
+        <h3>Facts instead of transcripts</h3>
+        <p>A model reads the conversation and writes down single, clear facts with their dates. Small talk is left out, so your prompts stay short.</p>
+      </div>
+      <div>
+        <h3>It changes when people do</h3>
+        <p>A new fact takes the place of the one it contradicts, and the old version stays in the history. When Clude isn't sure, it keeps both.</p>
+      </div>
+      <div>
+        <h3>Nobody sees someone else's memories</h3>
+        <p>Every call names a person and only ever reaches that person. If your code forgets the name, you get an error, never somebody else's data.</p>
+      </div>
+      <div>
+        <h3>Forgetting means deleting</h3>
+        <p>One call removes everything about a person, history included. That is what you need when somebody asks you to delete their data.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="plans">
+  <div class="container">
+    <h2 class="section__title">Plans</h2>
+    <p class="section__sub">One price per month. You never pay more than that, because there are no extra charges when a limit is reached.</p>
+    <div class="ma-plans">
+{{plans}}
+    </div>
+    <p class="ma-small">Prices are in US dollars. Tax is added where it applies.</p>
+  </div>
+</section>
+
+<section class="section">
+  <div class="container ma-questions">
+    <h2 class="section__title">Questions</h2>
+    <div>
+      <details open>
+        <summary>What counts as one conversation?</summary>
+        <p>One call to <code>add</code>, with a single message or up to 200 of them. It counts once, however many facts come out of it.</p>
+      </details>
+      <details>
+        <summary>What happens when I reach a limit?</summary>
+        <p>Adding or searching answers with a clear error until your next month starts or you choose a bigger plan. Your memories stay where they are.</p>
+      </details>
+      <details>
+        <summary>Can I cancel?</summary>
+        <p>Yes, at any time in your dashboard. You keep your plan until the end of the month you have paid for and then move to the free plan. Nothing is deleted.</p>
+      </details>
+      <details>
+        <summary>Where do the memories live?</summary>
+        <p>In our database, and your keys only open your own. They are not written to a blockchain. <a class="ma-link" href="/memory-api/docs#where-the-data-goes">Where the data goes</a></p>
+      </details>
+      <details>
+        <summary>I use mem0 today. Is it hard to switch?</summary>
+        <p>Most calls have the same name. The docs list what changes and how to bring your memories along. <a class="ma-link" href="/memory-api/docs#coming-from-mem0">Coming from mem0</a></p>
+      </details>
+      <details>
+        <summary>I need more than the biggest plan.</summary>
+        <p><a class="ma-link" href="{{support}}">Tell us</a> how many people use your app and how often they talk to it.</p>
+      </details>
+    </div>
+  </div>
+</section>

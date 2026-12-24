@@ -201,6 +201,8 @@ export const config = {
      * database it would give away paid plans.
      */
     allowTestPayments: optional("MEMORY_API_ALLOW_TEST_PAYMENTS", "false") === "true",
+    /** Where customers can write to. Without it the pages send them to the issues on GitHub. */
+    supportEmail: optional("MEMORY_API_SUPPORT_EMAIL", ""),
   },
   campaign: {
     startDate: optional("CAMPAIGN_START", ""),

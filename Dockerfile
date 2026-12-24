@@ -97,6 +97,7 @@ COPY --from=builder /app/packages/brain/dist/ ./packages/brain/dist/
 COPY --from=builder /app/apps/server/dist/ ./apps/server/dist/
 COPY --from=builder /app/apps/workers/dist/ ./apps/workers/dist/
 COPY --from=builder /app/apps/web/public/ ./apps/web/public/
+COPY --from=builder /app/apps/web/memory-api/ ./apps/web/memory-api/
 COPY --from=builder /app/apps/chat/dist/ ./apps/chat/dist/
 COPY --from=builder /app/apps/dashboard/dist/ ./apps/dashboard/dist/
 
