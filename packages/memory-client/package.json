@@ -1,0 +1,48 @@
+{
+  "name": "@clude/memory",
+  "version": "0.1.0",
+  "description": "Long-term memory for AI apps. Clude remembers what your users said, replaces what is outdated and finds it again.",
+  "keywords": ["ai", "memory", "agents", "llm", "long-term-memory", "ai-agents", "personalization", "clude"],
+  "homepage": "https://clude.io/memory-api",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sebbsssss/clude.git",
+    "directory": "packages/memory-client"
+  },
+  "license": "MIT",
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.11",
+    "typescript": "^5.6.0",
+    "vitest": "^4.1.0"
+  }
+}
