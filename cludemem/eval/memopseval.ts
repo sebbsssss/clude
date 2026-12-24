@@ -32,6 +32,7 @@ async function callModel(model: string, system: string, user: string, schema: un
     body: JSON.stringify({
       model,
       stream: false,
+      think: false, // as in training, and as in core/ollama-client.ts
       format: schema,
       options: { temperature: 0 },
       messages: [

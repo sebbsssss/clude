@@ -6,6 +6,9 @@
 # (ship merged weights, not adapters). Replace the path/quant as needed.
 FROM ./cludemem-e4b-lora/unsloth.Q4_K_M.gguf
 
+# CludeMem was trained without thinking. Ollama switches it on for Gemma 4 unless this parser is named.
+PARSER gemma4-no-thinking
+
 # Deterministic structured output for memory ops.
 PARAMETER temperature 0
 PARAMETER top_p 0.95

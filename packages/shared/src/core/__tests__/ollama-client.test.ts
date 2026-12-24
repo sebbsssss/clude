@@ -30,6 +30,7 @@ describe('ollama-client', () => {
     expect(String(url)).toBe('http://localhost:11434/api/chat');
     const sent = JSON.parse((init as RequestInit).body as string);
     expect(sent.stream).toBe(false);
+    expect(sent.think).toBe(false);
     expect(sent.model).toBe('gemma3:4b');
     expect(sent.messages).toEqual([{ role: 'user', content: 'hi' }]);
   });

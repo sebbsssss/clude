@@ -14,7 +14,7 @@ const log = createChildLogger('ollama-client');
 //
 // Endpoint contract:
 //   POST {ollamaUrl}/api/chat
-//   { model, messages, stream:false, format?, options? }
+//   { model, messages, stream:false, think:false, format?, options? }
 //   → { message: { role, content }, done, ... }
 //
 // The client is pure: callers pass ollamaUrl/model explicitly (no config
@@ -77,6 +77,10 @@ export async function generateOllamaResponse(opts: OllamaGenerateOptions): Promi
         model,
         messages,
         stream: false,
+        // Ollama switches thinking on by default for models that can think, Gemma 4 among them. That
+        // adds a line to the prompt which CludeMem never saw in training. Models that cannot think
+        // accept the setting too.
+        think: false,
         ...(opts.format ? { format: opts.format } : {}),
         ...(opts.options ? { options: opts.options } : {}),
       }),
