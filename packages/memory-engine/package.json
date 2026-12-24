@@ -16,6 +16,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "quality": "pnpm run build && node quality/run.mjs",
     "clean": "rm -rf dist"
   },
   "dependencies": {
