@@ -8,6 +8,7 @@ import { createChildLogger } from '@clude/shared/core/logger';
 import { initOpenRouter, isOpenRouterEnabled } from '@clude/shared/core/openrouter-client';
 import { packMarketplaceStripeWebhookRoutes } from './routes/marketplace-payments.routes';
 import { memoryApiRoutes } from './routes/memory-api.routes';
+import { memoryApiWebhookRoutes } from './routes/memory-api-webhook.routes';
 
 const log = createChildLogger('server');
 
@@ -30,8 +31,9 @@ export function createServer(): express.Application {
   // This router applies its own express.raw() to that one path; all other routes still get JSON.
   app.use(packMarketplaceStripeWebhookRoutes());
 
-  // The paid memory API. It reads the request body itself.
+  // The paid memory API and its Stripe webhook. Both read the request body themselves.
   if (config.memoryApi.enabled) {
+    app.use(memoryApiWebhookRoutes());
     app.use('/api/v1', memoryApiRoutes());
   }
 
