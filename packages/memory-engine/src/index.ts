@@ -7,7 +7,7 @@ export type { ClaudeOptions } from './claude';
 export { supabaseStore } from './supabase-store';
 export type { RpcClient } from './supabase-store';
 export { buildInstructions, buildMaterial } from './instructions';
-export { checkChanges } from './check-changes';
+export { checkChanges, cleanDate } from './check-changes';
 export { storable } from './text';
 export { VECTOR_SIZE } from './types';
 export type * from './types';

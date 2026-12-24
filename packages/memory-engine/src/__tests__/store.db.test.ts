@@ -120,9 +120,10 @@ describe.skipIf(!url || !serviceKey)('the store on a real database', () => {
   it('finds what is known about each topic once there is too much to show all', async () => {
     const who = owner({ userId: 'many' });
     await store.apply(ours, who, Array.from({ length: 30 }, (_, i) => add(`Fact ${i}`, { embedding: axis(10 + i) })));
-    expect(await store.known(ours, who, 40)).toMatchObject({ total: 30 });
+    expect(await store.known(ours, who, 30)).toMatchObject({ more: false });
+    expect(await store.known(ours, who, 29)).toMatchObject({ more: true });
     const near = await store.known(ours, who, 10, [axis(15), axis(33)]);
-    expect(near.total).toBe(30);
+    expect(near.more).toBe(true);
     expect(near.memories).toHaveLength(10);
     expect(near.memories.slice(0, 2).map((m) => m.memory).sort()).toEqual(['Fact 23', 'Fact 5']);
   });

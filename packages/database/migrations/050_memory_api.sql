@@ -259,25 +259,28 @@ $$;
 
 -- What is already known about this person, to compare a new conversation with. Up to p_max facts:
 -- everything when there are few, otherwise the ones closest to the given vectors (p_near: a JSON list
--- of vectors). `total` tells the caller whether something was left out.
+-- of vectors). `more` tells the caller that there are more than p_max.
 CREATE OR REPLACE FUNCTION platform_known(
   p_account UUID, p_user TEXT, p_agent TEXT, p_app TEXT, p_max INTEGER, p_near JSONB DEFAULT NULL
 )
-RETURNS TABLE (id UUID, memory TEXT, event_date DATE, total BIGINT)
+RETURNS TABLE (id UUID, memory TEXT, event_date DATE, more BOOLEAN)
 LANGUAGE plpgsql STABLE
 SET search_path = public, extensions
 AS $$
 DECLARE
-  v_total BIGINT;
+  v_more BOOLEAN;
 BEGIN
-  SELECT count(*) INTO v_total FROM platform_memories m
-   WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app;
+  SELECT count(*) > p_max INTO v_more FROM (
+    SELECT 1 FROM platform_memories m
+     WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
+     LIMIT p_max + 1
+  ) t;
 
-  IF v_total <= p_max OR p_near IS NULL OR jsonb_array_length(p_near) = 0 THEN
+  IF NOT v_more OR p_near IS NULL OR jsonb_array_length(p_near) = 0 THEN
     RETURN QUERY
-      SELECT m.id, m.memory, m.event_date, v_total FROM platform_memories m
+      SELECT m.id, m.memory, m.event_date, v_more FROM platform_memories m
        WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
-       ORDER BY m.updated_at DESC, m.id LIMIT p_max;
+       ORDER BY m.created_at DESC, m.id DESC LIMIT p_max;
     RETURN;
   END IF;
 
@@ -290,15 +293,18 @@ BEGIN
       SELECT x.id, MIN(x.place) AS place, MIN(x.distance) AS distance
         FROM near CROSS JOIN LATERAL (
           SELECT c.id, c.distance, row_number() OVER (ORDER BY c.distance) AS place FROM (
-            SELECT m.id, m.embedding <=> near.v AS distance FROM platform_memories m
-             WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
-               AND m.embedding IS NOT NULL
-             ORDER BY m.embedding <=> near.v LIMIT p_max
+            SELECT mine.id, mine.embedding <=> near.v AS distance FROM (
+              SELECT m.id, m.embedding FROM platform_memories m
+               WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
+                 AND m.embedding IS NOT NULL
+               ORDER BY m.created_at DESC, m.id DESC LIMIT 20000 -- as in platform_search
+            ) mine
+             ORDER BY mine.embedding <=> near.v LIMIT p_max
           ) c
         ) x
        GROUP BY x.id ORDER BY 2, 3 LIMIT p_max
     )
-    SELECT m.id, m.memory, m.event_date, v_total FROM hits JOIN platform_memories m ON m.id = hits.id
+    SELECT m.id, m.memory, m.event_date, v_more FROM hits JOIN platform_memories m ON m.id = hits.id
      ORDER BY hits.place, hits.distance;
 END
 $$;
@@ -492,6 +498,8 @@ AS $$
        AND (p_agent = '' OR m.agent_id = p_agent) AND (p_app = '' OR m.app_id = p_app)
        AND (p_run = '' OR m.run_id = p_run)
        AND (p_metadata IS NULL OR m.metadata @> p_metadata)
+     -- Nobody has this many facts. The limit keeps one search from holding up the database.
+     ORDER BY m.created_at DESC, m.id DESC LIMIT 20000
   ), hits AS (
     SELECT mine.id, w.lexeme
       FROM mine CROSS JOIN LATERAL unnest(mine.words) w

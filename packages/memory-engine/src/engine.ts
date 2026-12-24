@@ -47,8 +47,8 @@ export interface AddResult {
 
 /** How many known facts are shown to the model next to a new conversation. */
 const KNOWN_MAX = 40;
-/** How many adds may wait for one person before new ones are turned away. */
-const WAITING_MAX = 20;
+/** How many adds may be under way for one person. The next one is asked to come back in a moment. */
+const WAITING_MAX = 5;
 const NO_VECTOR = 'The service that compares meanings did not answer';
 
 export class MemoryEngine {
@@ -165,7 +165,7 @@ export class MemoryEngine {
   private async whatIsKnown(account: string, owner: Owner, conversation: Message[]): Promise<KnownMemory[]> {
     const { store, embed } = this.options;
     const first = await store.known(account, owner, KNOWN_MAX);
-    if (first.total <= KNOWN_MAX || !embed) return first.memories;
+    if (!first.more || !embed) return first.memories;
     const vectors = await this.vectors(lookupPieces(conversation));
     const near = vectors.filter((v) => v !== null);
     return near.length > 0 ? (await store.known(account, owner, KNOWN_MAX, near)).memories : first.memories;

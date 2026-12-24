@@ -28,7 +28,7 @@ const memoryRow = z.object({
   updated_at: z.string(),
 });
 const scoredRow = memoryRow.extend({ score: z.number() });
-const knownRow = z.object({ id: z.string(), memory: z.string(), event_date: z.string().nullable(), total: z.number() });
+const knownRow = z.object({ id: z.string(), memory: z.string(), event_date: z.string().nullable(), more: z.boolean() });
 const appliedRow = z.object({
   event: z.enum(['ADD', 'UPDATE', 'DELETE', 'NONE']),
   id: z.string(),
@@ -107,7 +107,7 @@ export function supabaseStore(client: RpcClient): MemoryStore {
         z.array(knownRow),
       );
       return {
-        total: rows[0]?.total ?? 0,
+        more: rows[0]?.more ?? false,
         memories: rows.map((r) => ({ id: r.id, memory: r.memory, eventDate: r.event_date })),
       };
     },

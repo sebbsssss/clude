@@ -7,10 +7,10 @@ const alice: Owner = { userId: 'alice', agentId: '', appId: '', runId: '' };
 const conversation = [{ role: 'user' as const, content: 'I moved to Lisbon.' }];
 const vector = (n: number): number[] => Array.from({ length: VECTOR_SIZE }, () => n);
 
-function setUp(options: { known?: KnownMemory[]; total?: number; changes?: ProposedChange[]; embed?: Embed | null } = {}) {
+function setUp(options: { known?: KnownMemory[]; more?: boolean; changes?: ProposedChange[]; embed?: Embed | null } = {}) {
   const known = options.known ?? [{ id: 'm1', memory: 'Lives in Berlin', eventDate: null }];
   const store = {
-    known: vi.fn<MemoryStore['known']>(async () => ({ total: options.total ?? known.length, memories: known })),
+    known: vi.fn<MemoryStore['known']>(async () => ({ more: options.more ?? false, memories: known })),
     apply: vi.fn<MemoryStore['apply']>(async () => [{ event: 'ADD', id: 'n1', memory: 'x', previousMemory: null, eventDate: null }]),
     search: vi.fn<MemoryStore['search']>(async () => []),
     list: vi.fn<MemoryStore['list']>(async () => []),
@@ -57,10 +57,10 @@ describe('add', () => {
   });
 
   it('looks up the closest facts only when there are too many to show all', async () => {
-    const few = setUp({ total: 40 });
+    const few = setUp({ more: false });
     await few.engine.add('acct', { owner: alice, conversation, infer: true });
     expect(few.store.known).toHaveBeenCalledTimes(1);
-    const many = setUp({ total: 41 });
+    const many = setUp({ more: true });
     await many.engine.add('acct', { owner: alice, conversation, infer: true });
     expect(many.embed).toHaveBeenCalledWith(['I moved to Lisbon.']);
     expect(many.store.known).toHaveBeenLastCalledWith('acct', alice, 40, [vector(1)]);
@@ -85,7 +85,7 @@ describe('add', () => {
   });
 
   it('works without a vector service', async () => {
-    const { engine, store } = setUp({ embed: null, total: 500, changes: [{ action: 'add', number: null, memory: 'One', date: null }] });
+    const { engine, store } = setUp({ embed: null, more: true, changes: [{ action: 'add', number: null, memory: 'One', date: null }] });
     await engine.add('acct', { owner: alice, conversation, infer: true });
     expect(store.known).toHaveBeenCalledTimes(1);
     expect(store.apply.mock.calls[0][2]).toMatchObject([{ op: 'add', memory: 'One', embedding: null }]);
@@ -108,7 +108,7 @@ describe('add', () => {
   it('reads two quick messages of one person one after the other', async () => {
     const { engine, store, findFacts } = setUp();
     const steps: string[] = [];
-    store.known.mockImplementation(async () => { steps.push('look'); return { total: 0, memories: [] }; });
+    store.known.mockImplementation(async () => { steps.push('look'); return { more: false, memories: [] }; });
     findFacts.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 10)); steps.push('read'); return { changes: [], usage: { inputTokens: 0, outputTokens: 0 } }; });
     await Promise.all([1, 2].map(() => engine.add('acct', { owner: alice, conversation, infer: true })));
     expect(steps).toEqual(['look', 'read', 'look', 'read']);

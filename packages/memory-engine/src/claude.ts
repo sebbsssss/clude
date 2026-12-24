@@ -34,7 +34,7 @@ export function claudeFacts(options: ClaudeOptions): FindFacts {
   const client = new Anthropic({
     apiKey: options.apiKey,
     ...(options.baseURL ? { baseURL: options.baseURL } : {}),
-    timeout: options.timeoutMs ?? 25_000,
+    timeout: options.timeoutMs ?? 20_000,
     maxRetries: 2,
   });
   const model = options.model ?? DEFAULT_MODEL;

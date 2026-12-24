@@ -127,7 +127,8 @@ export interface ListRequest {
 
 /** Where memories live. Every call names the customer's account first. */
 export interface MemoryStore {
-  known(account: string, owner: Owner, max: number, near?: number[][]): Promise<{ total: number; memories: KnownMemory[] }>;
+  /** The newest memories, or with `near` the closest to these vectors. `more`: there are more than `max`. */
+  known(account: string, owner: Owner, max: number, near?: number[][]): Promise<{ more: boolean; memories: KnownMemory[] }>;
   apply(account: string, owner: Owner, changes: WrittenChange[]): Promise<AppliedChange[]>;
   search(account: string, request: SearchRequest): Promise<ScoredMemory[]>;
   list(account: string, request: ListRequest): Promise<Memory[]>;
