@@ -198,6 +198,10 @@ Calls the local model per example and scores per-task accuracy, schema-adherence
 and abstention calibration against the planted gold. This is the gate every
 training iteration must pass before any public benchmark run (design Section 8.1).
 
+[`eval/head-to-head`](eval/head-to-head/README.md) compares CludeMem with plain Gemma,
+MemReader and Claude Haiku on the two jobs that matter most: catching every fact, and
+knowing when a new fact replaces an old one.
+
 ## 5. Activate in Clude
 
 ```bash
@@ -230,6 +234,6 @@ cludemem/
                  train_small.py eval_small.py requirements-49m.txt SMOKE-REPORT.md
                  gcp/launch_vertex.sh gcp/submit_rest.py                 (49M on Vertex AI)
   packaging/     Modelfile build_and_push.sh   Modelfile.49m export_gguf.sh
-  eval/          memopseval.ts
+  eval/          memopseval.ts   head-to-head/                         (against Gemma, MemReader, Haiku)
   data/          generated JSONL (gitignored except samples)
 ```
