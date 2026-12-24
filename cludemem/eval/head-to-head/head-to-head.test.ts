@@ -1,10 +1,15 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { UpdateCase } from './cases';
 import { buildCases, grade } from './cases';
-import { loadConversations, pieces, spread, transcript } from './data';
+import { arr, loadConversations, pieces, rec, spread, str, transcript } from './data';
+import { ownCases, settle } from './own';
 import { nativeStyle, readFacts, shared } from './prompts';
+import { atMost, count, gap } from './report';
 
 // Checks the comparison itself, on a made-up person. No model, no network, no benchmark data:
 //   npx tsx cludemem/eval/head-to-head/head-to-head.test.ts
@@ -176,5 +181,126 @@ if (raise) {
   check('puts two-at-a-time verdicts together', two?.questions.length === raise.candidates.length && two.read(verdicts).target === target);
 }
 
-process.exitCode = failed ? 1 : 0;
-console.log(failed ? `\n${failed} failed` : '\nall good');
+// ── Numbers ─────────────────────────────────────────────────
+
+check('0 in 188 is just enough to prove "under 2%"', atMost(0, 188) < 0.0201 && atMost(0, 180) > 0.02);
+const people = Array.from({ length: 20 }, (_, i) => `p${i}`);
+const scored = (hits: (i: number) => number): ReturnType<typeof count> => count(people.map((group, i) => ({ group, hit: hits(i), of: 10 })));
+check('a steady lead is called clear', gap(scored((i) => 7 + (i % 2)), scored((i) => 5 + (i % 2))).clear === 'better');
+check('a lead that comes and goes is not', gap(scored((i) => (i % 2 ? 9 : 3)), scored((i) => (i % 2 ? 4 : 7))).clear === null);
+
+// ── Your own conversations ──────────────────────────────────
+
+const facts: Record<string, string[]> = { 'a:0': ['Sam runs a bakery in Leeds'], 'b:0': ['Sam runs a bakery in York', 'Sam has a dog'], 'c:0': ['Sam runs a bakery in York'] };
+const chats = Object.keys(facts).map((key, i) => ({ key, user: key[0], name: 'Sam', date: `2026-0${i + 1}-01 10:00`, turns: [], gold: [] }));
+const mine = ownCases(chats, (key) => facts[key] ?? [], 10);
+check('only facts close to an earlier one become questions, exact repeats do not', mine.length === 1 && mine[0].fact.text.includes('York') && mine[0].candidates.length === 1, mine);
+const csv = join(dir, 'to-settle.csv');
+const splitVote = [
+  { label: 'one', of: new Map([[mine[0].key, { op: 'add' as const, target: null }]]) },
+  { label: 'two', of: new Map([[mine[0].key, { op: 'update' as const, target: mine[0].candidates[0].id }]]) },
+];
+check('a disagreement waits for a person', settle(csv, mine, splitVote).open === 1);
+writeFileSync(csv, readFileSync(csv, 'utf8').replace(/""\n$/, '"Replaces 1"\n'));
+const byHand = settle(csv, mine, splitVote);
+check('their answer is read back and kept', byHand.open === 0 && byHand.cases[0].answer?.op === 'update' && readFileSync(csv, 'utf8').includes('Replaces 1'), byHand);
+check('what every model agrees on needs nobody', settle(join(dir, 'none.csv'), mine, [splitVote[0], splitVote[0]]).cases[0]?.answer?.op === 'add');
+
+// ── The whole run, with stand-ins for the models ────────────
+
+const work = join(dir, 'work');
+mkdirSync(join(work, 'halumem/data'), { recursive: true });
+mkdirSync(join(work, 'halumem/eval'), { recursive: true });
+writeFileSync(join(work, 'halumem/data/stage5_2_token_calculation.jsonl'), JSON.stringify(ada));
+writeFileSync(
+  join(work, 'halumem/eval/eval_tools.py'),
+  'EVALUATION_PROMPT_FOR_MEMORY_INTEGRITY = """CAUGHT|{memories}|{expected_memory_point}"""\n\nEVALUATION_PROMPT_FOR_MEMORY_ACCURACY = """CORRECT|{dialogue}|{golden_memories}|{candidate_memory}"""\n',
+);
+
+/** One model that is always right, one that always overwrites and believes false claims, one that never does anything. */
+function answerAs(model: string, system: string, user: string): string {
+  if (model === 'openai/gpt-4o') {
+    const parts = user.split('|');
+    const found = parts[1 + Number(parts[0] === 'CORRECT')].split('\n').includes(parts[parts.length - 1]);
+    return `\`\`\`json\n${JSON.stringify(parts[0] === 'CORRECT' ? { accuracy_score: found ? '2' : '0' } : { score: found ? '2' : '0' })}\n\`\`\``;
+  }
+  const remember = system.startsWith('Extract atomic') || system.startsWith('You keep');
+  if (model === 'cludemem-e4b') {
+    if (remember) return JSON.stringify({ memories: [...user.matchAll(/Ada Moss: (.+)/g)].map((m) => ({ content: m[1] })).filter((m) => m.content !== 'Thanks.') });
+    const of = cases.find((c) => user.includes(c.fact.text) && c.candidates.every((k) => user.includes(`[id ${k.id}]`)));
+    if (of?.answer) return JSON.stringify({ op: of.answer.op, targetId: of.answer.op === 'add' ? null : of.answer.target, reason: '' });
+    const [, older, newer] = /^Memory A \[f1\]: (.*)\nMemory B \[f2\]: (.*)$/.exec(user) ?? [];
+    const replaces = cases.some((c) => c.fact.text === newer && replaced(c) === older && c.answer?.op === 'update');
+    return JSON.stringify({ verdict: replaces ? 'supersedes' : 'consistent', resolution: '', weaker_id: replaces ? 'f1' : null, confidence: 0.9 });
+  }
+  if (model.startsWith('gemma')) return remember ? '{"memories":[{"content":"Ada owns a boat."}]}' : `{"op":"update","targetId":${/\[id (\d+)\]/.exec(user)?.[1]},"reason":""}`;
+  return remember ? '{"memories":[]}' : '{"op":"add","targetId":null,"reason":""}';
+}
+
+async function wholeRun(): Promise<void> {
+  const asked: Record<string, number> = {};
+  let requests = 0;
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d)).on('end', () => {
+      const send = (code: number, o: object): void => void res.writeHead(code).end(JSON.stringify(o));
+      if (req.url === '/v1/models') return send(200, { data: ['cludemem-e4b:latest', 'gemma4:e4b-it-q8_0', 'anthropic/claude-haiku-5.5', 'openai/gpt-4o'].map((id) => ({ id })) });
+      const q = rec(JSON.parse(body));
+      const [model, messages] = [str(q.model), arr(q.messages).map(rec)];
+      if (++requests % 5 === 0) return send(503, { error: 'busy' }); // has to be asked again
+      if (model.includes('haiku') && 'temperature' in q) return send(400, { error: 'no temperature' });
+      asked[model] = (asked[model] ?? 0) + 1;
+      const content = answerAs(model, messages.length > 1 ? str(messages[0].content) : '', str(messages[messages.length - 1].content));
+      send(200, { choices: [{ message: { content } }], usage: { prompt_tokens: 100, completion_tokens: 10 } });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, r));
+  const url = `http://localhost:${(server.address() as AddressInfo).port}/v1`;
+  const run = (args: string, env: Record<string, string> = {}): Promise<{ code: number | null; out: string }> =>
+    new Promise((done) => {
+      const child = spawn('npx', ['tsx', join(__dirname, 'run.ts'), ...args.split(' ')], {
+        env: { ...process.env, WORK_DIR: work, LOCAL_URL: url, HOSTED_URL: url, OPENROUTER_API_KEY: 'stand-in', RETRY_SECONDS: '0.01,0.01', NO_PROXY: 'localhost', ...env },
+      });
+      let out = '';
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (out += d));
+      child.on('close', (code) => done({ code, out }));
+    });
+  try {
+    const three = '--only ours,gemma,haiku';
+    const down = await run(`capture halumem ${three}`, { LOCAL_URL: 'http://localhost:1/v1' });
+    check('a model server that is not there stops the run at once', down.code === 1 && down.out.includes('Nothing answers at'), down);
+    const missing = await run(`capture halumem ${three}`, { GEMMA_MODEL: 'gemma4:other' });
+    check('a wrong model name is caught before the run, with the right one suggested', missing.code === 1 && missing.out.includes('gemma4:e4b-it-q8_0'), missing);
+    const [one, two] = await Promise.all([run(`capture halumem ${three}`), run(`update halumem ${three}`)]);
+    check('every model is asked everything, through failures that pass', one.code === 0 && two.code === 0, [one, two]);
+    const before = { ...asked };
+    const again = await run(`update halumem ${three}`);
+    check('running again asks nothing twice', again.code === 0 && JSON.stringify(asked) === JSON.stringify(before), asked);
+    const price = await run(`judge halumem ${three}`);
+    check('the judge shows its price and waits for a yes', price.out.includes('Nothing spent') && !asked['openai/gpt-4o'], price);
+    const judged = await run(`judge halumem ${three} --yes`);
+    const report = await run(`report ${three}`);
+    check('scores and report finish', judged.code === 0 && report.code === 0, [judged, report]);
+    const says = (start: string): string[] => report.out.split('\n').filter((l) => l.startsWith(`| ${start}`)).map((l) => l.replace(/\s+/g, ' '));
+    const n = cases.filter((c) => c.answer?.op !== 'update').length;
+    check('the model that is always right gets full marks', says('CludeMem-E4B').length === 4 && says('CludeMem-E4B').every((l) => l.includes('| 100% |')) && says('CludeMem-E4B')[2].includes(`0 of ${n}`), report.out);
+    check('the one that believes false claims catches nothing and keeps none out', says('plain Gemma')[0].startsWith('| plain Gemma 4 E4B | 0% | 0% to 0% | 0% | 0% |'), says('plain Gemma'));
+    check('the one that always overwrites is caught doing it', !says('plain Gemma')[1].includes(`| 0 of ${n}`), says('plain Gemma'));
+    check('the one that writes nothing down scores 0 and stays in the table', says('Claude Haiku')[0].startsWith('| Claude Haiku 5.5 | 0% | 0% to 0% | 0% | 100% |'), says('Claude Haiku'));
+    const silent = await run('capture halumem --try --only haiku');
+    check('a trial run stops when a model writes down nothing at all', silent.code === 1 && silent.out.includes('Claude Haiku 5.5 wrote down nothing at all'), silent);
+    const renamed = await run(`report ${three}`, { GEMMA_MODEL: 'gemma4:other' });
+    check('old replies are never mixed with a changed question or model', renamed.code === 0 && renamed.out.includes('plain Gemma 4 E4B: left out') && !renamed.out.includes('| plain Gemma'), renamed);
+    check('too few questions prove nothing', report.out.includes('it could still be luck') && report.out.includes('does not pass yet'), report.out);
+  } finally {
+    server.close();
+  }
+}
+
+wholeRun()
+  .catch((e: unknown) => check('the whole run finishes', false, String(e)))
+  .finally(() => {
+    console.log(failed ? `\n${failed} failed` : '\nall good');
+    process.exitCode = failed ? 1 : 0;
+  });
