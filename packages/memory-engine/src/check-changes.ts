@@ -5,19 +5,11 @@
  * "forget" destroys something true. So anything unclear becomes an add or is dropped, and a memory
  * can only be touched when the model names one that it was really shown.
  */
+import { oneLine } from './text';
 import type { Change, KnownMemory, ProposedChange } from './types';
 
 export const MAX_CHANGES = 50;
 export const MAX_FACT_LENGTH = 1_000;
-
-/** One line, no control characters, cut at a word when far too long. */
-export function cleanText(raw: string): string {
-  const text = raw.replace(/[\p{Cc}\s]+/gu, ' ').trim();
-  if (text.length <= MAX_FACT_LENGTH) return text;
-  const cut = text.slice(0, MAX_FACT_LENGTH);
-  const lastSpace = cut.lastIndexOf(' ');
-  return (lastSpace > MAX_FACT_LENGTH / 2 ? cut.slice(0, lastSpace) : cut).trimEnd();
-}
 
 /** Two sentences that differ only in case, spacing or a final full stop say the same. */
 function sameAs(text: string): string {
@@ -49,7 +41,7 @@ export function checkChanges(proposed: ProposedChange[], known: KnownMemory[]): 
       continue;
     }
 
-    const memory = cleanText(p.memory);
+    const memory = oneLine(p.memory, MAX_FACT_LENGTH);
     if (!memory) continue;
     const eventDate = cleanDate(p.date);
 

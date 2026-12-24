@@ -35,8 +35,8 @@ export interface AddRequest {
   /** false stores every message as it is, without asking a model. */
   infer: boolean;
   metadata?: Metadata;
-  /** When the conversation took place. Now, if left out. */
-  at?: Date;
+  /** The day of the conversation where it took place (YYYY-MM-DD). Today, if left out. */
+  day?: string;
   instructions?: string;
 }
 
@@ -67,7 +67,7 @@ export class MemoryEngine {
       const { changes: proposed, usage } = await this.options.findFacts({
         conversation,
         known,
-        at: request.at ?? new Date(),
+        day: request.day ?? new Date().toISOString().slice(0, 10),
         about: owner.userId ? 'person' : 'agent',
         instructions: request.instructions,
       });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkChanges, cleanDate, cleanText, MAX_CHANGES, MAX_FACT_LENGTH } from '../check-changes';
+import { checkChanges, cleanDate, MAX_CHANGES } from '../check-changes';
 import type { KnownMemory, ProposedChange } from '../types';
 
 const known: KnownMemory[] = [
@@ -56,18 +56,7 @@ describe('checkChanges', () => {
   });
 });
 
-describe('cleaning', () => {
-  it('writes a memory as one clean line', () => {
-    expect(cleanText('  Likes\n\ttea \u0000 and\u0007 cake ')).toBe('Likes tea and cake');
-  });
-
-  it('cuts a far too long memory at a word', () => {
-    const cut = cleanText('word '.repeat(1000));
-    expect(cut.length).toBeLessThanOrEqual(MAX_FACT_LENGTH);
-    expect(cut.endsWith('word')).toBe(true);
-    expect(cleanText('x'.repeat(5000))).toHaveLength(MAX_FACT_LENGTH);
-  });
-
+describe('cleanDate', () => {
   it('accepts only real calendar days', () => {
     expect(cleanDate('2026-02-28')).toBe('2026-02-28');
     expect(cleanDate('2024-02-29')).toBe('2024-02-29');

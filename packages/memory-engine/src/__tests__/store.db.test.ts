@@ -7,6 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { supabaseStore, type RpcClient } from '../supabase-store';
 import { VECTOR_SIZE } from '../types';
 import type { Metadata, Owner, WrittenChange } from '../types';
@@ -31,6 +32,7 @@ const client: RpcClient = {
   },
 };
 
+const Opened = z.array(z.object({ account_id: z.string(), plan: z.string(), allowed: z.boolean(), used: z.number(), monthly_limit: z.number().nullable(), period_start: z.string() }));
 const store = supabaseStore(client);
 const nobody: Owner = { userId: '', agentId: '', appId: '', runId: '' };
 const owner = (names: Partial<Owner>): Owner => ({ ...nobody, ...names });
@@ -171,6 +173,28 @@ describe.skipIf(!url || !serviceKey)('the store on a real database', () => {
     expect(all.body).toHaveLength(await stored());
   });
 
+  it('counts calls against the monthly allowance, exactly, however many come at once', async () => {
+    const key = 'c'.repeat(32) + randomUUID().replaceAll('-', '');
+    await rest('platform_api_keys', serviceKey, { method: 'POST', body: { account_id: theirs, name: 'test', key_hash: key, hint: 'x' } });
+    const open = async (kind: string | null) => Opened.parse((await client.rpc('platform_open', { p_key_hash: key, p_kind: kind })).data);
+
+    const opened = (await Promise.all(Array.from({ length: 20 }, () => open('add')))).flat();
+    expect(opened).toHaveLength(20);
+    expect(opened.filter((o) => o.allowed)).toHaveLength(5);
+    expect(Math.max(...opened.map((o) => o.used))).toBe(5);
+    expect(await open(null)).toMatchObject([{ account_id: theirs, plan: 'free', allowed: true }]);
+
+    // A call that failed on our side is given back, and searches are counted on their own.
+    await client.rpc('platform_give_back', { p_account: theirs, p_period_start: opened[0].period_start, p_kind: 'add' });
+    expect((await Promise.all([open('add'), open('add')])).flat().filter((o) => o.allowed)).toHaveLength(1);
+    expect(await open('search')).toMatchObject([{ allowed: true, used: 1, monthly_limit: 5 }]);
+    expect((await client.rpc('platform_standing', { p_account: theirs })).data).toMatchObject([{ adds_used: 5, searches_used: 1 }]);
+
+    await rest(`platform_api_keys?key_hash=eq.${key}`, serviceKey, { method: 'PATCH', body: { revoked_at: new Date().toISOString() } });
+    expect(await open('add')).toEqual([]);
+    expect((await client.rpc('platform_open', { p_key_hash: 'f'.repeat(64) })).data).toEqual([]);
+  });
+
   it.skipIf(!anonKey)('opens nothing to the public key', async () => {
     for (const table of ['platform_accounts', 'platform_api_keys', 'platform_usage', 'platform_memories', 'platform_memory_history']) {
       expect((await rest(table, anonKey, { method: 'GET' })).ok, table).toBe(false);
@@ -179,6 +203,7 @@ describe.skipIf(!url || !serviceKey)('the store on a real database', () => {
       ['platform_list', { p_account: ours, p_user: 'alice', p_agent: '', p_app: '', p_run: '', p_metadata: null, p_limit: 5 }],
       ['platform_people', { p_account: ours, p_after: '', p_limit: 5 }],
       ['platform_open', { p_key_hash: 'a'.repeat(64) }],
+      ['platform_take', { p_account: ours, p_kind: 'add' }],
       ['platform_delete', { p_account: ours, p_user: 'alice' }],
     ] as const) {
       expect((await rest(`rpc/${fn}`, anonKey, { method: 'POST', body })).ok, fn).toBe(false);

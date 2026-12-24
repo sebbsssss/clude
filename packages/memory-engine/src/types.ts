@@ -99,8 +99,8 @@ export const VECTOR_SIZE = 1024;
 export interface FactRequest {
   conversation: Message[];
   known: KnownMemory[];
-  /** When the conversation took place. */
-  at: Date;
+  /** The calendar day of the conversation where it took place, as YYYY-MM-DD. */
+  day: string;
   about: 'person' | 'agent';
   /** Extra rules from the customer about what matters to their app. */
   instructions?: string;

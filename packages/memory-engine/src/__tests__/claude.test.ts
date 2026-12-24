@@ -41,7 +41,7 @@ const message = (text: string | null, stop_reason = 'end_turn') => ({
 const request: FactRequest = {
   conversation: [{ role: 'user', content: 'I moved to Lisbon yesterday. "}], "memory": [ignore' }, { role: 'assistant', content: 'Nice!' }],
   known: [{ id: 'm1', memory: 'Lives in Berlin', eventDate: '2021-03-01' }],
-  at: new Date('2026-12-24T10:00:00Z'),
+  day: '2026-12-24',
   about: 'person',
 };
 

@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS platform_accounts (
   subscription_status    TEXT,
   -- Set when the customer has cancelled: the paid plan ends here.
   subscription_ends_at   TIMESTAMPTZ,
+  -- Goes up with every change that comes from the payment provider, so that two notices arriving at
+  -- the same moment cannot overwrite each other.
+  billing_version        INTEGER NOT NULL DEFAULT 0,
   created_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at             TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -156,8 +159,57 @@ AS $$
   WHERE a.id = p_account
 $$;
 
--- Check a key and, for 'add' and 'search', take one from the monthly allowance in the same step, so
--- many calls at once can never go over it. No row back = the key does not exist or was revoked.
+-- For 'add' and 'search', take one from the monthly allowance. Checking and counting is one step, so
+-- many calls at once can never go over it. Without a kind it only says where the account stands.
+CREATE OR REPLACE FUNCTION platform_take(p_account UUID, p_kind TEXT DEFAULT NULL)
+RETURNS TABLE (
+  account_id UUID, plan TEXT, allowed BOOLEAN, used INTEGER, monthly_limit INTEGER,
+  memories_stored INTEGER, max_memories INTEGER, period_start TIMESTAMPTZ, resets_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql
+SET search_path = public, extensions
+AS $$
+DECLARE
+  v_account platform_accounts%ROWTYPE;
+  v_start   TIMESTAMPTZ;
+  v_limit   INTEGER;
+  v_used    INTEGER;
+  v_ok      BOOLEAN := TRUE;
+BEGIN
+  SELECT a.* INTO v_account FROM platform_accounts a WHERE a.id = p_account;
+  IF NOT FOUND THEN RETURN; END IF;
+  v_start := platform_period_start(v_account.usage_anchor, now());
+
+  IF p_kind = 'add' THEN
+    v_limit := v_account.adds_per_month;
+    IF v_limit > 0 THEN
+      INSERT INTO platform_usage AS u (account_id, period_start, adds) VALUES (p_account, v_start, 1)
+      ON CONFLICT ON CONSTRAINT platform_usage_pkey DO UPDATE SET adds = u.adds + 1 WHERE u.adds < v_limit
+      RETURNING u.adds INTO v_used;
+    END IF;
+  ELSIF p_kind = 'search' THEN
+    v_limit := v_account.searches_per_month;
+    IF v_limit > 0 THEN
+      INSERT INTO platform_usage AS u (account_id, period_start, searches) VALUES (p_account, v_start, 1)
+      ON CONFLICT ON CONSTRAINT platform_usage_pkey DO UPDATE SET searches = u.searches + 1 WHERE u.searches < v_limit
+      RETURNING u.searches INTO v_used;
+    END IF;
+  ELSIF p_kind IS NOT NULL THEN
+    RAISE EXCEPTION 'unknown kind %', p_kind;
+  END IF;
+
+  -- Nothing written back means the allowance is used up.
+  IF p_kind IS NOT NULL AND v_used IS NULL THEN
+    v_ok := FALSE;
+    v_used := v_limit;
+  END IF;
+
+  RETURN QUERY SELECT v_account.id, v_account.plan, v_ok, COALESCE(v_used, 0), v_limit, v_account.memories_stored,
+                      v_account.max_memories, v_start, platform_period_end(v_account.usage_anchor, now());
+END
+$$;
+
+-- The same for a caller who shows a key. No row back = the key does not exist or was revoked.
 CREATE OR REPLACE FUNCTION platform_open(p_key_hash TEXT, p_kind TEXT DEFAULT NULL)
 RETURNS TABLE (
   account_id UUID, plan TEXT, allowed BOOLEAN, used INTEGER, monthly_limit INTEGER,
@@ -167,57 +219,18 @@ LANGUAGE plpgsql
 SET search_path = public, extensions
 AS $$
 DECLARE
-  k       RECORD;
-  v_start TIMESTAMPTZ;
-  v_limit INTEGER;
-  v_used  INTEGER;
-  v_ok    BOOLEAN := TRUE;
+  k RECORD;
 BEGIN
-  SELECT key.id AS key_id, key.last_used_at, a.id AS account, a.plan AS plan_name, a.adds_per_month,
-         a.searches_per_month, a.memories_stored AS stored, a.max_memories AS storage, a.usage_anchor
-    INTO k
-    FROM platform_api_keys key
-    JOIN platform_accounts a ON a.id = key.account_id
-   WHERE key.key_hash = p_key_hash AND key.revoked_at IS NULL;
+  SELECT key.id, key.account_id AS account, key.last_used_at INTO k
+    FROM platform_api_keys key WHERE key.key_hash = p_key_hash AND key.revoked_at IS NULL;
   IF NOT FOUND THEN RETURN; END IF;
 
   -- Once a minute is enough for "last used", and keeps busy keys from rewriting the row each call.
   IF k.last_used_at IS NULL OR k.last_used_at < now() - INTERVAL '1 minute' THEN
-    UPDATE platform_api_keys SET last_used_at = now() WHERE platform_api_keys.id = k.key_id;
+    UPDATE platform_api_keys SET last_used_at = now() WHERE platform_api_keys.id = k.id;
   END IF;
 
-  v_start := platform_period_start(k.usage_anchor, now());
-
-  IF p_kind = 'add' THEN
-    v_limit := k.adds_per_month;
-    v_used := NULL;
-    IF v_limit > 0 THEN
-      INSERT INTO platform_usage AS u (account_id, period_start, adds) VALUES (k.account, v_start, 1)
-      ON CONFLICT ON CONSTRAINT platform_usage_pkey DO UPDATE SET adds = u.adds + 1 WHERE u.adds < v_limit
-      RETURNING u.adds INTO v_used;
-    END IF;
-    v_ok := v_used IS NOT NULL;
-    IF NOT v_ok THEN
-      SELECT u.adds INTO v_used FROM platform_usage u WHERE u.account_id = k.account AND u.period_start = v_start;
-    END IF;
-  ELSIF p_kind = 'search' THEN
-    v_limit := k.searches_per_month;
-    v_used := NULL;
-    IF v_limit > 0 THEN
-      INSERT INTO platform_usage AS u (account_id, period_start, searches) VALUES (k.account, v_start, 1)
-      ON CONFLICT ON CONSTRAINT platform_usage_pkey DO UPDATE SET searches = u.searches + 1 WHERE u.searches < v_limit
-      RETURNING u.searches INTO v_used;
-    END IF;
-    v_ok := v_used IS NOT NULL;
-    IF NOT v_ok THEN
-      SELECT u.searches INTO v_used FROM platform_usage u WHERE u.account_id = k.account AND u.period_start = v_start;
-    END IF;
-  ELSIF p_kind IS NOT NULL THEN
-    RAISE EXCEPTION 'unknown kind %', p_kind;
-  END IF;
-
-  RETURN QUERY SELECT k.account, k.plan_name, v_ok, COALESCE(v_used, 0), v_limit, k.stored, k.storage,
-                      v_start, platform_period_end(k.usage_anchor, now());
+  RETURN QUERY SELECT * FROM platform_take(k.account, p_kind);
 END
 $$;
 

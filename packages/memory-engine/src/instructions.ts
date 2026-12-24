@@ -55,7 +55,7 @@ export function buildInstructions(request: Pick<FactRequest, 'about' | 'instruct
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** JSON, so nothing written inside a conversation can pass itself off as another speaker or as memory. */
-export function buildMaterial(request: Pick<FactRequest, 'conversation' | 'known' | 'at'>): string {
+export function buildMaterial(request: Pick<FactRequest, 'conversation' | 'known' | 'day'>): string {
   return JSON.stringify(
     {
       memory: request.known.map((k, i) => ({
@@ -63,7 +63,7 @@ export function buildMaterial(request: Pick<FactRequest, 'conversation' | 'known
         text: k.memory,
         ...(k.eventDate ? { date: k.eventDate } : {}),
       })),
-      conversation_date: `${request.at.toISOString().slice(0, 10)}, ${WEEKDAYS[request.at.getUTCDay()]}`,
+      conversation_date: `${request.day}, ${WEEKDAYS[new Date(`${request.day}T00:00:00Z`).getUTCDay()]}`,
       conversation: request.conversation.map((m) => ({
         speaker: m.role,
         ...(m.name ? { name: m.name } : {}),

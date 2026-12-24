@@ -1,3 +1,4 @@
+import { cut } from './text';
 import type { Message } from './types';
 
 const PIECE_LENGTH = 300;
@@ -25,8 +26,9 @@ export function lookupPieces(conversation: Message[]): string[] {
       if (piece && piece.length + sentence.length > size) close();
       piece += `${sentence} `;
       while (piece.length > size * 1.5) {
-        pieces.push(piece.slice(0, size));
-        piece = piece.slice(size);
+        const start = cut(piece, size);
+        pieces.push(start);
+        piece = piece.slice(start.length);
       }
     }
     if (piece.length > PIECE_LENGTH / 2) close();
