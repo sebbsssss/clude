@@ -1,5 +1,5 @@
 /**
- * The Clude Memory API that customers pay for. Described for them in docs/memory-api/api.md.
+ * The Clude Memory API that customers pay for. Described for them in apps/web/memory-api/docs.md.
  *
  * `memoryRoutes` holds the calls themselves and is used twice: at /api/v1, opened with an API key,
  * and at /api/platform/memory, opened with the login of the dashboard.
