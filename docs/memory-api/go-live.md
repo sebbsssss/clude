@@ -14,7 +14,7 @@ Staging needs a database of its own. If it shares the live one, a plan bought wi
 
 Create a separate workspace in the Claude Console, give it a monthly spending limit, and make a key there. The limit is the safety net if somebody abuses the free plan.
 
-Then let the model sit its exam. It reads 43 invented conversations and has to keep the right facts, replace the outdated ones and never destroy a true one. This costs about a cent.
+Then let the model sit its exam. It reads 61 invented conversations, 18 of them with traps, and has to keep the right facts, replace the outdated ones and never destroy a true one. This costs about a cent.
 
 ```bash
 ANTHROPIC_API_KEY=sk-ant-… pnpm --filter @clude/memory-engine quality
@@ -80,7 +80,7 @@ cd packages/memory-client-python && uv build && uv publish
 
 ## Before the first customer
 
-- **Terms and privacy.** The sign-in page links to both, but neither link leads anywhere useful yet. The privacy page has to name what is stored, how long, and who handles it: the database, the hosting, the model, the embeddings, the login and the payments.
+- **Terms and privacy.** The sign-in page links to both, but neither link leads anywhere useful yet. The page at `/privacy` doesn't fit this product: it speaks of memories that are encrypted on the customer's machine and proven on a blockchain, and the Memory API does neither. The new text has to name what is stored, how long, and who handles it: the database, the hosting, the model, the embeddings, the login and the payments. Until it exists, the pages link to "Where the data goes" in the documentation.
 - **Training.** Say whether customers' data is ever used to train a model. It is the first question buyers ask.
 - **The embedding provider.** Check in its settings that it may not keep or train on what you send.
 - **Backups.** Deleting is immediate in the database, but backups keep the text until they expire. Look up how long that is and say so in the privacy page.
