@@ -53,7 +53,7 @@ export const MIX: Record<string, number> = {
   'first mention': 250,
   'said again': 100,
 };
-const MAX_CANDIDATES = 6; // what Clude sends: K_CANDIDATES in reconcile-shadow.ts
+export const MAX_CANDIDATES = 6; // what Clude sends: K_CANDIDATES in reconcile-shadow.ts
 
 interface Phrases {
   topic: string;
