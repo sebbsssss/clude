@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useLoginWithEmail } from '@privy-io/react-auth';
 import { useAuthContext } from '../hooks/AuthContext';
 import './Landing.css';
@@ -20,6 +21,7 @@ import './Landing.css';
 export function Landing() {
   const { login, loginWithApiKey } = useAuthContext();
   const { sendCode, loginWithCode, state } = useLoginWithEmail();
+  const forApi = useLocation().pathname === '/api'; // from the Memory API website, often for the first time
 
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
@@ -100,14 +102,14 @@ export function Landing() {
         </div>
 
         <div className="dlogin__lede">
-          <div className="dlogin__eyebrow">◈ Cognitive memory, visualized</div>
+          <div className="dlogin__eyebrow">◈ {forApi ? 'Memory API' : 'Cognitive memory, visualized'}</div>
           <h1 className="dlogin__h1">
-            See what your agent <span className="dlogin__h1-em">remembers.</span>
+            {forApi ? 'Give your app' : 'See what your agent'} <span className="dlogin__h1-em">{forApi ? 'a memory.' : 'remembers.'}</span>
           </h1>
           <p>
-            Sign in to explore your agent's memory: walk the timeline and entity graph,
-            search and export packs, and carry knowledge across agents. Typed, decay-aware,
-            and portable.
+            {forApi
+              ? 'Sign in to create your key and try it out. The Free plan needs no card, and there is no password: we send a code to your email.'
+              : "Sign in to explore your agent's memory: walk the timeline and entity graph, search and export packs, and carry knowledge across agents. Typed, decay-aware, and portable."}
           </p>
         </div>
 
@@ -123,11 +125,13 @@ export function Landing() {
 
         <div className="dlogin__card">
           <div>
-            <h2 className="dlogin__title">{step === 'code' ? 'Check your inbox.' : 'Welcome back.'}</h2>
+            <h2 className="dlogin__title">{step === 'code' ? 'Check your inbox.' : forApi ? 'Get your key.' : 'Welcome back.'}</h2>
             <p className="dlogin__desc">
               {step === 'code'
                 ? `We sent a 6-digit code to ${email}. Enter it below to continue.`
-                : 'Sign in with a one-time code or your wallet. Your memories are waiting, typed and ready to recall.'}
+                : forApi
+                  ? 'New here or not, a one-time code to your email or your wallet is all you need.'
+                  : 'Sign in with a one-time code or your wallet. Your memories are waiting, typed and ready to recall.'}
             </p>
           </div>
 

@@ -9,8 +9,8 @@ interface PaletteItem {
   run: () => void;
 }
 
-/** ⌘K command palette — navigate the five screens and trigger key actions. */
-export function CommandPalette({ onClose }: { onClose: () => void }) {
+/** ⌘K command palette — navigate the screens and trigger key actions. */
+export function CommandPalette({ hasMemoryApi, onClose }: { hasMemoryApi: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
 
@@ -26,6 +26,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
       { icon: '▤', label: 'Wiki', hint: 'Curated knowledge', cat: 'Go', run: () => go('/wiki') },
       { icon: '↧', label: 'Export', hint: 'Get memories out, verifiably', cat: 'Go', run: () => go('/export') },
       { icon: '⚙', label: 'Settings', hint: 'Account & connection', cat: 'Go', run: () => go('/settings') },
+      ...(hasMemoryApi ? [{ icon: '{ }', label: 'Memory API', hint: 'Keys, plan and usage', cat: 'Go', run: () => go('/api') }] : []),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],

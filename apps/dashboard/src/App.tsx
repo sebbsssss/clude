@@ -9,6 +9,7 @@ import { ExploreScreen } from './pages/ExploreScreen';
 import { WikiScreen } from './pages/WikiScreen';
 import { ExportScreen } from './pages/ExportScreen';
 import { SettingsScreen } from './pages/SettingsScreen';
+import { MemoryApiScreen } from './pages/memory-api/memory-api-screen';
 import { Constellation } from './pages/Constellation';
 // Kept for the public /showcase routes (separate from the signed-in app).
 import { WikiPacks } from './pages/WikiPacks';
@@ -26,6 +27,7 @@ function AuthenticatedApp() {
           <Route path="/wiki" element={<WikiScreen />} />
           <Route path="/export" element={<ExportScreen />} />
           <Route path="/settings" element={<SettingsScreen />} />
+          <Route path="/api" element={<MemoryApiScreen />} />
           {/* Private per-account view: gated inside the component (ansem@clude.io only). */}
           <Route path="/constellation" element={<Constellation />} />
           {/* Legacy paths → their new home, so nothing 404s. */}

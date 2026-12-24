@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuthContext } from '../hooks/AuthContext';
 import { AgentSelector } from './AgentSelector';
+import { useMemoryApiOffer } from '../hooks/use-memory-api-offer';
 import { useTheme } from '../hooks/useTheme';
 import { CommandPalette } from './CommandPalette';
 
@@ -22,6 +23,10 @@ const SettingsIcon = (
   <svg width="19" height="19" viewBox="0 0 24 24"><line x1="4" y1="8" x2="20" y2="8" /><circle cx="9" cy="8" r="2.3" style={{ fill: 'var(--sidebar)' }} /><line x1="4" y1="16" x2="20" y2="16" /><circle cx="15" cy="16" r="2.3" style={{ fill: 'var(--sidebar)' }} /></svg>
 );
 
+const ApiIcon = (
+  <svg width="19" height="19" viewBox="0 0 24 24"><path d="M8 4H7a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h1" /><path d="M16 4h1a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-1" /></svg>
+);
+
 const NAV: Array<{ path: string; label: string; icon: React.ReactNode }> = [
   { path: '/', label: 'Overview', icon: OverviewIcon },
   { path: '/explore', label: 'Explore', icon: ExploreIcon },
@@ -29,6 +34,8 @@ const NAV: Array<{ path: string; label: string; icon: React.ReactNode }> = [
   { path: '/export', label: 'Export', icon: ExportIcon },
   { path: '/settings', label: 'Settings', icon: SettingsIcon },
 ];
+/** Only on servers that offer the Memory API. */
+const API_NAV = { path: '/api', label: 'Memory API', icon: ApiIcon };
 
 /* Constellation — a private nav entry shown ONLY to the ansem@clude.io account
  * (his 38k-memory bull constellation; the route itself is gated too). */
@@ -58,6 +65,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const { walletAddress, email, logout } = useAuthContext();
   const { isDark, toggle } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const hasMemoryApi = Boolean(useMemoryApiOffer());
 
   // ⌘K / Esc — global command palette
   useEffect(() => {
@@ -80,8 +88,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       : 'Account';
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', width: '100%', background: 'var(--bg)', color: 'var(--fg)', fontFamily: 'var(--font-sans)' }}>
+    <div className="cl-app" style={{ display: 'flex', minHeight: '100vh', width: '100%', background: 'var(--bg)', color: 'var(--fg)', fontFamily: 'var(--font-sans)' }}>
       <aside
+        className="cl-side"
         style={{
           width: 240, flex: 'none', background: 'var(--sidebar)', borderRight: '1px solid var(--border)',
           display: 'flex', flexDirection: 'column', padding: '18px 14px', position: 'sticky', top: 0, height: '100vh',
@@ -99,7 +108,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
         {/* Primary nav */}
         <nav style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 8 }}>
-          {NAV.map((n) => (
+          {(hasMemoryApi ? [...NAV, API_NAV] : NAV).map((n) => (
             <NavLink
               key={n.path}
               to={n.path}
@@ -166,7 +175,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
       <main style={{ flex: 1, minWidth: 0, background: 'var(--bg)' }}>{children}</main>
 
-      {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
+      {paletteOpen && <CommandPalette hasMemoryApi={hasMemoryApi} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
 }

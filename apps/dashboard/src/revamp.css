@@ -65,5 +65,17 @@ body {
 .lnk:hover { text-decoration: underline; }
 .palitem:hover { background: var(--accent-soft) !important; }
 
+/* On a phone the side menu is a bar on top: icons, and the name of the current page. Search, theme
+   and account are left out there. The menu is short, and Settings has the other two. */
+@media (max-width: 760px) {
+  .cl-app { flex-direction: column; }
+  .cl-side { position: static !important; width: auto !important; height: auto !important; padding: 10px 8px !important; border-right: none !important; border-bottom: 1px solid var(--border); }
+  .cl-side > :first-child { padding: 4px 8px 8px !important; }
+  .cl-side nav { flex-direction: row !important; justify-content: space-between; margin-top: 0 !important; }
+  .cl-side nav a { gap: 8px !important; padding: 9px 8px !important; white-space: nowrap; }
+  .cl-side nav a:not([aria-current]) { font-size: 0 !important; gap: 0 !important; }
+  .cl-side nav ~ * { display: none !important; }
+}
+
 @keyframes cl-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .cl-pulse { animation: cl-pulse 1.8s ease-in-out infinite; }
