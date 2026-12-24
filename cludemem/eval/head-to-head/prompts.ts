@@ -57,7 +57,7 @@ function answerOf(reply: string): string {
   return reply.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 }
 
-function parseJson(reply: string): unknown {
+export function parseJson(reply: string): unknown {
   const body = answerOf(reply);
   for (const candidate of [body, /[{[][\s\S]*[}\]]/.exec(body)?.[0]]) {
     try {
