@@ -1,0 +1,108 @@
+//! The models of Claude this program uses, and what they cost us.
+
+use anthropic::types::messages::Usage;
+
+/// Dollars per million tokens, which is the same as millionths of a dollar per token.
+struct Price {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+}
+
+/// Writing to the cache costs this much more than reading without one.
+const CACHE_WRITE: f64 = 1.25;
+/// Haiku has another price for long requests.
+const LONG_REQUEST: i64 = 100_000;
+
+pub struct Model {
+    pub id: &'static str,
+    /// What people see, and one line about it.
+    pub name: &'static str,
+    pub about: &'static str,
+    /// Another model may answer when this one declines. Haiku has no such stand-in.
+    pub stand_in: bool,
+    /// How much of a conversation is sent along, in characters. Keeps long chats affordable.
+    pub history: usize,
+}
+
+/// The first one is where every new chat starts.
+pub const CHAT: &[Model] = &[
+    Model { id: "claude-opus-5-6", name: "Opus 5.6", about: "Best answers", stand_in: true, history: 120_000 },
+    Model { id: "claude-sonnet-5-6", name: "Sonnet 5.6", about: "Strong, for half the budget", stand_in: true, history: 160_000 },
+    Model { id: "claude-haiku-5-5", name: "Haiku 5.5", about: "Fastest, hardly uses your budget", stand_in: false, history: 240_000 },
+];
+
+/// Reads conversations for the memory, and names chats.
+pub const HELPER: &str = "claude-haiku-5-5";
+
+pub fn chat(id: &str) -> Option<&'static Model> {
+    CHAT.iter().find(|m| m.id == id)
+}
+
+fn price(model: &str, request: i64) -> Price {
+    // Answers can name a dated version, or the model that stood in. Unknown ones count as the dearest.
+    if model.starts_with("claude-haiku") {
+        if request > LONG_REQUEST {
+            Price { input: 0.50, output: 2.50, cache_read: 0.05 }
+        } else {
+            Price { input: 0.10, output: 0.50, cache_read: 0.01 }
+        }
+    } else if model.starts_with("claude-sonnet-5-") {
+        Price { input: 2.0, output: 10.0, cache_read: 0.10 }
+    } else if model.starts_with("claude-opus-5-") {
+        Price { input: 4.0, output: 20.0, cache_read: 0.20 }
+    } else {
+        Price { input: 5.0, output: 25.0, cache_read: 0.50 }
+    }
+}
+
+/// What the answers of the models used.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Spent {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    /// Millionths of a dollar.
+    pub cost: i64,
+}
+
+impl Spent {
+    pub fn by(model: &str, usage: &Usage) -> Self {
+        Self::of(
+            model,
+            usage.input_tokens,
+            usage.cache_creation_input_tokens.unwrap_or(0),
+            usage.cache_read_input_tokens.unwrap_or(0),
+            usage.output_tokens,
+        )
+    }
+
+    pub fn of(model: &str, fresh: i64, cache_write: i64, cache_read: i64, output: i64) -> Self {
+        let input_tokens = fresh + cache_write + cache_read;
+        let price = price(model, input_tokens);
+        let cost = price.input * (fresh as f64 + cache_write as f64 * CACHE_WRITE)
+            + price.cache_read * cache_read as f64
+            + price.output * output as f64;
+        Self { input_tokens, output_tokens: output, cost: cost.ceil() as i64 }
+    }
+
+    pub fn add(&mut self, more: Self) {
+        self.input_tokens += more.input_tokens;
+        self.output_tokens += more.output_tokens;
+        self.cost += more.cost;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn costs_what_the_price_list_says() {
+        // 1,000 in and 1,000 out: $0.004 + $0.02
+        assert_eq!(Spent::of("claude-opus-5-6", 1_000, 0, 0, 1_000).cost, 24_000);
+        assert_eq!(Spent::of("claude-opus-5-6", 0, 1_000, 10_000, 0).cost, 5_000 + 2_000);
+        assert_eq!(Spent::of("claude-haiku-5-5", 1_000, 0, 0, 200).cost, 200);
+        assert_eq!(Spent::of("claude-haiku-5-5", 100_001, 0, 0, 0).cost, 50_001);
+        assert_eq!(Spent::of("something-new", 1_000, 0, 0, 0).cost, 5_000);
+    }
+}

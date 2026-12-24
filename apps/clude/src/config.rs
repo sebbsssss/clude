@@ -1,0 +1,171 @@
+//! Settings, all from the environment. What is missing switches a part off, and the program says so.
+
+use std::{env, fmt::Display, str::FromStr};
+
+pub struct Config {
+    /// `PORT`
+    pub port: u16,
+    /// `CLUDE_SITE`: where people find us, for example `https://clude.io`. No slash at the end.
+    pub site: String,
+    /// `DATABASE_URL`: use the address with the pooler in "transaction" mode.
+    pub database_url: String,
+    /// `DATABASE_CA`: a further certificate (PEM) the database may show. Supabase's is built in.
+    pub database_ca: Option<String>,
+    /// `DATABASE_CONNECTIONS`: at most this many at once.
+    pub database_connections: usize,
+    /// `DATABASE_MIGRATE=true`: bring the tables up to date at the start.
+    pub migrate: bool,
+    /// `ANTHROPIC_API_KEY`: without it there is no chat, and nothing is learned from conversations.
+    pub anthropic_key: Option<String>,
+    /// `ANTHROPIC_BASE_URL`: only for tests.
+    pub anthropic_url: Option<String>,
+    /// Without it, search works on words only.
+    pub embedding: Option<Embedding>,
+    /// Without it nobody can sign in.
+    pub privy: Option<Privy>,
+    /// Without it nobody can pay.
+    pub stripe: Option<Stripe>,
+    /// `SUPPORT_EMAIL`: shown to customers.
+    pub support_email: Option<String>,
+    /// `CRON_SECRET`: whoever calls the clean-up address has to know it.
+    pub cron_secret: Option<String>,
+    /// `CLUDE_WEB_DIR`: read the pages from this folder instead of those built in. For development.
+    pub web_dir: Option<String>,
+}
+
+pub struct Embedding {
+    /// `EMBEDDING_PROVIDER`: "voyage" (default) or "openai", which many others imitate.
+    pub provider: Provider,
+    /// `EMBEDDING_API_KEY`
+    pub key: String,
+    /// `EMBEDDING_MODEL`
+    pub model: String,
+    /// `EMBEDDING_QUERY_MODEL`: a faster one for questions, if it shares its numbers with the other.
+    pub query_model: String,
+    /// `EMBEDDING_URL`
+    pub url: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Voyage,
+    OpenAi,
+}
+
+pub struct Privy {
+    /// `PRIVY_APP_ID`
+    pub app_id: String,
+    /// `PRIVY_CLIENT_ID`
+    pub client_id: Option<String>,
+    /// `PRIVY_URL`: only for tests.
+    pub url: String,
+}
+
+pub struct Stripe {
+    /// `STRIPE_SECRET_KEY`
+    pub key: String,
+    /// `STRIPE_WEBHOOK_SECRET`
+    pub webhook_secret: Option<String>,
+    /// `STRIPE_TAX=true`: let Stripe work out and add taxes.
+    pub tax: bool,
+    /// `STRIPE_ALLOW_TEST=true`: also accept a test key, with which no money moves.
+    pub allow_test: bool,
+    /// `STRIPE_URL`: only for tests.
+    pub url: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ConfigError(String);
+
+impl Config {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let port = parsed("PORT", 3000)?;
+        Ok(Self {
+            port,
+            site: site(port)?,
+            database_url: text("DATABASE_URL").ok_or_else(|| ConfigError("DATABASE_URL is missing".into()))?,
+            // In a single line, as some hosts store settings, "\n" stands for the end of a line.
+            database_ca: text("DATABASE_CA").map(|pem| pem.replace("\\n", "\n")),
+            database_connections: parsed("DATABASE_CONNECTIONS", 10)?,
+            migrate: flag("DATABASE_MIGRATE")?,
+            anthropic_key: text("ANTHROPIC_API_KEY"),
+            anthropic_url: text("ANTHROPIC_BASE_URL"),
+            embedding: embedding()?,
+            privy: text("PRIVY_APP_ID").map(|app_id| Privy {
+                app_id,
+                client_id: text("PRIVY_CLIENT_ID"),
+                url: address("PRIVY_URL").unwrap_or_else(|| "https://auth.privy.io".into()),
+            }),
+            stripe: match text("STRIPE_SECRET_KEY") {
+                Some(key) => Some(Stripe {
+                    key,
+                    webhook_secret: text("STRIPE_WEBHOOK_SECRET"),
+                    tax: flag("STRIPE_TAX")?,
+                    allow_test: flag("STRIPE_ALLOW_TEST")?,
+                    url: address("STRIPE_URL").unwrap_or_else(|| "https://api.stripe.com".into()),
+                }),
+                None => None,
+            },
+            support_email: text("SUPPORT_EMAIL"),
+            cron_secret: text("CRON_SECRET"),
+            web_dir: text("CLUDE_WEB_DIR"),
+        })
+    }
+}
+
+fn site(port: u16) -> Result<String, ConfigError> {
+    // On Vercel the address is known without a setting.
+    let site = address("CLUDE_SITE")
+        .or_else(|| text("VERCEL_PROJECT_PRODUCTION_URL").map(|host| format!("https://{host}")))
+        .unwrap_or_else(|| format!("http://localhost:{port}"));
+    let parsed = reqwest::Url::parse(&site).map_err(|e| ConfigError(format!("CLUDE_SITE is not an address: {e}")))?;
+    let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1"));
+    if parsed.scheme() != "https" && !local {
+        return Err(ConfigError("CLUDE_SITE has to begin with https://".into()));
+    }
+    if parsed.path() != "/" {
+        return Err(ConfigError("CLUDE_SITE has to be an address without a path".into()));
+    }
+    Ok(site)
+}
+
+fn embedding() -> Result<Option<Embedding>, ConfigError> {
+    let Some(key) = text("EMBEDDING_API_KEY") else { return Ok(None) };
+    let (provider, url, model) = match text("EMBEDDING_PROVIDER").as_deref() {
+        None | Some("voyage") => (Provider::Voyage, "https://api.voyageai.com/v1/embeddings", "voyage-4-large"),
+        Some("openai") => (Provider::OpenAi, "https://api.openai.com/v1/embeddings", "text-embedding-3-large"),
+        Some(other) => return Err(ConfigError(format!("EMBEDDING_PROVIDER: \"{other}\" is not known, use voyage or openai"))),
+    };
+    let model = text("EMBEDDING_MODEL").unwrap_or_else(|| model.into());
+    Ok(Some(Embedding {
+        provider,
+        key,
+        query_model: text("EMBEDDING_QUERY_MODEL").unwrap_or_else(|| model.clone()),
+        model,
+        url: address("EMBEDDING_URL").unwrap_or_else(|| url.into()),
+    }))
+}
+
+fn text(name: &str) -> Option<String> {
+    env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+fn address(name: &str) -> Option<String> {
+    text(name).map(|v| v.trim_end_matches('/').to_owned())
+}
+
+fn flag(name: &str) -> Result<bool, ConfigError> {
+    match text(name).as_deref() {
+        None | Some("false" | "0" | "off" | "no") => Ok(false),
+        Some("true" | "1" | "on" | "yes") => Ok(true),
+        Some(_) => Err(ConfigError(format!("{name} has to be true or false"))),
+    }
+}
+
+fn parsed<T: FromStr<Err: Display>>(name: &str, otherwise: T) -> Result<T, ConfigError> {
+    match text(name) {
+        None => Ok(otherwise),
+        Some(v) => v.parse().map_err(|e| ConfigError(format!("{name}: {e}"))),
+    }
+}

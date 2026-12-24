@@ -1,0 +1,264 @@
+//! Where memories live. Every call names the account first. The rules are in the database functions,
+//! see `migrations`.
+
+use jiff::{Timestamp, civil::Date};
+use serde_json::Value;
+use tokio_postgres::Row;
+use uuid::Uuid;
+
+use super::{Applied, Event, Known, Memory, MemoryError, Names, Person, Version};
+use crate::{
+    db::{Db, DbError},
+    params,
+};
+
+/// Every caller waits at most this long for its turn, plus time to write. Then the turn is free again.
+const TURN_SECONDS: i32 = 75;
+
+pub struct Store {
+    pub db: Db,
+}
+
+/// A page of memories begins after this one.
+#[derive(Clone, Copy)]
+pub struct Before {
+    pub created_at: Timestamp,
+    pub id: Uuid,
+}
+
+impl From<DbError> for MemoryError {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::Raised(text) if text == "storage_full" => Self::StorageFull,
+            DbError::Duplicate => Self::Duplicate,
+            other => {
+                tracing::error!(error = %other, "the database refused");
+                Self::Unavailable("The database did not answer")
+            }
+        }
+    }
+}
+
+impl Store {
+    pub async fn take_turn(&self, account: Uuid, who: &str, holder: Uuid) -> Result<bool, MemoryError> {
+        let row = self.db.one("SELECT clude.take_turn($1, $2, $3, $4)", params![account, who, holder, TURN_SECONDS]).await?;
+        Ok(row.get(0))
+    }
+
+    pub async fn end_turn(&self, account: Uuid, who: &str, holder: Uuid) -> Result<(), MemoryError> {
+        self.db
+            .rows("DELETE FROM clude.turns WHERE account_id = $1 AND who = $2 AND holder = $3", params![account, who, holder])
+            .await?;
+        Ok(())
+    }
+
+    /// What an add for `names` may look at and change: the newest `max`, or with `near` those closest
+    /// to these vectors. The second value: there are more than `max`.
+    pub async fn known(&self, account: Uuid, names: &Names, max: i32, near: Vec<f32>) -> Result<(Vec<Known>, bool), MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT id, memory, event_date, more FROM clude.known($1, $2, $3, $4, $5, $6, $7)",
+                params![account, names.user, names.agent, names.app, names.run, max, near],
+            )
+            .await?;
+        let more = rows.first().is_some_and(|row| row.get(3));
+        Ok((rows.iter().map(|row| Known { id: row.get(0), memory: row.get(1), event_date: row.get(2) }).collect(), more))
+    }
+
+    /// `changes` as described at `apply_changes` in the database script.
+    pub async fn apply(
+        &self,
+        account: Uuid,
+        names: &Names,
+        changes: Vec<Value>,
+        vectors: Vec<f32>,
+        source: &str,
+        since: Timestamp,
+    ) -> Result<Vec<Applied>, MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT event, id, memory, previous_memory, event_date
+                   FROM clude.apply_changes($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                params![account, names.user, names.agent, names.app, names.run, Value::Array(changes), vectors, source, since],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| Applied {
+                event: Event::named(row.get(0)),
+                id: row.get(1),
+                memory: row.get(2),
+                previous_memory: row.get(3),
+                event_date: row.get(4),
+            })
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search(
+        &self,
+        account: Uuid,
+        names: &Names,
+        query: &str,
+        vector: Option<Vec<f32>>,
+        metadata: Option<&Value>,
+        limit: i32,
+        min_score: f64,
+    ) -> Result<Vec<(Memory, f64)>, MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, score
+                   FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                params![
+                    account,
+                    names.user,
+                    names.agent,
+                    names.app,
+                    names.run,
+                    query,
+                    vector,
+                    metadata.cloned(),
+                    limit,
+                    min_score
+                ],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (memory(row), row.get(11))).collect())
+    }
+
+    pub async fn list(
+        &self,
+        account: Uuid,
+        names: &Names,
+        metadata: Option<&Value>,
+        limit: i32,
+        before: Option<Before>,
+    ) -> Result<Vec<Memory>, MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
+                   FROM clude.list_memories($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                params![
+                    account,
+                    names.user,
+                    names.agent,
+                    names.app,
+                    names.run,
+                    metadata.cloned(),
+                    limit,
+                    before.map(|b| b.created_at),
+                    before.map(|b| b.id)
+                ],
+            )
+            .await?;
+        Ok(rows.iter().map(memory).collect())
+    }
+
+    pub async fn get(&self, account: Uuid, id: Uuid) -> Result<Option<Memory>, MemoryError> {
+        let row = self
+            .db
+            .row(
+                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
+                   FROM clude.memories WHERE id = $2 AND account_id = $1",
+                params![account, id],
+            )
+            .await?;
+        Ok(row.as_ref().map(memory))
+    }
+
+    /// Every version of a memory, oldest first. Nothing when there is no such memory.
+    pub async fn history(&self, account: Uuid, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT m.memory, m.created_at, h.old_memory, h.new_memory, h.changed_at
+                   FROM clude.memories m LEFT JOIN clude.memory_history h ON h.memory_id = m.id
+                  WHERE m.id = $2 AND m.account_id = $1 ORDER BY h.id",
+                params![account, id],
+            )
+            .await?;
+        let Some(first) = rows.first() else { return Ok(None) };
+        let mut versions = vec![Version {
+            event: Event::Add,
+            memory: first.get::<_, Option<String>>(2).unwrap_or_else(|| first.get(0)),
+            previous_memory: None,
+            at: first.get(1),
+        }];
+        versions.extend(rows.iter().filter_map(|row| {
+            Some(Version {
+                event: Event::Update,
+                memory: row.get::<_, Option<String>>(3)?,
+                previous_memory: row.get(2),
+                at: row.get(4),
+            })
+        }));
+        Ok(Some(versions))
+    }
+
+    /// `None` leaves a part as it is. The answer: whether there is such a memory.
+    pub async fn update(
+        &self,
+        account: Uuid,
+        id: Uuid,
+        text: Option<&str>,
+        vector: Option<Vec<f32>>,
+        metadata: Option<&Value>,
+    ) -> Result<bool, MemoryError> {
+        let row = self
+            .db
+            .one("SELECT clude.update_memory($1, $2, $3, $4, $5)", params![account, id, text, vector, metadata.cloned()])
+            .await?;
+        Ok(row.get(0))
+    }
+
+    pub async fn delete(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
+        let gone: i32 = self.db.one("SELECT clude.delete_memory($1, $2)", params![account, id]).await?.get(0);
+        Ok(gone > 0)
+    }
+
+    pub async fn wipe(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
+        let row = self
+            .db
+            .one("SELECT clude.wipe($1, $2, $3, $4, $5)", params![account, names.user, names.agent, names.app, names.run])
+            .await?;
+        Ok(row.get(0))
+    }
+
+    /// The people a developer has stored memories about, by id, after the one given.
+    pub async fn people(&self, account: Uuid, after: &str, limit: i32) -> Result<Vec<Person>, MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT user_id, count(*), max(created_at) FROM clude.memories
+                  WHERE account_id = $1 AND user_id > $2 AND user_id <> $4
+                  GROUP BY user_id ORDER BY user_id LIMIT $3::int",
+                params![account, after, limit, super::ME],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| Person { user_id: row.get(0), memories: row.get(1), last_added_at: row.get(2) })
+            .collect())
+    }
+}
+
+fn memory(row: &Row) -> Memory {
+    let name = |i: usize| Some(row.get::<_, String>(i)).filter(|n| !n.is_empty());
+    Memory {
+        id: row.get(0),
+        memory: row.get(1),
+        user_id: name(2),
+        agent_id: name(3),
+        app_id: name(4),
+        run_id: name(5),
+        event_date: row.get::<_, Option<Date>>(6),
+        metadata: row.get(7),
+        source: row.get(8),
+        created_at: row.get(9),
+        updated_at: row.get(10),
+    }
+}

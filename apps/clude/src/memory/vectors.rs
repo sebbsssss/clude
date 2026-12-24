@@ -1,0 +1,156 @@
+//! Turns texts into vectors, so that they can be compared by meaning.
+
+use std::time::Duration;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::MemoryError;
+use crate::config::{Embedding, Provider};
+
+/// How many numbers a vector has. The database stores exactly this many.
+pub const SIZE: usize = 1024;
+/// Longer texts are compared by their beginning.
+const MAX_LENGTH: usize = 8_000;
+/// For both tries together.
+const LONGEST_WAIT: Duration = Duration::from_secs(15);
+const NO_ANSWER: MemoryError = MemoryError::Unavailable("The service that compares meanings did not answer");
+
+pub struct Vectors {
+    http: reqwest::Client,
+    settings: Embedding,
+}
+
+/// Stored texts and questions are prepared differently, so that a question finds its answer.
+#[derive(Clone, Copy)]
+enum Kind {
+    Stored,
+    Question,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    data: Vec<Item>,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    index: usize,
+    embedding: Numbers,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Numbers {
+    /// 4 bytes per number, written as Base64. A quarter of the size of a list.
+    Packed(String),
+    List(Vec<f32>),
+}
+
+impl Vectors {
+    pub fn new(http: reqwest::Client, settings: Embedding) -> Self {
+        Self { http, settings }
+    }
+
+    /// All vectors in one row, `SIZE` numbers each, in the order of the texts. One that is missing
+    /// fails the call: a fact without its vector could never be found, and nobody would notice.
+    pub async fn of_stored(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
+        self.ask(texts, Kind::Stored).await
+    }
+
+    pub async fn of_question(&self, text: &str) -> Result<Vec<f32>, MemoryError> {
+        self.ask(&[text], Kind::Question).await
+    }
+
+    async fn ask(&self, texts: &[&str], kind: Kind) -> Result<Vec<f32>, MemoryError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let texts: Vec<&str> = texts.iter().map(|t| super::text::cut(t, MAX_LENGTH)).collect();
+        let model = match kind {
+            Kind::Stored => &self.settings.model,
+            Kind::Question => &self.settings.query_model,
+        };
+        let mut body = json!({ "model": model, "input": texts, "encoding_format": "base64" });
+        match self.settings.provider {
+            Provider::Voyage => {
+                body["output_dimension"] = SIZE.into();
+                body["input_type"] = match kind {
+                    Kind::Stored => "document",
+                    Kind::Question => "query",
+                }
+                .into();
+            }
+            Provider::OpenAi => body["dimensions"] = SIZE.into(),
+        }
+
+        let answer = tokio::time::timeout(LONGEST_WAIT, async {
+            match self.send(&body).await {
+                Err(Failure::Passing) => {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    self.send(&body).await
+                }
+                other => other,
+            }
+        });
+        match answer.await {
+            Ok(Ok(answer)) => in_order(answer, texts.len()),
+            Ok(Err(_)) => Err(NO_ANSWER),
+            Err(_) => {
+                tracing::warn!("the vector service took too long");
+                Err(NO_ANSWER)
+            }
+        }
+    }
+
+    async fn send(&self, body: &serde_json::Value) -> Result<Answer, Failure> {
+        let response = self.http.post(&self.settings.url).bearer_auth(&self.settings.key).json(body).send().await.map_err(|error| {
+            tracing::warn!(error = %error.without_url(), "could not reach the vector service");
+            Failure::Passing
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            // Not the text of the answer: it can repeat what was sent.
+            tracing::warn!(status = status.as_u16(), "the vector service refused");
+            let passing = status.is_server_error() || status.as_u16() == 429;
+            return Err(if passing { Failure::Passing } else { Failure::Final });
+        }
+        response.json().await.map_err(|error| {
+            tracing::warn!(error = %error.without_url(), "the vector service sent something else");
+            Failure::Passing
+        })
+    }
+}
+
+enum Failure {
+    /// Trying again can help.
+    Passing,
+    Final,
+}
+
+fn in_order(answer: Answer, count: usize) -> Result<Vec<f32>, MemoryError> {
+    let mut row = vec![0f32; count * SIZE];
+    let mut filled = vec![false; count];
+    for item in answer.data {
+        let numbers = match item.embedding {
+            Numbers::List(list) => list,
+            Numbers::Packed(text) => {
+                let bytes = STANDARD.decode(text).map_err(|_| NO_ANSWER)?;
+                bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+            }
+        };
+        if numbers.len() != SIZE {
+            tracing::error!(size = numbers.len(), "the vector service sends another size than the database stores");
+            return Err(MemoryError::Unavailable("The service that compares meanings is not set up correctly"));
+        }
+        let Some(place) = row.chunks_exact_mut(SIZE).nth(item.index) else { return Err(NO_ANSWER) };
+        place.copy_from_slice(&numbers);
+        filled[item.index] = true;
+    }
+    if filled.contains(&false) {
+        tracing::warn!("the vector service left out a text");
+        return Err(NO_ANSWER);
+    }
+    Ok(row)
+}

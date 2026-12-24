@@ -1,0 +1,436 @@
+//! What Clude knows about people: learns from conversations, finds, corrects and forgets.
+
+pub mod check;
+mod instructions;
+mod pieces;
+pub mod reader;
+mod store;
+pub mod text;
+mod turns;
+pub mod vectors;
+
+use std::time::Duration;
+
+use jiff::{Timestamp, civil::Date};
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+pub use self::store::Before;
+use self::{
+    check::Change,
+    pieces::lookup_pieces,
+    reader::{Question, Reader},
+    store::Store,
+    turns::Turns,
+    vectors::Vectors,
+};
+use crate::{db::Db, models::Spent};
+
+/// How many known facts are shown to the model next to a new conversation, and how long they are together.
+const KNOWN_MAX: i32 = 40;
+const KNOWN_LENGTH: usize = 16_000;
+/// How often the model looks at further facts when somebody wants a lot forgotten.
+const ROUNDS_MAX: usize = 10;
+/// After this long the model has to be done. Callers wait a minute, then they would send the add again.
+const PATIENCE: Duration = Duration::from_secs(45);
+
+/// The account holder's own memory, shared by the chat and all apps they connect. Begins with a
+/// space, which no id from outside may do, so nobody can ask for it by name.
+pub const ME: &str = " me";
+
+#[derive(Debug, thiserror::Error)]
+pub enum MemoryError {
+    /// A service we depend on (model, vectors, database) did not answer properly. Trying again helps.
+    #[error("{0}")]
+    Unavailable(&'static str),
+    /// Too much is already waiting for this one person.
+    #[error("{0}")]
+    Busy(&'static str),
+    /// Trying again does not help.
+    #[error("The model declined to read this conversation")]
+    Declined,
+    /// More facts than fit in one answer.
+    #[error("{0}")]
+    TooLong(&'static str),
+    #[error("The storage of this plan is full")]
+    StorageFull,
+    #[error("Another memory of this person already says exactly this")]
+    Duplicate,
+    /// This server was started without a model, so it cannot learn from conversations.
+    #[error("Learning from conversations is not set up on this server")]
+    NotSetUp,
+}
+
+/// Whose memory this is. An empty text means "not given".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    /// The developer's own id for the person, or `ME`.
+    pub user: String,
+    pub agent: String,
+    pub app: String,
+    /// One conversation or session.
+    pub run: String,
+}
+
+impl Names {
+    pub fn me() -> Self {
+        Self { user: ME.into(), ..Self::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+impl Role {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+    /// Who spoke, when a conversation has more than two people.
+    pub name: Option<String>,
+}
+
+impl Message {
+    pub fn user(content: &str) -> Self {
+        Self { role: Role::User, content: content.into(), name: None }
+    }
+
+    pub fn assistant(content: &str) -> Self {
+        Self { role: Role::Assistant, content: content.into(), name: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Memory {
+    pub id: Uuid,
+    pub memory: String,
+    pub user_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub app_id: Option<String>,
+    pub run_id: Option<String>,
+    /// The day the fact happened or began, when the conversation said so.
+    pub event_date: Option<Date>,
+    pub metadata: Value,
+    pub source: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// A fact already stored, as shown to the model that compares it with a new conversation.
+#[derive(Clone, Debug)]
+pub struct Known {
+    pub id: Uuid,
+    pub memory: String,
+    pub event_date: Option<Date>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Event {
+    Add,
+    Update,
+    Delete,
+    /// It was there already.
+    None,
+}
+
+impl Event {
+    fn named(name: &str) -> Self {
+        match name {
+            "ADD" => Self::Add,
+            "UPDATE" => Self::Update,
+            "DELETE" => Self::Delete,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Applied {
+    pub id: Uuid,
+    pub event: Event,
+    pub memory: Option<String>,
+    pub previous_memory: Option<String>,
+    pub event_date: Option<Date>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Version {
+    pub event: Event,
+    pub memory: String,
+    pub previous_memory: Option<String>,
+    pub at: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Person {
+    pub user_id: String,
+    pub memories: i64,
+    pub last_added_at: Timestamp,
+}
+
+/// Something to learn from.
+pub struct Lesson {
+    pub names: Names,
+    pub conversation: Vec<Message>,
+    /// false stores every message as it is, without asking a model.
+    pub infer: bool,
+    /// An object.
+    pub metadata: Value,
+    /// The day of the conversation where it took place.
+    pub day: Date,
+    /// Extra rules from the developer.
+    pub instructions: Option<String>,
+    /// Which door it came through, see the column in the database.
+    pub source: String,
+    /// When the call began, by the clock of the database. What was deleted since stays deleted.
+    pub since: Timestamp,
+}
+
+pub struct Search<'a> {
+    pub names: &'a Names,
+    pub query: &'a str,
+    pub metadata: Option<&'a Value>,
+    pub limit: i32,
+    pub min_score: f64,
+}
+
+pub struct Engine {
+    store: Store,
+    reader: Option<Reader>,
+    vectors: Option<Vectors>,
+    turns: Turns,
+}
+
+impl Engine {
+    pub fn new(db: Db, reader: Option<Reader>, vectors: Option<Vectors>) -> Self {
+        Self { store: Store { db }, reader, vectors, turns: Turns::default() }
+    }
+
+    /// Store what is new, replace what is outdated, forget what was asked. `spent` counts what the
+    /// model used, also when the lesson fails in the end.
+    ///
+    /// Run it in a task of its own: when a caller hangs up, the work is finished all the same.
+    pub async fn learn(&self, account: Uuid, lesson: &Lesson, spent: &mut Spent) -> Result<Vec<Applied>, MemoryError> {
+        if !lesson.infer {
+            return self.keep_as_is(account, lesson).await;
+        }
+        let reader = self.reader.as_ref().ok_or(MemoryError::NotSetUp)?;
+        let deadline = Instant::now() + PATIENCE;
+        let late = || MemoryError::Busy("The adds before this one took too long. Try again in a few seconds");
+
+        let Names { user, agent, app, run } = &lesson.names;
+        let who = if user.is_empty() { json!(["", agent, app, run]) } else { json!([user]) }.to_string();
+        let _place = tokio::time::timeout_at(deadline, self.turns.wait((account, who.clone()))).await.map_err(|_| late())??;
+
+        // Another copy of this program may be busy with the same person.
+        let holder = Uuid::new_v4();
+        while !self.store.take_turn(account, &who, holder).await? {
+            if Instant::now() > deadline {
+                return Err(late());
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let learned = self.learn_in_turn(account, lesson, reader, deadline, spent).await;
+        if let Err(error) = self.store.end_turn(account, &who, holder).await {
+            tracing::warn!(%error, "a turn was not given back and will run out by itself");
+        }
+        learned
+    }
+
+    async fn learn_in_turn(
+        &self,
+        account: Uuid,
+        lesson: &Lesson,
+        reader: &Reader,
+        deadline: Instant,
+        spent: &mut Spent,
+    ) -> Result<Vec<Applied>, MemoryError> {
+        let mut applied = Vec::new();
+        for round in 1.. {
+            let (known, more) = self.what_is_known(account, lesson).await?;
+            let question = Question {
+                conversation: &lesson.conversation,
+                known: &known,
+                day: lesson.day,
+                about_a_person: !lesson.names.user.is_empty(),
+                instructions: lesson.instructions.as_deref(),
+            };
+            let proposed = tokio::time::timeout_at(deadline, reader.find_facts(&question, spent))
+                .await
+                .map_err(|_| MemoryError::Unavailable("The model that reads conversations did not answer in time"))??;
+            let mut changes = check::check(&proposed, &known)?;
+            if round > 1 {
+                changes.retain(|c| matches!(c, Change::Forget { .. }));
+            }
+            let forgets = changes.iter().any(|c| matches!(c, Change::Forget { .. }));
+            applied.extend(self.write(account, lesson, &changes, &known).await?);
+
+            // "Forget everything about my health" can also be about facts that were not shown yet.
+            if !more || !forgets {
+                break;
+            }
+            if round == ROUNDS_MAX {
+                return Err(MemoryError::TooLong(
+                    "There is more to forget than one add can do. Delete everything about the person instead",
+                ));
+            }
+        }
+        Ok(applied)
+    }
+
+    async fn write(&self, account: Uuid, lesson: &Lesson, changes: &[Change], known: &[Known]) -> Result<Vec<Applied>, MemoryError> {
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let texts: Vec<&str> = changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Add { memory, .. } | Change::Replace { memory, .. } => Some(memory.as_str()),
+                Change::Forget { .. } => None,
+            })
+            .collect();
+        let vectors = self.stored_vectors(&texts).await?;
+        let mut places = 0..;
+        let mut place = || if vectors.is_empty() { None } else { places.next() };
+        let written = changes
+            .iter()
+            .map(|change| match change {
+                Change::Forget { target } => json!({ "op": "forget", "id": known[*target].id }),
+                Change::Add { memory, date } => {
+                    json!({ "op": "add", "memory": memory, "event_date": date, "metadata": lesson.metadata, "vector": place() })
+                }
+                Change::Replace { target, memory, date } => json!({
+                    "op": "replace", "id": known[*target].id, "seen": known[*target].memory,
+                    "memory": memory, "event_date": date, "metadata": lesson.metadata, "vector": place()
+                }),
+            })
+            .collect();
+        self.store.apply(account, &lesson.names, written, vectors, &lesson.source, lesson.since).await
+    }
+
+    async fn keep_as_is(&self, account: Uuid, lesson: &Lesson) -> Result<Vec<Applied>, MemoryError> {
+        let changes: Vec<Change> = lesson
+            .conversation
+            .iter()
+            .map(|m| m.content.trim())
+            .filter(|text| !text.is_empty())
+            .map(|text| Change::Add { memory: text.into(), date: None })
+            .collect();
+        self.write(account, lesson, &changes, &[]).await
+    }
+
+    /// Everything known about the person when that is little, otherwise what is closest to the conversation.
+    async fn what_is_known(&self, account: Uuid, lesson: &Lesson) -> Result<(Vec<Known>, bool), MemoryError> {
+        let newest = limited(self.store.known(account, &lesson.names, KNOWN_MAX, Vec::new()).await?);
+        let Some(vectors) = self.vectors.as_ref().filter(|_| newest.1) else { return Ok(newest) };
+        let pieces = lookup_pieces(&lesson.conversation);
+        let near = vectors.of_stored(&pieces.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+        Ok(limited(self.store.known(account, &lesson.names, KNOWN_MAX, near).await?))
+    }
+
+    async fn stored_vectors(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
+        match &self.vectors {
+            Some(vectors) => vectors.of_stored(texts).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The memories that best answer a question, with a score from 0 to 1.
+    pub async fn search(&self, account: Uuid, search: Search<'_>) -> Result<Vec<(Memory, f64)>, MemoryError> {
+        let vector = match &self.vectors {
+            Some(vectors) => Some(vectors.of_question(search.query).await?),
+            None => None,
+        };
+        self.store
+            .search(account, search.names, search.query, vector, search.metadata, search.limit, search.min_score)
+            .await
+    }
+
+    pub async fn list(
+        &self,
+        account: Uuid,
+        names: &Names,
+        metadata: Option<&Value>,
+        limit: i32,
+        before: Option<Before>,
+    ) -> Result<Vec<Memory>, MemoryError> {
+        self.store.list(account, names, metadata, limit, before).await
+    }
+
+    pub async fn get(&self, account: Uuid, id: Uuid) -> Result<Option<Memory>, MemoryError> {
+        self.store.get(account, id).await
+    }
+
+    pub async fn history(&self, account: Uuid, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
+        self.store.history(account, id).await
+    }
+
+    /// Nothing comes back when there is no such memory.
+    pub async fn update(
+        &self,
+        account: Uuid,
+        id: Uuid,
+        text: Option<&str>,
+        metadata: Option<&Value>,
+    ) -> Result<Option<Memory>, MemoryError> {
+        let mut vector = None;
+        if let Some(text) = text {
+            // A vector costs money, so look first whether there is something to change.
+            if self.store.get(account, id).await?.is_none() {
+                return Ok(None);
+            }
+            vector = Some(self.stored_vectors(&[text]).await?).filter(|v| !v.is_empty());
+        }
+        if !self.store.update(account, id, text, vector, metadata).await? {
+            return Ok(None);
+        }
+        self.store.get(account, id).await
+    }
+
+    pub async fn delete(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
+        self.store.delete(account, id).await
+    }
+
+    /// Delete everything about one person (or one agent, app or run without a person). A lesson that
+    /// began earlier does not bring any of it back, see `wipes` in the database.
+    pub async fn wipe(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
+        self.store.wipe(account, names).await
+    }
+
+    pub async fn people(&self, account: Uuid, after: &str, limit: i32) -> Result<Vec<Person>, MemoryError> {
+        self.store.people(account, after, limit).await
+    }
+}
+
+/// As many as fit into one question to the model. Long texts would make every add expensive.
+fn limited((known, more): (Vec<Known>, bool)) -> (Vec<Known>, bool) {
+    let all = known.len();
+    let mut room = KNOWN_LENGTH;
+    let fitting: Vec<Known> = known
+        .into_iter()
+        .filter(|k| {
+            let length = text::length(&k.memory);
+            let fits = length <= room;
+            if fits {
+                room -= length;
+            }
+            fits
+        })
+        .collect();
+    let more = more || fitting.len() < all;
+    (fitting, more)
+}
