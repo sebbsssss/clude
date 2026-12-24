@@ -30,6 +30,7 @@ export interface Model {
 
 const OWN = { url: process.env.LOCAL_URL ?? 'http://localhost:11434/v1', hosted: false };
 const HOSTED = { url: process.env.HOSTED_URL ?? 'https://openrouter.ai/api/v1', hosted: true };
+/** Unless told not to, Ollama makes Gemma 4 think first, with an extra line CludeMem never saw in training. */
 const steady = { temperature: 0, seed: 1, reasoning_effort: 'none' };
 /** GEMMA_MODEL=other-name and so on swaps a model without touching the code. */
 const named = (id: string, usual: string): string => process.env[`${id.toUpperCase()}_MODEL`] ?? usual;

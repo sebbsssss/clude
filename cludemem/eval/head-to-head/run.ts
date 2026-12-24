@@ -97,7 +97,7 @@ const updateItems = (e: Entry, list: UpdateCase[]): Item[] => list.flatMap((c) =
 
 async function ask(job: 'capture' | 'update', set: SetName): Promise<void> {
   const entries = lineup();
-  await checkReady(entries.map((e) => e.model));
+  await checkReady([...entries.map((e) => e.model), ...(flag('try') && process.env.OPENROUTER_API_KEY ? [JUDGE] : [])]);
   const items = ((): ((e: Entry) => Item[]) => {
     if (job === 'update') {
       const list = flag('try') ? questionsIn(set).slice(0, 5) : questionsIn(set);
@@ -147,6 +147,22 @@ function answered(set: SetName, job: 'capture' | 'update', entries = lineup()): 
   return runs;
 }
 
+/**
+ * Whose answers count, and whose get a row. Nobody has the answers to your own conversations: they come from
+ * comparing the models. So everyone has to be in first, and --only never shortens that comparison.
+ */
+function contenders(set: SetName, job: 'capture' | 'update'): { everyone: Run[]; shown: Run[] } {
+  const chosen = lineup();
+  const everyone = answered(set, job, set === 'own' ? lineup('') : chosen);
+  const shown = everyone.filter((r) => chosen.some((e) => e.id === r.e.id));
+  if (set === 'halumem') return { everyone, shown };
+  const models = new Set(everyone.map((r) => r.e.model.label));
+  const missing = [...new Set(chosen.map((e) => e.model.label))].filter((label) => !models.has(label));
+  if (models.size > 1 && !missing.length) return { everyone, shown };
+  console.log(`Your own conversations are scored by comparing the models. That waits for ${missing.join(', ') || 'a second model'} (${job}).`);
+  return { everyone: [], shown: [] };
+}
+
 const readByAll = (set: SetName, runs: { saved: Map<string, Saved> }[]): Conversation[] =>
   conversationsIn(set).filter((c) => runs.every((r) => r.saved.has(c.key)));
 
@@ -161,8 +177,11 @@ function withAnswers(set: SetName, list: Conversation[]): Conversation[] {
 }
 
 async function judge(set: SetName): Promise<void> {
-  const runs = answered(set, 'capture');
-  if (!runs.length) throw new Stop(`Nothing to score yet. Run "capture ${set}" first.`);
+  const { everyone, shown: runs } = contenders(set, 'capture');
+  if (!runs.length) {
+    if (set === 'halumem') throw new Stop('Nothing to score yet. Run "capture halumem" first.');
+    return; // said why already
+  }
   await checkReady([JUDGE]);
   const pay = async (what: string, jobs: { file: string; items: Item[] }[]): Promise<boolean> => {
     const due = jobs.flatMap((j) => unasked(load(j.file), JUDGE, j.items));
@@ -177,7 +196,6 @@ async function judge(set: SetName): Promise<void> {
     return true;
   };
   if (set === 'own') {
-    const everyone = answered(set, 'capture', lineup('')); // --only must not shorten the answer key
     const items = readByAll(set, runs).map((c) => referenceItem(c, everyone.flatMap((r) => caughtIn(r.saved.get(c.key)))));
     if (!(await pay('Writing the answer key', [{ file: results(set, 'reference'), items }]))) return;
   }
@@ -235,18 +253,18 @@ function captureResults(set: SetName): { rows: CaptureResult[]; conversations: n
 }
 
 function updateResults(set: SetName): { rows: UpdateResult[]; questions: number; open: number } {
-  const runs = answered(set, 'update');
+  const { everyone: runs, shown } = contenders(set, 'update');
   if (!runs.length) return { rows: [], questions: 0, open: 0 };
   const every = questionsIn(set).filter((c) => runs.every((r) => r.saved.has(c.key)));
   const read = runs.map(({ e, saved }) => ({
     e,
     label: e.label,
     used: every.flatMap((c) => saved.get(c.key) ?? []),
-    of: new Map(every.map((c) => [c.key, e.style.decide?.(c).read(saved.get(c.key)?.replies ?? []) ?? { op: 'add' as const, target: null, broken: true }])),
+    of: new Map(every.map((c): [string, Given] => [c.key, e.style.decide?.(c).read(saved.get(c.key)?.replies ?? []) ?? { op: 'add', target: null, broken: true }])),
   }));
-  const { cases, open } = set === 'own' ? settle(TO_SETTLE, every, read.map(({ label, of }) => ({ label, of: of as Map<string, Given> }))) : { cases: every, open: 0 };
+  const { cases, open } = set === 'own' ? settle(TO_SETTLE, every, read.map(({ e, label, of }) => ({ label, model: e.model.id, of }))) : { cases: every, open: 0 };
   if (!cases.length) return { rows: [], questions: 0, open };
-  const rows = read.map(({ e, label, used, of }): UpdateResult => {
+  const rows = read.filter(({ e }) => shown.some((r) => r.e.id === e.id)).map(({ e, label, used, of }): UpdateResult => {
     const { seconds, dollars } = effort(e.model, used);
     const grades = cases.flatMap((c) => {
       const given = of.get(c.key);

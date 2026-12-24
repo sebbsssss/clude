@@ -82,6 +82,8 @@ export function ownCases(conversations: Conversation[], factsOf: (key: string) =
 export interface Given {
   op: 'add' | 'update' | 'noop';
   target: number | null;
+  /** The reply could not be read. Clude would then store the fact as new, but it is nobody's opinion. */
+  broken?: boolean;
 }
 const inWords = (c: UpdateCase, g: Given): string =>
   g.op === 'add' ? 'new' : `${g.op === 'update' ? 'replaces' : 'same as'} ${c.candidates.findIndex((k) => k.id === g.target) + 1}`;
@@ -105,21 +107,26 @@ function readCsv(file: string): string[][] {
 }
 
 /**
- * Give each question its right answer: the one all models agree on, or else the one a person wrote
- * in the file's last column. Rewrites the file with the disagreements. Nothing written by hand is lost.
+ * Give each question its right answer: the one every readable reply gives, from at least two models, or else
+ * the one a person wrote in the file's last column. Rewrites the file with the disagreements. Nothing written
+ * by hand is lost.
  */
-export function settle(file: string, cases: UpdateCase[], given: { label: string; of: Map<string, Given> }[]): { cases: UpdateCase[]; open: number } {
+export function settle(file: string, cases: UpdateCase[], given: { label: string; model: string; of: Map<string, Given> }[]): { cases: UpdateCase[]; open: number } {
   const [head = [], ...rows] = readCsv(file);
   const byHand = new Map(rows.map((r) => [r[0], { row: r, said: (r[head.length - 1] ?? '').trim() }]));
   const table: string[][] = [];
   let open = 0;
   const settled = cases.flatMap((c): UpdateCase[] => {
-    const says = given.map((g) => g.of.get(c.key)).map((g) => (g ? inWords(c, g) : ''));
-    if (says.includes('')) return []; // not every model has been asked yet
-    if (new Set(says).size === 1) return [{ ...c, answer: fromWords(c, says[0]) }];
+    const replies = given.flatMap(({ model, of }) => {
+      const g = of.get(c.key);
+      return g ? [{ model, said: g.broken ? 'unreadable' : inWords(c, g), counts: !g.broken }] : [];
+    });
+    if (replies.length < given.length) return []; // not every model has been asked yet
+    const votes = replies.filter((r) => r.counts);
+    if (new Set(votes.map((v) => v.said)).size === 1 && new Set(votes.map((v) => v.model)).size > 1) return [{ ...c, answer: fromWords(c, votes[0].said) }];
     const said = byHand.get(c.key)?.said ?? '';
     byHand.delete(c.key);
-    table.push([c.key, c.fact.date, c.fact.text, c.candidates.map((k, i) => `${i + 1}) ${k.date}: ${k.text}`).join('\n'), ...says, said]);
+    table.push([c.key, c.fact.date, c.fact.text, c.candidates.map((k, i) => `${i + 1}) ${k.date}: ${k.text}`).join('\n'), ...replies.map((r) => r.said), said]);
     const answer = fromWords(c, said);
     if (!answer) open++;
     return answer ? [{ ...c, answer }] : [];

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { UpdateCase } from './cases';
 import { buildCases, grade } from './cases';
 import { arr, loadConversations, pieces, rec, spread, str, transcript } from './data';
+import type { Given } from './own';
 import { ownCases, settle } from './own';
 import { nativeStyle, readFacts, shared } from './prompts';
 import { atMost, count, gap } from './report';
@@ -196,15 +197,17 @@ const chats = Object.keys(facts).map((key, i) => ({ key, user: key[0], name: 'Sa
 const mine = ownCases(chats, (key) => facts[key] ?? [], 10);
 check('only facts close to an earlier one become questions, exact repeats do not', mine.length === 1 && mine[0].fact.text.includes('York') && mine[0].candidates.length === 1, mine);
 const csv = join(dir, 'to-settle.csv');
-const splitVote = [
-  { label: 'one', of: new Map([[mine[0].key, { op: 'add' as const, target: null }]]) },
-  { label: 'two', of: new Map([[mine[0].key, { op: 'update' as const, target: mine[0].candidates[0].id }]]) },
-];
+const vote = (model: string, given: Given): { label: string; model: string; of: Map<string, Given> } => ({ label: model, model, of: new Map([[mine[0].key, given]]) });
+const isNew: Given = { op: 'add', target: null };
+const splitVote = [vote('one', isNew), vote('two', { op: 'update', target: mine[0].candidates[0].id })];
 check('a disagreement waits for a person', settle(csv, mine, splitVote).open === 1);
 writeFileSync(csv, readFileSync(csv, 'utf8').replace(/""\n$/, '"Replaces 1"\n'));
 const byHand = settle(csv, mine, splitVote);
 check('their answer is read back and kept', byHand.open === 0 && byHand.cases[0].answer?.op === 'update' && readFileSync(csv, 'utf8').includes('Replaces 1'), byHand);
-check('what every model agrees on needs nobody', settle(join(dir, 'none.csv'), mine, [splitVote[0], splitVote[0]]).cases[0]?.answer?.op === 'add');
+const settled = (...votes: Given[]): string | undefined => settle(join(dir, 'other.csv'), mine, votes.map((g, i) => vote(`model ${i}`, g))).cases[0]?.answer?.op;
+check('what every model agrees on needs nobody', settled(isNew, isNew) === 'add');
+check('an unreadable reply has no vote', settled(isNew, { ...isNew, broken: true }) === undefined && settled(isNew, isNew, { op: 'update', target: 1, broken: true }) === 'add');
+check('one model asked two ways cannot agree with itself', settle(join(dir, 'other.csv'), mine, [vote('one', isNew), vote('one', isNew)]).open === 1);
 
 // ── The whole run, with stand-ins for the models ────────────
 
@@ -288,6 +291,12 @@ async function wholeRun(): Promise<void> {
     check('the one that believes false claims catches nothing and keeps none out', says('plain Gemma')[0].startsWith('| plain Gemma 4 E4B | 0% | 0% to 0% | 0% | 0% |'), says('plain Gemma'));
     check('the one that always overwrites is caught doing it', !says('plain Gemma')[1].includes(`| 0 of ${n}`), says('plain Gemma'));
     check('the one that writes nothing down scores 0 and stays in the table', says('Claude Haiku')[0].startsWith('| Claude Haiku 5.5 | 0% | 0% to 0% | 0% | 100% |'), says('Claude Haiku'));
+    mkdirSync(join(work, 'own'), { recursive: true });
+    writeFileSync(join(work, 'own/conversations.jsonl'), JSON.stringify(ada));
+    await run('capture own --only haiku');
+    const spent = asked['openai/gpt-4o'];
+    const alone = await run(`judge own ${three} --yes`);
+    check('one model alone is never the measure of your own conversations', alone.out.includes('waits for CludeMem-E4B, plain Gemma 4 E4B') && asked['openai/gpt-4o'] === spent, alone);
     const silent = await run('capture halumem --try --only haiku');
     check('a trial run stops when a model writes down nothing at all', silent.code === 1 && silent.out.includes('Claude Haiku 5.5 wrote down nothing at all'), silent);
     const renamed = await run(`report ${three}`, { GEMMA_MODEL: 'gemma4:other' });
