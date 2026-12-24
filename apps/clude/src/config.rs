@@ -56,6 +56,7 @@ pub enum Provider {
     OpenAi,
 }
 
+#[derive(Clone)]
 pub struct Privy {
     /// `PRIVY_APP_ID`
     pub app_id: String,

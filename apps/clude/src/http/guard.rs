@@ -120,15 +120,20 @@ pub fn set_cookie(app: &Shared, secret: Option<&str>) -> String {
     format!("{}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}", cookie_name(app))
 }
 
+/// Who is signed in, if anybody.
+pub async fn session_in(app: &Shared, headers: &HeaderMap) -> Result<Option<Session>> {
+    match cookie_in(app, headers) {
+        Some(secret) => app.accounts.session(&secret).await,
+        None => Ok(None),
+    }
+}
+
 /// Somebody who is signed in. Everybody else is told to sign in.
 impl FromRequestParts<Shared> for Session {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self> {
-        let session = match cookie_in(app, &parts.headers) {
-            Some(secret) => app.accounts.session(&secret).await?,
-            None => None,
-        };
+        let session = session_in(app, &parts.headers).await?;
         let session = session.ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "not_signed_in", "Sign in first"))?;
         if !app.limits.allow(&session.account.to_string(), 600) {
             return Err(too_fast());

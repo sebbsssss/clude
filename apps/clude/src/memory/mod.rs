@@ -198,18 +198,25 @@ pub struct Person {
 pub struct Lesson {
     pub names: Names,
     pub conversation: Vec<Message>,
-    /// false stores every message as it is, without asking a model.
-    pub infer: bool,
+    pub how: How,
     /// An object.
     pub metadata: Value,
-    /// The day of the conversation where it took place.
-    pub day: Date,
-    /// Extra rules from the developer.
-    pub instructions: Option<String>,
     /// Which door it came through, see the column in the database.
     pub source: String,
     /// When the call began, by the clock of the database. What was deleted since stays deleted.
     pub since: Timestamp,
+}
+
+pub enum How {
+    /// Let the model find the facts.
+    Read {
+        /// The day of the conversation where it took place.
+        day: Date,
+        /// Extra rules.
+        instructions: Option<String>,
+    },
+    /// Store every message word for word, with the day it is about if that is known.
+    Keep { event_date: Option<Date> },
 }
 
 pub struct Search<'a> {
@@ -237,8 +244,8 @@ impl Engine {
     ///
     /// Run it in a task of its own: when a caller hangs up, the work is finished all the same.
     pub async fn learn(&self, account: Uuid, lesson: &Lesson, spent: &mut Spent) -> Result<Vec<Applied>, MemoryError> {
-        if !lesson.infer {
-            return self.keep_as_is(account, lesson).await;
+        if let How::Keep { event_date } = lesson.how {
+            return self.keep(account, lesson, event_date).await;
         }
         let reader = self.reader.as_ref().ok_or(MemoryError::NotSetUp)?;
         let deadline = Instant::now() + PATIENCE;
@@ -271,15 +278,16 @@ impl Engine {
         deadline: Instant,
         spent: &mut Spent,
     ) -> Result<Vec<Applied>, MemoryError> {
+        let How::Read { day, instructions } = &lesson.how else { return Ok(Vec::new()) };
         let mut applied = Vec::new();
         for round in 1.. {
             let (known, more) = self.what_is_known(account, lesson).await?;
             let question = Question {
                 conversation: &lesson.conversation,
                 known: &known,
-                day: lesson.day,
+                day: *day,
                 about_a_person: !lesson.names.user.is_empty(),
-                instructions: lesson.instructions.as_deref(),
+                instructions: instructions.as_deref(),
             };
             let proposed = tokio::time::timeout_at(deadline, reader.find_facts(&question, spent))
                 .await
@@ -334,13 +342,13 @@ impl Engine {
         self.store.apply(account, &lesson.names, written, vectors, &lesson.source, lesson.since).await
     }
 
-    async fn keep_as_is(&self, account: Uuid, lesson: &Lesson) -> Result<Vec<Applied>, MemoryError> {
+    async fn keep(&self, account: Uuid, lesson: &Lesson, date: Option<Date>) -> Result<Vec<Applied>, MemoryError> {
         let changes: Vec<Change> = lesson
             .conversation
             .iter()
             .map(|m| m.content.trim())
             .filter(|text| !text.is_empty())
-            .map(|text| Change::Add { memory: text.into(), date: None })
+            .map(|text| Change::Add { memory: text.into(), date })
             .collect();
         self.write(account, lesson, &changes, &[]).await
     }

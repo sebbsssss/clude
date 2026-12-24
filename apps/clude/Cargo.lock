@@ -302,6 +302,7 @@ name = "clude"
 version = "1.0.0"
 dependencies = [
  "anthropic",
+ "aws-lc-rs",
  "axum",
  "base64",
  "bytes",

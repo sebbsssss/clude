@@ -3,6 +3,7 @@
 //! They need a Postgres server with the vector extension: `TEST_DATABASE_URL=postgres://…` without a
 //! database name. Each run makes its own database there.
 
+mod app;
 mod stand_ins;
 mod v1;
 mod world;

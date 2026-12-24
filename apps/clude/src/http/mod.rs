@@ -1,5 +1,6 @@
 //! The web server: which address leads where, and what all answers have in common.
 
+mod app;
 mod calls;
 mod conversation;
 mod fields;
@@ -29,6 +30,7 @@ use crate::{
     error::ApiError,
     memory::{Engine, reader::Reader, vectors::Vectors},
     models,
+    privy::Privy,
 };
 
 /// Everything a request may need.
@@ -37,6 +39,7 @@ pub struct App {
     pub db: Db,
     pub accounts: Accounts,
     pub engine: Engine,
+    pub privy: Option<Privy>,
     pub limits: guard::Limits,
 }
 
@@ -54,6 +57,7 @@ impl App {
         let vectors = config.embedding.clone().map(|settings| Vectors::new(http.clone(), settings));
         Ok(Arc::new(Self {
             engine: Engine::new(db.clone(), reader, vectors),
+            privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
             accounts: Accounts { db: db.clone() },
             db,
             config,
@@ -75,6 +79,7 @@ fn claude(config: &Config) -> Result<Option<anthropic::Client>, String> {
 pub fn router(app: Shared) -> Router {
     let api = Router::new()
         .nest("/api/v1", v1::routes())
+        .nest("/api/app", app::routes())
         .layer(from_fn_with_state(app.clone(), guard::per_address))
         .layer(from_fn(no_store));
     Router::new()

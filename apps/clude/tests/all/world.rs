@@ -5,7 +5,7 @@ use std::{sync::OnceLock, thread, time::Duration};
 
 use clude::{
     accounts::Accounts,
-    config::{Config, Embedding, Provider},
+    config::{Config, Embedding, Privy, Provider},
     db::Db,
     http::{self, App, Shared},
     params,
@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::stand_ins::StandIns;
+use crate::stand_ins::{StandIns, privy};
 
 /// A server on which databases may be created and dropped, never one that matters.
 fn database_server() -> String {
@@ -86,6 +86,8 @@ impl Answer {
 pub struct Customer {
     pub account: Uuid,
     pub key: String,
+    /// What their browser holds.
+    pub cookie: String,
 }
 
 impl World {
@@ -114,7 +116,7 @@ impl World {
                 query_model: "voyage-4-large".into(),
                 url: format!("{}/vectors", outside.url),
             }),
-            privy: None,
+            privy: Some(Privy { app_id: privy::APP.into(), client_id: None, url: format!("{}/privy", outside.url) }),
             stripe: None,
             support_email: None,
             cron_secret: None,
@@ -135,11 +137,9 @@ impl World {
     /// Somebody new, with a key.
     pub async fn customer(&self) -> Customer {
         let login = format!("did:privy:{}", Uuid::new_v4());
-        self.accounts().sign_in(&login, "test").await.expect("a session");
-        let row = self.app.db.one("SELECT id FROM clude.accounts WHERE login_id = $1", params![login]).await.unwrap();
-        let account = row.get(0);
-        let (_, key) = self.accounts().create_key(account, "test").await.expect("a key");
-        Customer { account, key }
+        let (session, cookie) = self.accounts().sign_in(&login, "test").await.expect("a session");
+        let (_, key) = self.accounts().create_key(session.account, "test").await.expect("a key");
+        Customer { account: session.account, key, cookie }
     }
 
     pub async fn call(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&Value>) -> Answer {
@@ -158,6 +158,16 @@ impl World {
     /// A call of the developer API.
     pub async fn api(&self, who: &Customer, method: &str, path: &str, body: impl Into<Option<Value>>) -> Answer {
         self.call(method, &format!("/api/v1{path}"), &[("authorization", &format!("Bearer {}", who.key))], body.into().as_ref()).await
+    }
+
+    pub fn cookie(&self, who: &Customer) -> String {
+        format!("clude={}", who.cookie)
+    }
+
+    /// A call of the app, from one of our own pages.
+    pub async fn app(&self, who: &Customer, method: &str, path: &str, body: impl Into<Option<Value>>) -> Answer {
+        let headers = [("cookie", &*self.cookie(who)), ("origin", &self.site)];
+        self.call(method, &format!("/api/app{path}"), &headers, body.into().as_ref()).await
     }
 
     /// Change something about an account directly in the database.

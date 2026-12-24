@@ -8,4 +8,5 @@ pub mod http;
 pub mod memory;
 pub mod models;
 pub mod plans;
+pub mod privy;
 pub mod secrets;

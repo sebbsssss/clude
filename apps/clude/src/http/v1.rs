@@ -25,7 +25,7 @@ use super::{
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result},
-    memory::{Before, Lesson, Memory, Search, Whose},
+    memory::{Before, How, Lesson, Memory, Search, Whose},
 };
 
 pub fn routes() -> Router<Shared> {
@@ -77,13 +77,12 @@ async fn account_of(app: &Shared, key: KeyHash) -> Result<Uuid> {
 async fn add(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Answer> {
     let add = read_add(body)?;
     let caller = open(&app, key, Kind::Add).await?;
+    let day = add.day.unwrap_or_else(|| calls::day_of(caller.opened_at));
     let lesson = Lesson {
         names: add.names,
         conversation: add.conversation,
-        infer: add.infer,
+        how: if add.infer { How::Read { day, instructions: add.instructions } } else { How::Keep { event_date: None } },
         metadata: add.metadata.unwrap_or_else(|| json!({})),
-        day: add.day.unwrap_or_else(|| calls::day_of(caller.opened_at)),
-        instructions: add.instructions,
         source: "api".into(),
         since: caller.opened_at,
     };

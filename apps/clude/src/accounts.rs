@@ -206,16 +206,16 @@ impl Accounts {
     // ── Signing in ───────────────────────────────────────────────────────────────────────────────
 
     /// Opens a session for a login that has just been proven. The first visit opens a free account.
-    /// Returns the secret for the cookie.
-    pub async fn sign_in(&self, login_id: &str, label: &str) -> Result<String> {
+    /// Also returns the secret for the cookie.
+    pub async fn sign_in(&self, login_id: &str, label: &str) -> Result<(Session, String)> {
         let free = plans::free();
         let secret = secrets::random(43);
         // Selected and inserted in one go. When two first visits meet, one of them finds nothing in
         // either half and simply asks again.
         for _ in 0..3 {
-            let done = self
+            let row = self
                 .db
-                .changed(
+                .row(
                     "WITH opened AS (
                        INSERT INTO clude.accounts (login_id, plan, adds_per_month, searches_per_month, max_memories, chat_budget)
                        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (login_id) DO NOTHING RETURNING id
@@ -223,7 +223,7 @@ impl Accounts {
                        SELECT id FROM opened UNION ALL SELECT id FROM clude.accounts WHERE login_id = $1 LIMIT 1
                      )
                      INSERT INTO clude.sessions (token_hash, account_id, label, expires_at)
-                     SELECT $7, id, $8, now() + make_interval(days => $9) FROM account RETURNING 1",
+                     SELECT $7, id, $8, now() + make_interval(days => $9) FROM account RETURNING account_id",
                     params![
                         login_id,
                         free.id,
@@ -237,8 +237,8 @@ impl Accounts {
                     ],
                 )
                 .await?;
-            if done > 0 {
-                return Ok(secret);
+            if let Some(row) = row {
+                return Ok((Session { account: row.get(0), label: label.into() }, secret));
             }
         }
         Err(ApiError::unavailable("Signing in did not work. Try again in a moment"))
