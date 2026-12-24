@@ -300,6 +300,9 @@ importers:
       '@clude/brain':
         specifier: workspace:*
         version: link:../../packages/brain
+      '@clude/memory-engine':
+        specifier: workspace:*
+        version: link:../../packages/memory-engine
       '@clude/memorypack':
         specifier: workspace:*
         version: link:../../packages/memorypack
@@ -372,6 +375,9 @@ importers:
       viem:
         specifier: ^2.17.11
         version: 2.17.11(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.3.6)
+      zod:
+        specifier: ^4.3.6
+        version: 4.3.6
     devDependencies:
       '@types/compression':
         specifier: ^1.8.1

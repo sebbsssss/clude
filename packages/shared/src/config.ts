@@ -178,6 +178,30 @@ export const config = {
      */
     webhookSecret: optional("STRIPE_WEBHOOK_SECRET", ""),
   },
+  /** The paid memory API at /api/v1 (docs/memory-api/go-live.md). Off until it is switched on. */
+  memoryApi: {
+    enabled: optional("MEMORY_API_ENABLED", "false") === "true",
+    /** A key of its own makes it possible to cap what this product may spend on the model. */
+    anthropicApiKey: optional("MEMORY_API_ANTHROPIC_KEY", optional("ANTHROPIC_API_KEY", "")),
+    model: optional("MEMORY_API_MODEL", "claude-haiku-5-5"),
+    /** Only for tests: other addresses that speak the Anthropic and the Stripe API. */
+    anthropicBaseUrl: optional("MEMORY_API_ANTHROPIC_URL", ""),
+    stripeUrl: optional("MEMORY_API_STRIPE_URL", ""),
+    /** Own key, because STRIPE_SECRET_KEY also switches on card payments in the pack marketplace. */
+    stripeSecretKey: optional("MEMORY_API_STRIPE_KEY", optional("STRIPE_SECRET_KEY", "")),
+    /** Signing secret of the Stripe webhook that reports subscriptions. */
+    stripeWebhookSecret: optional("MEMORY_API_STRIPE_WEBHOOK_SECRET", ""),
+    /**
+     * Who works out sales tax: "" (nobody yet), "automatic" (Stripe Tax, we file it ourselves) or
+     * "managed" (Stripe Managed Payments sells on our behalf and files it).
+     */
+    stripeTax: optional("MEMORY_API_STRIPE_TAX", "") as "" | "automatic" | "managed",
+    /**
+     * Lets Stripe test cards buy plans. Only for a server with its own test database: on the live
+     * database it would give away paid plans.
+     */
+    allowTestPayments: optional("MEMORY_API_ALLOW_TEST_PAYMENTS", "false") === "true",
+  },
   campaign: {
     startDate: optional("CAMPAIGN_START", ""),
   },

@@ -7,6 +7,7 @@ import { optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { initOpenRouter, isOpenRouterEnabled } from '@clude/shared/core/openrouter-client';
 import { packMarketplaceStripeWebhookRoutes } from './routes/marketplace-payments.routes';
+import { memoryApiRoutes } from './routes/memory-api.routes';
 
 const log = createChildLogger('server');
 
@@ -28,6 +29,11 @@ export function createServer(): express.Application {
   // verification needs the EXACT raw bytes Stripe signed, which the json parser would consume.
   // This router applies its own express.raw() to that one path; all other routes still get JSON.
   app.use(packMarketplaceStripeWebhookRoutes());
+
+  // The paid memory API. It reads the request body itself.
+  if (config.memoryApi.enabled) {
+    app.use('/api/v1', memoryApiRoutes());
+  }
 
   app.use(express.json());
   app.use(createCompression());

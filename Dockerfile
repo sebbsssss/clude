@@ -16,6 +16,7 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
 COPY packages/tsconfig/ ./packages/tsconfig/
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/memorypack/package.json ./packages/memorypack/
+COPY packages/memory-engine/package.json ./packages/memory-engine/
 COPY packages/tokenization/package.json ./packages/tokenization/
 COPY packages/pmp-sdk/package.json ./packages/pmp-sdk/
 COPY packages/brain/package.json ./packages/brain/
@@ -30,6 +31,7 @@ RUN pnpm install --frozen-lockfile
 # Copy source
 COPY packages/shared/ ./packages/shared/
 COPY packages/memorypack/ ./packages/memorypack/
+COPY packages/memory-engine/ ./packages/memory-engine/
 COPY packages/tokenization/ ./packages/tokenization/
 COPY packages/pmp-sdk/ ./packages/pmp-sdk/
 COPY packages/brain/ ./packages/brain/
@@ -46,6 +48,7 @@ COPY apps/web/ ./apps/web/
 #   tokenization + pmp-sdk → server (mmp routes + smoke test cli)
 RUN pnpm --filter @clude/shared build
 RUN pnpm --filter @clude/memorypack build
+RUN pnpm --filter @clude/memory-engine build
 RUN pnpm --filter @clude/tokenization build
 RUN pnpm --filter @clude/brain build
 RUN pnpm --filter @clude/pmp-sdk build
@@ -77,6 +80,7 @@ COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
 COPY packages/tsconfig/ ./packages/tsconfig/
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/memorypack/package.json ./packages/memorypack/
+COPY packages/memory-engine/package.json ./packages/memory-engine/
 COPY packages/tokenization/package.json ./packages/tokenization/
 COPY packages/pmp-sdk/package.json ./packages/pmp-sdk/
 COPY packages/brain/package.json ./packages/brain/
@@ -86,6 +90,7 @@ RUN pnpm install --frozen-lockfile --prod
 
 COPY --from=builder /app/packages/shared/dist/ ./packages/shared/dist/
 COPY --from=builder /app/packages/memorypack/dist/ ./packages/memorypack/dist/
+COPY --from=builder /app/packages/memory-engine/dist/ ./packages/memory-engine/dist/
 COPY --from=builder /app/packages/tokenization/dist/ ./packages/tokenization/dist/
 COPY --from=builder /app/packages/pmp-sdk/dist/ ./packages/pmp-sdk/dist/
 COPY --from=builder /app/packages/brain/dist/ ./packages/brain/dist/
