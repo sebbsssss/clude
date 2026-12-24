@@ -22,10 +22,10 @@ const results = [];
 
 async function ask(testCase) {
   const known = (testCase.known ?? []).map(([memory], i) => ({ id: `m${i + 1}`, memory, eventDate: null }));
-  const conversation = testCase.says.map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content }));
+  const conversation = testCase.says.map((said, i) => (typeof said === 'string' ? { role: i % 2 ? 'assistant' : 'user', content: said } : said));
   const begin = performance.now();
   try {
-    const { changes: proposed, usage } = await findFacts({ conversation, known, day: DAY, about: testCase.about ?? 'person' });
+    const { changes: proposed, usage } = await findFacts({ conversation, known, day: DAY, about: testCase.about ?? 'person', instructions: testCase.rules });
     const changes = checkChanges(proposed, known);
     results.push({ testCase, changes, usage, seconds: (performance.now() - begin) / 1000, ...grade(testCase, changes) });
   } catch (err) {
