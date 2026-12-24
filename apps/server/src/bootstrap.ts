@@ -60,6 +60,12 @@ export async function bootstrap(): Promise<void> {
       log.info('Marketplace delivery poller started');
     }
 
+    // Memory API: compares every paid plan with Stripe once a day, in case one of its notices was lost.
+    if (config.memoryApi.enabled) {
+      const { startMemoryApiBillingCheck } = require('./workers/memory-api-billing-check');
+      startMemoryApiBillingCheck();
+    }
+
     // Title-mint reconciliation backstop (Base) — guarantees "a title pack exists on Base once exported"
     // by re-minting any export whose best-effort detached mint was missed. Runs on its OWN timer,
     // DELIBERATELY decoupled from the copy-delivery poller (a 4-agent backtest showed a hung Base RPC in

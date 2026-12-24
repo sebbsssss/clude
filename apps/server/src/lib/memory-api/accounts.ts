@@ -174,6 +174,16 @@ export async function findAccount(by: 'login_id' | 'stripe_customer_id', value: 
   return ask('find account', query, accountRow.nullable());
 }
 
+/** Everybody who was ever on their way to pay, in the order of their accounts and starting behind `after`. */
+export async function listCustomers(after: string | null, limit: number): Promise<{ accountId: string; customerId: string }[]> {
+  let query = getDb().from('platform_accounts').select('id, stripe_customer_id').not('stripe_customer_id', 'is', null);
+  if (after) query = query.gt('id', after);
+  const row = z
+    .object({ id: z.string(), stripe_customer_id: z.string() })
+    .transform((r) => ({ accountId: r.id, customerId: r.stripe_customer_id }));
+  return ask('list customers', query.order('id').limit(limit), z.array(row));
+}
+
 /** The account of a login. The first visit opens a free one. */
 export async function accountOf(loginId: string): Promise<Account> {
   const existing = await findAccount('login_id', loginId);

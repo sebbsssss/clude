@@ -6,10 +6,16 @@ const { stripe, db, settings, logged } = vi.hoisted(() => ({
     customers: { create: vi.fn() },
     subscriptions: { list: vi.fn() },
     prices: { list: vi.fn() },
-    checkout: { sessions: { list: vi.fn(), expire: vi.fn(), create: vi.fn() } },
+    checkout: { sessions: { list: vi.fn(), expire: vi.fn(), create: vi.fn(), retrieve: vi.fn() } },
     billingPortal: { configurations: { list: vi.fn() }, sessions: { create: vi.fn() } },
   },
-  db: { account: null as Account | null, writes: [] as Record<string, unknown>[], beforeWrite: null as null | (() => void) },
+  db: {
+    account: null as Account | null,
+    /** Every customer number leads to `account`, not only its own. */
+    everybody: false,
+    writes: [] as Record<string, unknown>[],
+    beforeWrite: null as null | (() => void),
+  },
   settings: { stripeSecretKey: 'sk_live_x', stripeWebhookSecret: 'whsec_x', stripeTax: '', allowTestPayments: false, stripeUrl: '' },
   logged: vi.fn(),
 }));
@@ -27,7 +33,13 @@ vi.mock('stripe', async (original) => {
   return { default: Fake };
 });
 vi.mock('../accounts.js', () => ({
-  findAccount: async (_by: string, value: string) => (db.account?.stripeCustomerId === value ? { ...db.account } : null),
+  // 1,203 customers, in the order of their accounts.
+  listCustomers: async (after: string | null, limit: number) =>
+    Array.from({ length: 1_203 }, (_, i) => ({ accountId: String(i).padStart(6, '0'), customerId: `cus_${i}` }))
+      .filter((c) => after === null || c.accountId > after)
+      .slice(0, limit),
+  findAccount: async (_by: string, value: string) =>
+    db.account && (db.everybody || db.account.stripeCustomerId === value) ? { ...db.account } : null,
   updateBilling: async (seen: Account, values: Record<string, unknown>) => {
     db.beforeWrite?.();
     if (!db.account || db.account.billingVersion !== seen.billingVersion) return false;
@@ -49,7 +61,7 @@ vi.mock('../accounts.js', () => ({
 }));
 
 import Stripe from 'stripe';
-import { checkoutUrl, copySubscription, paymentsReady, portalUrl, receiveNotice } from '../billing';
+import { checkoutUrl, copyAllSubscriptions, copySubscription, paymentsReady, portalUrl, receiveNotice } from '../billing';
 
 const BACK = 'https://clude.example/dashboard/api';
 const START = Date.parse('2026-05-08T10:00:00Z') / 1000;
@@ -65,6 +77,24 @@ const subscription = (more: { plan?: string; [field: string]: unknown } = {}) =>
   };
 };
 const atStripe = (...subscriptions: unknown[]) => stripe.subscriptions.list.mockResolvedValue({ data: subscriptions });
+/** Payment pages as Stripe keeps them. Every page is made in the same second, as with two quick clicks. */
+function paymentPages(...existing: string[]) {
+  const pages = existing.map((id) => ({ id, created: START - 60, status: 'open', url: `https://pay.example/${id}` }));
+  const find = (id: string) => pages.find((p) => p.id === id);
+  stripe.checkout.sessions.create.mockImplementation(async () => {
+    const page = { id: `cs_${pages.length + 1}`, created: START, status: 'open', url: `https://pay.example/cs_${pages.length + 1}` };
+    pages.push(page);
+    return { ...page };
+  });
+  stripe.checkout.sessions.list.mockImplementation(async () => ({ data: pages.filter((p) => p.status === 'open').map((p) => ({ ...p })) }));
+  stripe.checkout.sessions.retrieve.mockImplementation(async (id: string) => ({ ...find(id) }));
+  stripe.checkout.sessions.expire.mockImplementation(async (id: string) => {
+    const page = find(id);
+    if (page?.status !== 'open') throw new Error('Only open sessions can be expired');
+    page.status = 'expired';
+  });
+  return { open: () => pages.filter((p) => p.status === 'open').map((p) => p.url), find };
+}
 const notice = (type: string, object: unknown, secret = 'whsec_x') => {
   const payload = JSON.stringify({ id: 'evt_1', object: 'event', type, data: { object } });
   return receiveNotice(Buffer.from(payload), Stripe.webhooks.generateTestHeaderString({ payload, secret }));
@@ -73,11 +103,10 @@ const notice = (type: string, object: unknown, secret = 'whsec_x') => {
 beforeEach(() => {
   vi.resetAllMocks();
   Object.assign(settings, { stripeSecretKey: 'sk_live_x', stripeWebhookSecret: 'whsec_x', stripeTax: '', allowTestPayments: false });
-  Object.assign(db, { account: { ...free }, writes: [], beforeWrite: null });
+  Object.assign(db, { account: { ...free }, everybody: false, writes: [], beforeWrite: null });
   atStripe();
   stripe.prices.list.mockResolvedValue({ data: [{ id: 'price_1' }] });
-  stripe.checkout.sessions.list.mockResolvedValue({ data: [] });
-  stripe.checkout.sessions.create.mockResolvedValue({ url: 'https://pay.example' });
+  paymentPages();
   stripe.billingPortal.configurations.list.mockResolvedValue({ data: [{ id: 'bpc_other', metadata: {} }, { id: 'bpc_ours', metadata: { clude_memory_api: 'true' } }] });
   stripe.billingPortal.sessions.create.mockResolvedValue({ url: 'https://portal.example' });
 });
@@ -118,6 +147,7 @@ describe('the plan of a customer', () => {
   });
 
   it('stays while a failed payment is tried again, and ends when Stripe gives up', async () => {
+    db.account = { ...free, plan: 'starter', stripeSubscriptionId: 'sub_1', subscriptionStatus: 'active' };
     atStripe(subscription({ status: 'past_due' }));
     await copySubscription('cus_1');
     expect(db.account).toMatchObject({ plan: 'starter', subscriptionStatus: 'past_due' });
@@ -128,6 +158,22 @@ describe('the plan of a customer', () => {
       expect(db.account).toMatchObject({ plan: 'free', stripeSubscriptionId: null, subscriptionStatus: null });
       expect(db.writes.at(-1)).toMatchObject({ adds_per_month: 2_000 });
     }
+  });
+
+  it('does not get bigger before the bigger one is paid', async () => {
+    db.account = { ...free, plan: 'starter', stripeSubscriptionId: 'sub_1', subscriptionStatus: 'active' };
+    // Changed to Pro in the portal, but the card was declined.
+    atStripe(subscription({ plan: 'pro', status: 'past_due' }));
+    await copySubscription('cus_1');
+    expect(db.account).toMatchObject({ plan: 'starter', stripeSubscriptionId: 'sub_1', subscriptionStatus: 'past_due' });
+    expect(db.writes[0]).not.toHaveProperty('adds_per_month');
+    atStripe(subscription({ plan: 'pro' }));
+    await copySubscription('cus_1');
+    expect(db.account).toMatchObject({ plan: 'pro', subscriptionStatus: 'active' });
+    // A smaller one is taken over at once, and a renewal that fails changes nothing.
+    atStripe(subscription({ plan: 'starter', status: 'past_due' }));
+    await copySubscription('cus_1');
+    expect(db.account).toMatchObject({ plan: 'starter' });
   });
 
   it('shows when a cancelled subscription ends', async () => {
@@ -173,13 +219,38 @@ describe('the plan of a customer', () => {
 
 describe('paying', () => {
   it('opens one payment page and closes older ones', async () => {
-    stripe.checkout.sessions.list.mockResolvedValue({ data: [{ id: 'cs_old' }] });
-    expect(await checkoutUrl(free, 'pro', BACK)).toBe('https://pay.example');
+    const pages = paymentPages('cs_old');
+    expect(await checkoutUrl(free, 'pro', BACK)).toBe('https://pay.example/cs_2');
+    expect(pages.open()).toEqual(['https://pay.example/cs_2']);
     expect(stripe.prices.list).toHaveBeenCalledWith(expect.objectContaining({ lookup_keys: ['clude_memory_pro_monthly'] }));
-    expect(stripe.checkout.sessions.expire).toHaveBeenCalledWith('cs_old');
     expect(stripe.checkout.sessions.create).toHaveBeenCalledWith({
       mode: 'subscription', customer: 'cus_1', client_reference_id: 'acc', line_items: [{ price: 'price_1', quantity: 1 }], success_url: `${BACK}?payment=done`, cancel_url: BACK,
     });
+  });
+
+  it('leaves one payment page open after clicks in several tabs at once, the one that all of them get', async () => {
+    const pages = paymentPages();
+    const urls = await Promise.all([checkoutUrl(free, 'starter', BACK), checkoutUrl(free, 'pro', BACK), checkoutUrl(free, 'pro', BACK)]);
+    expect(pages.open()).toHaveLength(1);
+    expect(new Set(urls)).toEqual(new Set(pages.open()));
+  });
+
+  it('does not let somebody pay again who has just paid in another tab', async () => {
+    const pages = paymentPages('cs_old');
+    // The older page is paid between our look at it and our try to close it.
+    stripe.checkout.sessions.expire.mockImplementationOnce(async () => {
+      Object.assign(pages.find('cs_old') ?? {}, { status: 'complete' });
+      atStripe(subscription());
+      throw new Error('Only open sessions can be expired');
+    });
+    expect(await checkoutUrl(free, 'pro', BACK)).toBe('https://portal.example');
+    expect(pages.open()).toEqual([]);
+  });
+
+  it('fails when an older payment page cannot be closed', async () => {
+    paymentPages('cs_old');
+    stripe.checkout.sessions.expire.mockRejectedValueOnce(new Error('down'));
+    await expect(checkoutUrl(free, 'pro', BACK)).rejects.toThrow('down');
   });
 
   it('makes one Stripe customer per account', async () => {
@@ -190,9 +261,11 @@ describe('paying', () => {
     expect(db.account.stripeCustomerId).toBe('cus_new');
   });
 
-  it('leads to the customer portal for somebody who already pays', async () => {
-    atStripe(subscription());
-    expect(await checkoutUrl(free, 'pro', BACK)).toBe('https://portal.example');
+  it('leads to the customer portal for somebody who already pays, or still has an invoice to pay', async () => {
+    for (const status of ['unpaid', 'past_due', 'active']) {
+      atStripe(subscription({ status }));
+      expect(await checkoutUrl(free, 'pro', BACK)).toBe('https://portal.example');
+    }
     expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
     expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({ customer: 'cus_1', return_url: `${BACK}?payment=changed`, configuration: 'bpc_ours' });
     await expect(portalUrl({ ...free, stripeCustomerId: null }, BACK)).rejects.toMatchObject({ status: 409 });
@@ -216,5 +289,25 @@ describe('paying', () => {
     expect(paymentsReady()).toBe(true);
     settings.stripeWebhookSecret = '';
     expect(paymentsReady()).toBe(false);
+  });
+});
+
+describe('the daily comparison with Stripe', () => {
+  it('ends a paid plan when the notice about its end never came', async () => {
+    db.account = { ...free, plan: 'pro', stripeSubscriptionId: 'sub_1', subscriptionStatus: 'active', stripeCustomerId: 'cus_1202' };
+    atStripe(subscription({ status: 'canceled' }));
+    await copyAllSubscriptions();
+    expect(db.account).toMatchObject({ plan: 'free', stripeSubscriptionId: null });
+  });
+
+  it('goes on after a customer it cannot read, but stops when nothing works any more', async () => {
+    db.everybody = true;
+    stripe.subscriptions.list.mockRejectedValueOnce(new Error('no such customer'));
+    await copyAllSubscriptions();
+    expect(stripe.subscriptions.list).toHaveBeenCalledTimes(1_203);
+    expect(logged).toHaveBeenCalledTimes(1);
+    stripe.subscriptions.list.mockClear().mockRejectedValue(new Error('down'));
+    await copyAllSubscriptions();
+    expect(stripe.subscriptions.list).toHaveBeenCalledTimes(5);
   });
 });

@@ -11,12 +11,16 @@ import { accountOf, createKey, listKeys, openWithLogin, revokeKey, standingOf } 
 import type { Account, ApiKey } from '../lib/memory-api/accounts.js';
 import { ApiError } from '../lib/memory-api/api-error.js';
 import { checkoutUrl, copySubscription, paymentsReady, portalUrl } from '../lib/memory-api/billing.js';
+import { missingSettings } from '../lib/memory-api/engine.js';
 import { PAID_PLANS, PLANS } from '../lib/memory-api/plans.js';
 import { supportLink } from '../lib/memory-api/support.js';
 import { giveRequestId, memoryRoutes, sendError } from './memory-api.routes.js';
 
 const newKeyBody = z.object({ name: z.string().trim().min(1).max(60) });
 const checkoutBody = z.object({ plan: z.enum(PAID_PLANS) });
+
+/** Nobody should pay while the memory itself cannot work yet. Those who already pay can still change and cancel. */
+const sellsPlans = (): boolean => paymentsReady() && missingSettings().length === 0;
 
 /** The login of the caller. An email address or wallet from the request never counts. */
 function loginOf(req: Request): string {
@@ -41,7 +45,7 @@ export function memoryApiAccountRoutes(): Router {
   // Open to everybody. The dashboard also learns from it whether this server offers the API at all.
   router.get('/plans', (_req, res) => {
     const plans = Object.entries(PLANS).map(([id, { monthlyUsd, ...plan }]) => ({ id, monthly_usd: monthlyUsd, ...plan }));
-    res.set('Cache-Control', 'public, max-age=300').json({ plans, payments: paymentsReady(), support: supportLink() });
+    res.set('Cache-Control', 'public, max-age=300').json({ plans, payments: sellsPlans(), support: supportLink() });
   });
 
   router.use(requirePrivyAuth);
@@ -64,6 +68,7 @@ export function memoryApiAccountRoutes(): Router {
   router.post('/checkout', call(async (account, req) => {
     const body = checkoutBody.safeParse(req.body);
     if (!body.success) throw new ApiError(400, 'invalid_request', `plan must be one of ${PAID_PLANS.join(', ')}`);
+    if (!sellsPlans()) throw new ApiError(503, 'unavailable', 'Paid plans are not available yet');
     return { url: await checkoutUrl(account, body.data.plan, dashboardUrl(req)) };
   }));
 

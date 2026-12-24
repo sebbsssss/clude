@@ -9,7 +9,7 @@ import Stripe from 'stripe';
 import { config } from '@clude/shared/config';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { MemoryError } from '@clude/memory-engine';
-import { findAccount, updateBilling } from './accounts.js';
+import { findAccount, listCustomers, updateBilling } from './accounts.js';
 import type { Account } from './accounts.js';
 import { ApiError } from './api-error.js';
 import { allowanceOf, isPlanId, PLANS } from './plans.js';
@@ -20,6 +20,8 @@ const log = createChildLogger('memory-api-billing');
 
 /** Who may use a plan. "past_due": a payment failed and Stripe is still trying again. */
 const ENTITLED: Stripe.Subscription['status'][] = ['active', 'trialing', 'past_due'];
+/** Whose subscription is still there, so nobody should buy a second one. An "unpaid" one works again once its invoice is paid. */
+const RUNNING: Stripe.Subscription['status'][] = [...ENTITLED, 'unpaid'];
 
 let client: Stripe | undefined;
 
@@ -53,17 +55,13 @@ function stripeAddress(): Pick<NonNullable<ConstructorParameters<typeof Stripe>[
  */
 export async function checkoutUrl(account: Account, plan: PaidPlanId, returnTo: string): Promise<string> {
   const customer = account.stripeCustomerId ?? (await createCustomer(account));
-  const { data: subscriptions } = await stripe().subscriptions.list({ customer, status: 'all', limit: 100 });
-  if (currentOf(subscriptions)) return portalUrl({ ...account, stripeCustomerId: customer }, returnTo);
+  const portal = () => portalUrl({ ...account, stripeCustomerId: customer }, returnTo);
+  if (await hasSubscription(customer)) return portal();
 
   const { data: prices } = await stripe().prices.list({ lookup_keys: [lookupKeyOf(plan)], active: true, limit: 1 });
   if (prices.length === 0) throw new MemoryError('unavailable', `Stripe has no price for ${plan}. Run memory-api-stripe-setup`);
 
-  // One open payment page per customer. With two, somebody could pay for two subscriptions.
-  const { data: open } = await stripe().checkout.sessions.list({ customer, status: 'open', limit: 100 });
-  for (const session of open) await stripe().checkout.sessions.expire(session.id);
-
-  const session = await stripe().checkout.sessions.create({
+  const ours = await stripe().checkout.sessions.create({
     mode: 'subscription',
     customer,
     client_reference_id: account.id,
@@ -72,8 +70,35 @@ export async function checkoutUrl(account: Account, plan: PaidPlanId, returnTo: 
     cancel_url: returnTo,
     ...taxOptions(),
   });
-  if (!session.url) throw new MemoryError('unavailable', 'Stripe gave no payment page');
-  return session.url;
+
+  // One open payment page per customer. With two, somebody could pay for two subscriptions. We look
+  // only now that ours is open: of two clicks at the same moment, at least one then sees both pages.
+  const { data: open } = await stripe().checkout.sessions.list({ customer, status: 'open', limit: 100 });
+  const [newest = ours, ...older] = open.sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1));
+  for (const session of older) await closePage(session.id);
+  if (await hasSubscription(customer)) {
+    // One of the older pages was paid in the meantime.
+    await closePage(newest.id);
+    return portal();
+  }
+  if (!newest.url) throw new MemoryError('unavailable', 'Stripe gave no payment page');
+  return newest.url;
+}
+
+async function hasSubscription(customer: string): Promise<boolean> {
+  const { data } = await stripe().subscriptions.list({ customer, status: 'all', limit: 100 });
+  return data.some((s) => RUNNING.includes(s.status) && planOf(s) !== null);
+}
+
+/** Nobody can pay on this page any more, unless they already have. */
+async function closePage(sessionId: string): Promise<void> {
+  try {
+    await stripe().checkout.sessions.expire(sessionId);
+  } catch (err) {
+    // Another click may have closed it first, or it was paid at this very moment.
+    const { status } = await stripe().checkout.sessions.retrieve(sessionId);
+    if (status === 'open') throw err;
+  }
 }
 
 function taxOptions(): Pick<
@@ -148,15 +173,43 @@ export async function copySubscription(customerId: string): Promise<void> {
     // `updateBilling` refuses it and we look again.
     const account = await findAccount('stripe_customer_id', customerId);
     if (!account) return; // buys something else from us, such as a memory pack
-    if (!isPlanId(account.plan)) return; // a deal made by hand stays as it is
+    const { plan } = account;
+    if (!isPlanId(plan)) return; // a deal made by hand stays as it is
     const { data } = await stripe().subscriptions.list({ customer: customerId, status: 'all', limit: 100 });
     if (data.filter(isEntitled).length > 1) {
       log.error({ account: account.id }, 'This customer pays for more than one subscription. Cancel and refund one in Stripe');
     }
-    const current = currentOf(data);
+    const current = currentOf(data, plan);
     if (isUpToDate(account, current) || (await updateBilling(account, billingFrom(account, current)))) return;
   }
   throw new MemoryError('unavailable', 'The billing state kept changing');
+}
+
+const CUSTOMERS_AT_ONCE = 500;
+
+/**
+ * Compares every customer with Stripe, once a day. A notice that never arrived would otherwise
+ * leave a paid plan with somebody who no longer pays for it, or keep it from somebody who does.
+ */
+export async function copyAllSubscriptions(): Promise<void> {
+  let checked = 0;
+  let failedInARow = 0;
+  for (let after: string | null = null; ; ) {
+    const customers: { accountId: string; customerId: string }[] = await listCustomers(after, CUSTOMERS_AT_ONCE);
+    for (const { accountId, customerId } of customers) {
+      try {
+        await copySubscription(customerId);
+        checked++;
+        failedInARow = 0;
+      } catch (err) {
+        log.error({ err, account: accountId }, 'Could not compare a customer with Stripe');
+        if (++failedInARow === 5) return; // Stripe or the database is down. Tomorrow is another day
+      }
+    }
+    if (customers.length < CUSTOMERS_AT_ONCE) break;
+    after = customers[customers.length - 1].accountId;
+  }
+  log.info({ checked }, 'All customers compared with Stripe');
 }
 
 interface Current {
@@ -192,12 +245,20 @@ function billingFrom(account: Account, current: Current | null): Record<string, 
   };
 }
 
-/** The best plan among those a customer pays for. */
-function currentOf(subscriptions: Stripe.Subscription[]): Current | null {
+/**
+ * The best plan among those a customer pays for. While a payment is failing nobody moves up from
+ * the plan they `had`: Stripe changes the price first and asks for the money after, so a card that
+ * is declined would otherwise give the bigger plan for as long as Stripe keeps trying.
+ */
+function currentOf(subscriptions: Stripe.Subscription[], had: PlanId): Current | null {
+  const price = (plan: PlanId) => PLANS[plan].monthlyUsd;
   const [best] = subscriptions
     .filter(isEntitled)
-    .map((subscription) => ({ subscription, plan: planOf(subscription) ?? 'free' }) as const)
-    .sort((a, b) => PLANS[b.plan].monthlyUsd - PLANS[a.plan].monthlyUsd);
+    .map((subscription): Current => {
+      const bought = planOf(subscription) ?? 'free';
+      return { subscription, plan: subscription.status === 'past_due' && price(bought) > price(had) ? had : bought };
+    })
+    .sort((a, b) => price(b.plan) - price(a.plan));
   return best ?? null;
 }
 

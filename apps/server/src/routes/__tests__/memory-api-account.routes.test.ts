@@ -3,7 +3,8 @@ import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { accounts, billing } = vi.hoisted(() => ({
+const { accounts, billing, missingSettings } = vi.hoisted(() => ({
+  missingSettings: vi.fn(),
   accounts: {
     accountOf: vi.fn(), createKey: vi.fn(), listKeys: vi.fn(), openWithLogin: vi.fn(), revokeKey: vi.fn(), standingOf: vi.fn(),
     openWithKey: vi.fn(), giveBack: vi.fn(), countTokens: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('@clude/brain/auth/privy-auth', () => ({
 }));
 vi.mock('../../lib/memory-api/accounts.js', () => accounts);
 vi.mock('../../lib/memory-api/billing.js', () => billing);
-vi.mock('../../lib/memory-api/engine.js', () => ({ memoryEngine: vi.fn(), missingSettings: () => [] }));
+vi.mock('../../lib/memory-api/engine.js', () => ({ memoryEngine: vi.fn(), missingSettings }));
 
 import { PLANS } from '../../lib/memory-api/plans';
 import { memoryApiAccountRoutes } from '../memory-api-account.routes';
@@ -43,6 +44,7 @@ beforeEach(() => {
   accounts.standingOf.mockResolvedValue(standing);
   accounts.listKeys.mockResolvedValue([]);
   billing.paymentsReady.mockReturnValue(true);
+  missingSettings.mockReturnValue([]);
 });
 
 describe('what the dashboard needs', () => {
@@ -90,5 +92,14 @@ describe('what the dashboard needs', () => {
     const { body } = await send('post', '/checkout', { plan: 'pro' }).set('Host', 'clude.example').expect(200);
     expect(body).toEqual({ url: 'https://checkout.example' });
     expect(billing.checkoutUrl).toHaveBeenCalledWith(expect.objectContaining({ id: 'acc' }), 'pro', 'http://clude.example/dashboard/api');
+  });
+
+  it('sells nothing while the memory itself is not set up, and still lets people cancel', async () => {
+    missingSettings.mockReturnValue(['MEMORY_API_ANTHROPIC_KEY']);
+    billing.portalUrl.mockResolvedValue('https://portal.example');
+    expect((await request(app).get('/api/platform/plans')).body.payments).toBe(false);
+    expect((await send('post', '/checkout', { plan: 'pro' })).status).toBe(503);
+    expect(billing.checkoutUrl).not.toHaveBeenCalled();
+    await send('post', '/portal').expect(200, { url: 'https://portal.example' });
   });
 });
