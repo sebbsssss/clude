@@ -793,3 +793,21 @@ CREATE TABLE IF NOT EXISTS memory_batches (
 
 CREATE INDEX IF NOT EXISTS idx_memory_batches_root
   ON memory_batches(merkle_root);
+
+-- Keep this last: closes every table above to Supabase's public keys (see migrations/047). Clude uses
+-- the service key, which is not affected.
+DO $$
+DECLARE
+  t regclass;
+BEGIN
+  FOR t IN
+    SELECT c.oid::regclass
+    FROM pg_class c
+    WHERE c.relnamespace = 'public'::regnamespace
+      AND c.relkind IN ('r', 'p')
+      AND NOT c.relrowsecurity
+      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+  END LOOP;
+END $$;

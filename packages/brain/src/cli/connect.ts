@@ -173,7 +173,7 @@ export async function runConnect(): Promise<void> {
       const choice = await ask(rl, 'Choice [1]: ');
       if (choice === '' || choice === '1') {
         const name = (await ask(rl, 'Display name: ')) || 'claude-desktop-user';
-        const email = await ask(rl, 'Email (optional, enables dashboard login): ');
+        const email = await ask(rl, 'Email (optional): ');
         printInfo('  Registering…');
         const reg = await registerNewKey(host, name, email || undefined);
         if ('error' in reg) {

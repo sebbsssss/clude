@@ -12,6 +12,11 @@ const log = createChildLogger('server');
 export async function bootstrap(): Promise<void> {
   log.info('=== CLUDE SERVER ===');
 
+  // This process serves many customers from one database, so a read without an owner in scope means
+  // the bot's own memories. The self-hosted SDK keeps the other default: there the database belongs
+  // to one person and may not have the functions that know this scope.
+  process.env.OWNER_SCOPE_FAILCLOSED ??= 'true';
+
   // Fail fast on a mistyped or under-configured cutover flag (e.g. DB_TARGET=cloudsql
   // with no Cloud SQL creds) rather than silently pointing at the wrong backend.
   assertValidMigrationProfile();

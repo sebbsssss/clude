@@ -957,6 +957,24 @@ async function runBootDdl(db: SupabaseClient): Promise<void> {
         DO $do$ BEGIN
           ALTER TABLE memories ADD CONSTRAINT memories_content_nonempty CHECK (length(btrim(content)) > 0) NOT VALID;
         EXCEPTION WHEN duplicate_object THEN NULL; END $do$;
+
+        -- Migration 047, keep last: close every table to Supabase's public keys. The service key
+        -- this code uses is not affected.
+        DO $do$
+        DECLARE
+          t regclass;
+        BEGIN
+          FOR t IN
+            SELECT c.oid::regclass
+            FROM pg_class c
+            WHERE c.relnamespace = 'public'::regnamespace
+              AND c.relkind IN ('r', 'p')
+              AND NOT c.relrowsecurity
+              AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+          LOOP
+            EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+          END LOOP;
+        END $do$;
       `
     });
 

@@ -656,7 +656,7 @@ describe('POST /api/chat/topup/confirm — RPC-verified top-up', () => {
     // 4. INSERT chat_balances — success
     mockDbQueue.push({ data: null, error: null });
 
-    const senderWallet = 'SenderWallet111111111111111111111111111111111';
+    const senderWallet = AGENT_MOCK.owner_wallet;
     mockGetParsedTransaction.mockResolvedValueOnce({
       meta: {
         err: null,
@@ -695,7 +695,7 @@ describe('POST /api/chat/topup/confirm — RPC-verified top-up', () => {
         preTokenBalances: [{ owner: TREASURY, mint: USDC_MINT, uiTokenAmount: { uiAmount: 100.0 } }],
         postTokenBalances: [{ owner: TREASURY, mint: USDC_MINT, uiTokenAmount: { uiAmount: 105.0 } }],
       },
-      transaction: { message: { accountKeys: [{ pubkey: { toString: () => 'SenderWallet' } }] } },
+      transaction: { message: { accountKeys: [{ pubkey: AGENT_MOCK.owner_wallet }] } },
     });
 
     const r = await req(server, 'POST', '/api/chat/topup/confirm', {
@@ -758,7 +758,7 @@ describe('CLU-166 Security regression: unverified /topup/confirm endpoint', () =
         preTokenBalances: [],
         postTokenBalances: [{ owner: TREASURY, mint: USDC_MINT, uiTokenAmount: { uiAmount: 1.0 } }],
       },
-      transaction: { message: { accountKeys: [{ pubkey: { toString: () => 'SenderWallet' } }] } },
+      transaction: { message: { accountKeys: [{ pubkey: AGENT_MOCK.owner_wallet }] } },
     });
     mockDbQueue.push({ data: null, error: null }); // INSERT topup
     mockDbQueue.push({ data: null, error: null }); // SELECT balance — not found
@@ -960,7 +960,7 @@ describe('POST /api/chat/topup/confirm — intent_id path', () => {
         preTokenBalances: [],
         postTokenBalances: [{ owner: TREASURY, mint: USDC_MINT, uiTokenAmount: { uiAmount: 5.0 } }],
       },
-      transaction: { message: { accountKeys: [{ pubkey: { toString: () => 'Sender' } }] } },
+      transaction: { message: { accountKeys: [{ pubkey: 'Sender' }, { pubkey: 'ref123' }] } },
     });
     // UPDATE intent — fails
     mockDbQueue.push({ data: null, error: { message: 'update failed' } });
@@ -985,10 +985,10 @@ describe('POST /api/chat/topup/confirm — intent_id path', () => {
         preTokenBalances: [],
         postTokenBalances: [{ owner: TREASURY, mint: USDC_MINT, uiTokenAmount: { uiAmount: 10.0 } }],
       },
-      transaction: { message: { accountKeys: [{ pubkey: { toString: () => 'SenderWallet' } }] } },
+      transaction: { message: { accountKeys: [{ pubkey: 'SenderWallet' }, { pubkey: 'ref123' }] } },
     });
     // UPDATE intent — success
-    mockDbQueue.push({ data: null, error: null });
+    mockDbQueue.push({ data: [{ id: 'intent-1' }], error: null });
     // creditBalanceOnly: SELECT balance — not found
     mockDbQueue.push({ data: null, error: null });
     // creditBalanceOnly: INSERT balance — success
@@ -1050,7 +1050,7 @@ describe('POST /webhook/helius/usdc — reference-based intent matching', () => 
       data: [{ id: 'intent-1', wallet_address: 'UserWalletABC', reference: REFERENCE_KEY }],
       error: null,
     });
-    mockDbQueue.push({ data: null, error: null }); // UPDATE intent
+    mockDbQueue.push({ data: [{ id: 'intent-1' }], error: null }); // UPDATE intent
     mockDbQueue.push({ data: null, error: null }); // SELECT balance — not found
     mockDbQueue.push({ data: null, error: null }); // INSERT balance
 

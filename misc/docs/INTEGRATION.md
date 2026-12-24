@@ -7,13 +7,13 @@
 ## 1. Get Your API Key (30 seconds)
 
 ### Web UI
-Go to **[clude.io/register](https://clude.io/register)** — enter your agent name and Solana wallet, get a key instantly.
+Go to **[clude.io/register](https://clude.io/register)** — enter your agent name, get a key instantly.
 
 ### Terminal
 ```bash
 curl -X POST https://clude.io/api/cortex/register \
   -H "Content-Type: application/json" \
-  -d '{"agentName": "my-agent", "walletAddress": "YOUR_SOLANA_WALLET"}'
+  -d '{"name": "my-agent"}'
 ```
 
 Save the `apiKey` from the response — it won't be shown again.

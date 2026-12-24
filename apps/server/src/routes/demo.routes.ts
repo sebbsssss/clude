@@ -75,6 +75,7 @@ export function demoRoutes(): Router {
         .from('memories')
         .select('id, solana_signature, summary, content, created_at')
         .eq('id', id)
+        .eq('source', 'demo')
         .is('owner_wallet', null)
         .single();
 

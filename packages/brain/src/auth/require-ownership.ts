@@ -13,6 +13,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { resolveWalletsForDid } from './privy-wallet-resolver';
 import { authenticateAgent, authenticateAgentByDid } from '../features/agent-tier';
+import { ensureAccountOwner } from './account-owner';
 import { createChildLogger } from '@clude/shared/core/logger';
 
 const log = createChildLogger('require-ownership');
@@ -78,12 +79,17 @@ export async function requireOwnership(
     if (authHeader?.startsWith('Bearer clk_')) {
       const apiKey = authHeader.slice(7);
       const agent = await authenticateAgent(apiKey);
-      if (agent?.owner_wallet) {
-        req.verifiedWallet = agent.owner_wallet;
-        next();
+      if (!agent) {
+        res.status(401).json({ error: 'Invalid or inactive API key' });
         return;
       }
-      res.status(401).json({ error: 'Invalid or inactive API key' });
+      try {
+        req.verifiedWallet = await ensureAccountOwner(agent);
+      } catch {
+        res.status(500).json({ error: 'Could not load this account. Try again.' });
+        return;
+      }
+      next();
       return;
     }
   }
@@ -108,10 +114,7 @@ export async function requireOwnership(
         return;
       }
 
-      log.warn(
-        { did: req.privyUser.userId, claimed: wallet, linked: wallets },
-        'Wallet ownership check failed — wallet not linked to Privy account',
-      );
+      log.warn({ did: req.privyUser.userId, linkedCount: wallets.length }, 'Wallet ownership check failed — wallet not linked to Privy account');
       res.status(403).json({ error: 'Wallet not linked to your account' });
       return;
     } catch (err: any) {
@@ -138,10 +141,7 @@ export async function requireOwnership(
       return;
     }
 
-    log.warn(
-      { agentId: agent.agent_id, claimed: wallet, actual: agent.owner_wallet },
-      'API key wallet ownership check failed',
-    );
+    log.warn({ agentId: agent.agent_id }, 'API key wallet ownership check failed');
     res.status(403).json({ error: 'Wallet does not match API key owner' });
     return;
   }
@@ -151,10 +151,10 @@ export async function requireOwnership(
 }
 
 /**
- * Lighter variant: skips ownership check if no wallet param is present
- * (falls through to next middleware).  Useful for endpoints that work
- * both with and without a wallet scope, but should verify ownership
- * when a wallet IS provided.
+ * Lighter variant: skips the check when no wallet is given and leaves req.verifiedWallet unset.
+ *
+ * For routes that show nothing of any customer in that case. A route that reads memories uses
+ * requireOwnership.
  */
 export async function optionalOwnership(
   req: Request,

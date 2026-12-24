@@ -61,14 +61,19 @@ export interface PreviewMemoryBody {
   hash_id: string;
   memory_type: string;
   content: string;
+  summary?: string | null;
   owner_wallet: string | null;
   created_at: string;
   tags: string[] | null;
 }
 
+/** What the seller lets people read before buying. */
+export type PreviewRedaction = 'none' | 'summary_only' | 'mask_entities';
+
 export interface PreviewOptions {
-  /** How many leaves to reveal (already clamped by the caller is fine; we clamp again). */
+  /** How many leaves to reveal (already clamped by the caller is fine; we clamp again). 0 reveals nothing. */
   count: number;
+  redaction?: PreviewRedaction;
   /**
    * Hard ceiling on the revealed slice, mirroring the legacy route's cap of 10.
    * Defaults to 10. The caller may pass a tighter `preview_sample_count`.
@@ -88,7 +93,9 @@ export interface RevealedMemory {
   memory: {
     id: string;
     type: string;
-    content: string;
+    /** Null when the seller does not show the full text. */
+    content: string | null;
+    summary?: string | null;
     owner: string | null;
     created_at: string;
     tags: string[];
@@ -144,6 +151,16 @@ export interface CommitmentResult {
 const DEFAULT_MAX_REVEAL = 10;
 
 /**
+ * The readable part of a memory after the seller's choice. Names cannot be masked reliably yet, so
+ * `mask_entities` shows no text at all rather than text with names in it.
+ */
+function readablePart(memory: PreviewMemoryBody, redaction: PreviewRedaction) {
+  if (redaction === 'none') return { content: memory.content, tags: memory.tags ?? [] };
+  if (redaction === 'summary_only') return { content: null, summary: memory.summary ?? null, tags: [] };
+  return { content: null, tags: [] };
+}
+
+/**
  * Build a sealed-safe preview: rebuild the Merkle tree from the ordered members,
  * assert it matches the committed root, and reveal the first N leaves with
  * inclusion proofs. Pure — the caller owns all DB access and HTTP mapping.
@@ -178,9 +195,9 @@ export function buildPackPreview(
     isPersonal ? { leaf_index: m.leaf_index } : { leaf_index: m.leaf_index, leaf_hash: m.content_hash },
   );
 
-  // Reveal the first `count` leaves (clamped to [1, maxReveal] then to member count).
+  // Reveal the first `count` leaves (clamped to [0, maxReveal] then to member count).
   const maxReveal = opts.maxReveal ?? DEFAULT_MAX_REVEAL;
-  const wanted = Math.max(1, Math.min(Number.isFinite(opts.count) ? opts.count : 1, maxReveal));
+  const wanted = Math.max(0, Math.min(Number.isFinite(opts.count) ? opts.count : 1, maxReveal));
   const revealedSlice = members.slice(0, Math.min(wanted, members.length));
 
   const revealed: RevealedMemory[] = revealedSlice.map((row) => {
@@ -189,10 +206,9 @@ export function buildPackPreview(
       ? {
           id: memory.hash_id,
           type: memory.memory_type,
-          content: memory.content,
           owner: memory.owner_wallet,
           created_at: memory.created_at,
-          tags: memory.tags ?? [],
+          ...readablePart(memory, opts.redaction ?? 'none'),
         }
       : null;
 

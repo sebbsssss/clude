@@ -9,13 +9,14 @@
  *  - GET  /api/chat/topup/history — Top-up transaction history
  */
 import { Router, Request, Response, NextFunction } from 'express';
-import { createHash, timingSafeEqual, randomBytes } from 'crypto';
+import { timingSafeEqual, randomBytes } from 'crypto';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 import { getDb } from '@clude/shared/core/database';
 import { getConnection } from '@clude/shared/core/solana-client';
 import { config } from '@clude/shared/config';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { authenticateAgent, authenticateAgentByDid } from '@clude/brain/features/agent-tier';
+import { ensureAccountOwner } from '@clude/brain/auth/account-owner';
 import { resolveWalletsForDid } from '@clude/brain/auth/privy-wallet-resolver';
 import { Keypair, PublicKey } from '@solana/web3.js';
 
@@ -24,8 +25,8 @@ const log = createChildLogger('topup');
 const USDC_MINT = config.usdc.mint;
 const TREASURY = config.usdc.treasuryAddress;
 
-// USDC has 6 decimals on Solana
-const USDC_DECIMALS = 6;
+// Only a Solana payment carries the reference of its top-up, so only those are taken.
+const SOLANA_ONLY = 'Top-ups are paid in USDC on Solana';
 
 // ---- Types for Helius Enhanced Transaction ---- //
 
@@ -56,6 +57,8 @@ interface HeliusEnhancedTransaction {
 
 interface TopupRequest extends Request {
   ownerWallet?: string;
+  /** The Privy login behind the account, if it has one. */
+  did?: string;
 }
 
 async function topupAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -75,19 +78,20 @@ async function topupAuth(req: Request, res: Response, next: NextFunction): Promi
       res.status(401).json({ error: 'Invalid or inactive API key' });
       return;
     }
-    let ownerWallet = agent.owner_wallet;
-    if (!ownerWallet) {
-      ownerWallet = createHash('sha256').update(`cortex:${agent.agent_id}`).digest('hex').slice(0, 44);
-      const db = getDb();
-      await db.from('agent_keys').update({ owner_wallet: ownerWallet }).eq('id', agent.id);
+    try {
+      (req as TopupRequest).ownerWallet = await ensureAccountOwner(agent);
+      (req as TopupRequest).did = agent.privy_did ?? undefined;
+    } catch {
+      res.status(500).json({ error: 'Could not load this account. Try again.' });
+      return;
     }
-    (req as TopupRequest).ownerWallet = ownerWallet;
     next();
     return;
   }
 
   // Privy JWT path
   if (req.privyUser) {
+    (req as TopupRequest).did = req.privyUser.userId;
     const wallet = req.query.wallet as string;
 
     // If a wallet is provided, validate its format AND verify the caller actually
@@ -298,16 +302,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+type PaymentCheck =
+  | { valid: true; sender: string; amount: number; accounts: string[] }
+  | { valid: false; reason: string };
+
 /**
  * Parse a confirmed transaction and verify it contains a USDC transfer to
  * the treasury. Used internally after the tx has been fetched.
  */
-function extractUsdcTransfer(tx: any): {
-  valid: boolean;
-  sender?: string;
-  amount?: number;
-  reason?: string;
-} {
+function extractUsdcTransfer(tx: any): PaymentCheck {
   if (tx.meta?.err) {
     const errDetail = JSON.stringify(tx.meta.err);
     log.warn({ txErr: tx.meta.err, logMessages: tx.meta.logMessages?.slice(-4) }, 'Transaction failed on-chain');
@@ -336,12 +339,37 @@ function extractUsdcTransfer(tx: any): {
     return { valid: false, reason: 'No positive USDC inflow to treasury' };
   }
 
-  const sender = tx.transaction.message.accountKeys[0]?.pubkey?.toString();
-  if (!sender) {
+  const accounts: string[] = tx.transaction.message.accountKeys.map((k: any) => String(k.pubkey));
+  if (accounts.length === 0) {
     return { valid: false, reason: 'Could not determine sender' };
   }
 
-  return { valid: true, sender, amount: transferred };
+  return { valid: true, sender: accounts[0], amount: transferred, accounts };
+}
+
+/**
+ * A payment belongs to the caller when it carries the reference of their top-up or was sent from one
+ * of their wallets. Answers the request itself when it does not.
+ */
+async function ensureOwnPayment(
+  req: Request,
+  res: Response,
+  payment: { sender: string; accounts: string[] },
+  reference: string | null,
+): Promise<boolean> {
+  const { ownerWallet, did } = req as TopupRequest;
+  if (reference && payment.accounts.includes(reference)) return true;
+  if (payment.sender === ownerWallet) return true;
+  try {
+    if (did && (await resolveWalletsForDid(did)).includes(payment.sender)) return true;
+  } catch (err) {
+    log.error({ err: (err as Error).message }, 'topup payment ownership check failed');
+    res.status(500).json({ error: 'Could not check who sent this payment. Try again.' });
+    return false;
+  }
+  log.warn({ reference }, 'Refused a payment that was sent by somebody else');
+  res.status(403).json({ error: 'This payment was not sent from your account. If it was yours, contact support with the transaction number.' });
+  return false;
 }
 
 /**
@@ -350,12 +378,7 @@ function extractUsdcTransfer(tx: any): {
  * handle the common race where the client calls confirm immediately after
  * signAndSendTransaction but the tx hasn't been confirmed on-chain yet.
  */
-async function verifyTransactionViaRPC(txHash: string): Promise<{
-  valid: boolean;
-  sender?: string;
-  amount?: number;
-  reason?: string;
-}> {
+async function verifyTransactionViaRPC(txHash: string): Promise<PaymentCheck> {
   const RETRY_DELAYS = [0, 3000, 6000, 10000, 15000, 20000, 25000]; // immediate → ~79s total window
   const connection = getConnection();
 
@@ -390,6 +413,25 @@ async function verifyTransactionViaRPC(txHash: string): Promise<{
   }
 
   return { valid: false, reason: 'Verification exhausted retries' };
+}
+
+/**
+ * Mark a pending top-up as paid. 'taken' means another request already did, or the transaction was
+ * used before: the caller must not add credit then.
+ */
+async function claimIntent(intentId: string, txHash: string): Promise<'claimed' | 'taken' | 'error'> {
+  const { data, error } = await getDb()
+    .from('chat_topups')
+    .update({ tx_hash: txHash, status: 'confirmed', confirmed_at: new Date().toISOString() })
+    .eq('id', intentId)
+    .eq('status', 'pending')
+    .select('id');
+  if (error?.code === '23505') return 'taken';
+  if (error) {
+    log.error({ err: error, intentId }, 'Failed to confirm top-up');
+    return 'error';
+  }
+  return data?.length ? 'claimed' : 'taken';
 }
 
 // ---- Routes ---- //
@@ -454,21 +496,17 @@ export function topupWebhookRoutes(): Router {
             const accountSet = new Set(accountKeys);
             const matched = pendingIntents.find(i => accountSet.has(i.reference));
             if (matched) {
-              // Update the pending intent with tx_hash and confirmed status
-              await db
-                .from('chat_topups')
-                .update({
-                  tx_hash: tx.signature,
-                  status: 'confirmed',
-                  confirmed_at: new Date().toISOString(),
-                })
-                .eq('id', matched.id);
-
-              const balResult = await creditBalanceOnly(matched.wallet_address, transfer.tokenAmount);
-              if (balResult.credited) {
+              matchedIntent = true;
+              const claim = await claimIntent(matched.id, tx.signature);
+              if (claim === 'error') {
+                res.status(500).json({ error: 'Database error' }); // Helius sends it again
+                return;
+              }
+              if (claim === 'claimed' && (await creditBalanceOnly(matched.wallet_address, transfer.tokenAmount)).credited) {
                 credited++;
-                matchedIntent = true;
                 log.info({ reference: matched.reference, sig: tx.signature }, 'Reference-matched payment credited');
+              } else {
+                skipped++;
               }
             }
           }
@@ -522,6 +560,10 @@ export function topupApiRoutes(): Router {
       res.status(400).json({ error: 'amount_usdc required (minimum 1)' });
       return;
     }
+    if (chain && chain !== 'solana') {
+      res.status(400).json({ error: SOLANA_ONLY });
+      return;
+    }
 
     // Rate limit: 30 intents per wallet per 24h
     const allowed = await checkRateLimit('chat:topup-intent:' + wallet, 30, 1440);
@@ -541,7 +583,7 @@ export function topupApiRoutes(): Router {
       .insert({
         wallet_address: wallet,
         amount_usdc: amount_usdc,
-        chain: chain || 'solana',
+        chain: 'solana',
         status: 'pending',
         reference,
       })
@@ -564,14 +606,12 @@ export function topupApiRoutes(): Router {
     // blockhash we trust. Best-effort — if it fails, the client falls back
     // to its own RPC (and may surface the existing error).
     let recentBlockhash: string | undefined;
-    if ((chain || 'solana') === 'solana') {
-      try {
-        const conn = getConnection();
-        const { blockhash } = await conn.getLatestBlockhash('confirmed');
-        recentBlockhash = blockhash;
-      } catch (err) {
-        log.warn({ err }, 'getLatestBlockhash failed — client will need to fetch its own');
-      }
+    try {
+      const conn = getConnection();
+      const { blockhash } = await conn.getLatestBlockhash('confirmed');
+      recentBlockhash = blockhash;
+    } catch (err) {
+      log.warn({ err }, 'getLatestBlockhash failed — client will need to fetch its own');
     }
 
     log.info({ wallet, amount_usdc, reference, intentId: intent.id }, 'Top-up intent created');
@@ -606,13 +646,10 @@ export function topupApiRoutes(): Router {
       return;
     }
 
-    // Validate tx hash format: Solana (base58, 43-90 chars) or EVM (0x hex, 66 chars)
     // Solana signatures are 64 bytes → 86-88 base58 chars typically, but accept wider range
-    const isSolanaTx = /^[1-9A-HJ-NP-Za-km-z]{43,90}$/.test(tx_hash);
-    const isEvmTx = /^0x[0-9a-fA-F]{64}$/.test(tx_hash);
-    if (!isSolanaTx && !isEvmTx) {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{43,90}$/.test(tx_hash)) {
       log.warn({ wallet, txHashLen: tx_hash.length, txHashHead: tx_hash.slice(0, 8), txHashTail: tx_hash.slice(-4) }, 'Rejected tx_hash: invalid format');
-      res.status(400).json({ error: 'Invalid transaction hash format' });
+      res.status(400).json({ error: tx_hash.startsWith('0x') ? SOLANA_ONLY : 'Invalid transaction hash format' });
       return;
     }
 
@@ -633,7 +670,7 @@ export function topupApiRoutes(): Router {
         .eq('id', intent_id)
         .single();
 
-      if (!intent) {
+      if (!intent || intent.wallet_address !== wallet) {
         res.status(404).json({ error: 'Intent not found' });
         return;
       }
@@ -643,39 +680,21 @@ export function topupApiRoutes(): Router {
         return;
       }
 
-      let verifiedAmount: number;
-      let verifiedSender: string | undefined;
-
-      if (isSolanaTx) {
-        // Solana: verify on-chain via RPC (with retry for timing race)
-        const verification = await verifyTransactionViaRPC(tx_hash);
-        if (!verification.valid) {
-          res.status(400).json({ error: verification.reason });
-          return;
-        }
-        verifiedAmount = verification.amount!;
-        verifiedSender = verification.sender;
-      } else {
-        // EVM (Base): no on-chain verification yet — trust the intent amount
-        // The intent was created by the authenticated user, so the amount is reliable
-        verifiedAmount = Number(intent.amount_usdc);
-        log.info({ txHash: tx_hash, chain: intent.chain, intentId: intent_id }, 'EVM tx — skipping on-chain verification (not yet supported)');
+      const verification = await verifyTransactionViaRPC(tx_hash);
+      if (!verification.valid) {
+        res.status(400).json({ error: verification.reason });
+        return;
       }
+      if (!(await ensureOwnPayment(req, res, verification, intent.reference))) return;
+      const verifiedAmount = verification.amount;
 
-      // Update the pending intent to confirmed with the tx_hash
-      const { error: updateErr } = await db
-        .from('chat_topups')
-        .update({
-          tx_hash: tx_hash,
-          status: 'confirmed',
-          confirmed_at: new Date().toISOString(),
-        })
-        .eq('id', intent_id)
-        .eq('status', 'pending');
-
-      if (updateErr) {
-        log.error({ err: updateErr, intentId: intent_id }, 'Failed to update intent');
+      const claim = await claimIntent(intent.id, tx_hash);
+      if (claim === 'error') {
         res.status(500).json({ error: 'Failed to confirm intent' });
+        return;
+      }
+      if (claim === 'taken') {
+        res.status(409).json({ error: 'This payment has already been credited' });
         return;
       }
 
@@ -692,7 +711,7 @@ export function topupApiRoutes(): Router {
       res.json({
         status: 'confirmed',
         amount_usdc: verifiedAmount,
-        sender: verifiedSender,
+        sender: verification.sender,
         credited_to: senderWallet,
         balance_usdc: balanceResult.newBalance,
       });
@@ -722,10 +741,10 @@ export function topupApiRoutes(): Router {
       return;
     }
 
-    // Security: the authenticated wallet should match the sender, OR we allow
-    // any verified transfer to treasury (the sender wallet gets credited)
-    const senderWallet = verification.sender!;
-    const amount = verification.amount!;
+    if (!(await ensureOwnPayment(req, res, verification, null))) return;
+
+    const senderWallet = verification.sender;
+    const amount = verification.amount;
 
     const result = await creditBalance(senderWallet, amount, tx_hash);
 
@@ -795,7 +814,8 @@ export function topupApiRoutes(): Router {
       .eq('id', intentId)
       .single();
 
-    if (!intent) {
+    // Only the owner can check their intent
+    if (!intent || intent.wallet_address !== wallet) {
       res.status(404).json({ error: 'Intent not found' });
       return;
     }
@@ -803,12 +823,6 @@ export function topupApiRoutes(): Router {
     // Already confirmed — return immediately
     if (intent.status === 'confirmed') {
       res.json({ status: 'confirmed', amount_usdc: Number(intent.amount_usdc), tx_hash: intent.tx_hash });
-      return;
-    }
-
-    // Only the owner can check their intent
-    if (intent.wallet_address !== wallet) {
-      res.status(403).json({ error: 'Not authorized' });
       return;
     }
 
@@ -842,34 +856,18 @@ export function topupApiRoutes(): Router {
         return;
       }
 
-      // Credit the balance
-      const { error: updateErr } = await db
-        .from('chat_topups')
-        .update({
-          tx_hash: sig.signature,
-          status: 'confirmed',
-          confirmed_at: new Date().toISOString(),
-        })
-        .eq('id', intentId)
-        .eq('status', 'pending');
-
-      if (updateErr) {
-        // Might be a race with the webhook — check if already confirmed
-        const { data: refreshed } = await db
-          .from('chat_topups')
-          .select('status, tx_hash')
-          .eq('id', intentId)
-          .single();
-        if (refreshed?.status === 'confirmed') {
-          res.json({ status: 'confirmed', amount_usdc: Number(intent.amount_usdc), tx_hash: refreshed.tx_hash });
-          return;
-        }
-        log.error({ err: updateErr, intentId }, 'Failed to confirm intent via reference detection');
+      const claim = await claimIntent(intent.id, sig.signature);
+      if (claim === 'error') {
         res.status(500).json({ error: 'Failed to confirm payment' });
         return;
       }
+      if (claim === 'taken') {
+        // The webhook or a parallel check credited it first
+        res.json({ status: 'confirmed', amount_usdc: verification.amount, tx_hash: sig.signature });
+        return;
+      }
 
-      const balResult = await creditBalanceOnly(intent.wallet_address, verification.amount!);
+      const balResult = await creditBalanceOnly(intent.wallet_address, verification.amount);
       log.info({ wallet: intent.wallet_address, amount: verification.amount, intentId, sig: sig.signature }, 'QR payment detected via reference polling');
 
       res.json({

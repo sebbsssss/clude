@@ -3,7 +3,7 @@ import { getDb } from '@clude/shared/core/database';
 import { createChildLogger } from '@clude/shared/core/logger';
 import type { AgentTier } from '../character/agent-tier-modifiers';
 import {
-  resolveWalletsForDid,
+  didOwnsWallet,
   ensurePrivySolanaWalletForDid,
   resolveEmailForDid,
 } from '../auth/privy-wallet-resolver';
@@ -85,7 +85,8 @@ export async function recordAgentInteraction(agentId: string): Promise<void> {
 
 export async function registerAgent(
   name: string,
-  tier: AgentTier = 'AGENT_UNKNOWN'
+  tier: AgentTier = 'AGENT_UNKNOWN',
+  metadata: Record<string, unknown> = {},
 ): Promise<{ agentId: string; apiKey: string }> {
   const db = getDb();
   const agentId = `agent_${randomBytes(8).toString('hex')}`;
@@ -98,6 +99,7 @@ export async function registerAgent(
       agent_id: agentId,
       agent_name: name,
       tier,
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     });
 
   if (error) {
@@ -229,7 +231,7 @@ export async function findOrCreateAgentForWallet(wallet: string): Promise<{ apiK
  * Order of operations:
  *  1. DID already has an agent → return it (existing wallet-link / migration paths preserved).
  *  2. DID is new BUT email matches an existing active row → adopt that row, attach this DID.
- *  3. DID is new and a wallet was passed → find/create by wallet, backfill DID.
+ *  3. DID is new and a wallet was passed that Privy links to it → find/create by wallet, backfill DID.
  *  4. DID is new, no wallet → provision a Privy embedded Solana wallet, create agent.
  *  5. Last resort → synthetic owner_wallet (Privy unavailable).
  */
@@ -261,9 +263,15 @@ async function stampEmailOnAgent(agentId: string, email: string | null): Promise
 
 export async function findOrCreateAgentForDid(
   did: string,
-  wallet?: string,
+  claimedWallet?: string,
 ): Promise<{ apiKey: string; agentId: string; isNew: boolean; ownerWallet: string }> {
   const db = getDb();
+
+  // The wallet counts when Privy confirms that it belongs to this login
+  const wallet = claimedWallet && (await didOwnsWallet(did, claimedWallet)) ? claimedWallet : undefined;
+  if (claimedWallet && !wallet) {
+    log.warn({ did }, 'Ignoring a wallet that Privy does not link to this login');
+  }
 
   // Resolve verified email up front (cached, single Privy call). Used for
   // email-anchored adoption AND for passively backfilling rows on every login.
@@ -292,51 +300,45 @@ export async function findOrCreateAgentForDid(
         };
       } catch (err: any) {
         // Migration collided: the real wallet already has an agent (typically
-        // an orphan row from the pre-Privy wallet-auth era). Adopt that row
-        // only if BOTH guards pass:
-        //   1. Privy confirms this DID actually owns the wallet — otherwise
-        //      anyone could claim any wallet by passing it in the body.
-        //   2. The existing agent is orphan (privy_did IS NULL) — never steal
-        //      another DID's claim.
-        const linkedWallets = await resolveWalletsForDid(did).catch(() => [] as string[]);
-        if (linkedWallets.includes(wallet)) {
-          const { data: realAgent } = await db
+        // an orphan row from the pre-Privy wallet-auth era). The wallet is this
+        // login's own (checked above). Adopt that row only when it is an orphan
+        // (privy_did IS NULL): never steal another DID's claim.
+        const { data: realAgent } = await db
+          .from('agent_keys')
+          .select('agent_id, api_key')
+          .eq('owner_wallet', wallet)
+          .eq('is_active', true)
+          .is('privy_did', null)
+          .limit(1)
+          .single();
+
+        if (realAgent) {
+          // Retire synthetic first — the unique index on privy_did forbids
+          // two active rows carrying the same DID.
+          await db
             .from('agent_keys')
-            .select('agent_id, api_key')
-            .eq('owner_wallet', wallet)
-            .eq('is_active', true)
-            .is('privy_did', null)
-            .limit(1)
-            .single();
+            .update({ privy_did: null, is_active: false })
+            .eq('agent_id', existing.agent_id);
 
-          if (realAgent) {
-            // Retire synthetic first — the unique index on privy_did forbids
-            // two active rows carrying the same DID.
-            await db
-              .from('agent_keys')
-              .update({ privy_did: null, is_active: false })
-              .eq('agent_id', existing.agent_id);
+          await db
+            .from('agent_keys')
+            .update({ privy_did: did })
+            .eq('agent_id', realAgent.agent_id);
 
-            await db
-              .from('agent_keys')
-              .update({ privy_did: did })
-              .eq('agent_id', realAgent.agent_id);
+          log.info(
+            { did, retired: existing.agent_id, adopted: realAgent.agent_id },
+            'Migration collision resolved: adopted orphan real-wallet agent',
+          );
 
-            log.info(
-              { did, wallet, retired: existing.agent_id, adopted: realAgent.agent_id },
-              'Migration collision resolved: adopted orphan real-wallet agent',
-            );
-
-            await stampEmailOnAgent(realAgent.agent_id, verifiedEmail);
-            return {
-              apiKey: realAgent.api_key,
-              agentId: realAgent.agent_id,
-              isNew: false,
-              ownerWallet: wallet,
-            };
-          }
+          await stampEmailOnAgent(realAgent.agent_id, verifiedEmail);
+          return {
+            apiKey: realAgent.api_key,
+            agentId: realAgent.agent_id,
+            isNew: false,
+            ownerWallet: wallet,
+          };
         }
-        log.warn({ did, wallet, err: err.message }, 'Wallet linking migration failed');
+        log.warn({ did, err: err.message }, 'Wallet linking migration failed');
         // Fall through — return existing agent with synthetic wallet
       }
     }

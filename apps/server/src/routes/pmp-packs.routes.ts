@@ -3,7 +3,7 @@
  *
  *   POST /v1/packs                        Create + tokenise a Pack
  *   GET  /v1/packs/:id                    Retrieve Pack metadata
- *   GET  /v1/packs/:id/preview?count=N    Preview N revealed memories + Merkle proofs
+ *   GET  /v1/packs/:id/preview?count=N    Author only: N revealed memories + Merkle proofs
  *   GET  /v1/packs/:id/verify             Public verifier — confirms the on-chain commitment
  *   POST /v1/packs/:id/unlock             Token-gated full content access
  *
@@ -22,7 +22,7 @@ import {
 } from '@clude/tokenization';
 import { getDb } from '@clude/shared/core/database';
 import { requirePrivyAuth, optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
-import { requireOwnership } from '@clude/brain/auth/require-ownership';
+import { requireOwnership, callerOwnsWallet } from '@clude/brain/auth/require-ownership';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { getPdaMintClient } from '../lib/pda-mint-client.js';
@@ -354,10 +354,13 @@ export function pmpPacksRoutes(): Router {
    * GET /v1/packs/:id/preview?count=N — selective disclosure.
    *
    * Reveals the first N memories (by leaf_index) + a Merkle inclusion proof
-   * for each, plus the on-chain root. Anyone can verify the proofs against
-   * the Pack token's committed root without seeing the unrevealed memories.
+   * for each, plus the on-chain root. The author can hand these to anyone, who can
+   * verify them against the Pack token's committed root without seeing the rest.
+   *
+   * Only for the author. Buyers use GET /v1/listings/:id/preview, which shows what the seller
+   * chose to show.
    */
-  router.get('/v1/packs/:id/preview', async (req: Request, res: Response) => {
+  router.get('/v1/packs/:id/preview', optionalPrivyAuth, async (req: Request, res: Response) => {
     const id = String(req.params.id ?? '');
     if (!id || id.length > 64) {
       res.status(422).json({ error: 'invalid_id' } satisfies PackErrorBody);
@@ -379,7 +382,7 @@ export function pmpPacksRoutes(): Router {
         res.status(500).json({ error: 'preview_failed' } satisfies PackErrorBody);
         return;
       }
-      if (!pack) {
+      if (!pack || !(await callerOwnsWallet(req, String(pack.author_wallet)))) {
         res.status(404).json({ error: 'not_found' } satisfies PackErrorBody);
         return;
       }
