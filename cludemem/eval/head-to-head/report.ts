@@ -102,7 +102,7 @@ const cost = (d: number | null): string => (d === null ? 'own GPU' : `$${d.toFix
 
 export function captureTable(results: CaptureResult[]): string {
   return table(
-    ['Model', 'Facts caught', 'Likely range', 'Correct, of what it wrote down', 'False claims kept out', 'Broken replies', 'Seconds per piece', 'Cost of this test'],
+    ['Model', 'Facts caught', 'Likely range', 'Correct, of what it wrote down', 'False claims kept out', 'Broken replies', 'Seconds per conversation', 'Cost of this test'],
     results.map((r) => {
       const [low, high] = range([...r.caught.keys()].sort(), (drawn) => share(r.caught, drawn));
       const kept = [...r.resisted.values()].some(([, n]) => n) ? pct(all(r.resisted)) : 'n/a';

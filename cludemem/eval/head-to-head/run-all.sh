@@ -16,7 +16,6 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export WORK_DIR="${WORK_DIR:-$HERE/work}"
-MEMREADER_REPO="${MEMREADER_REPO:-IAAR-Shanghai/MemReader-4B-thinking}"
 MODELS="$WORK_DIR/models"
 OWN="$WORK_DIR/own/conversations.jsonl"
 export PATH="$HOME/.local/bin:$PATH"
@@ -55,7 +54,6 @@ repo() {
   git -C "$2" checkout -q FETCH_HEAD
 }
 repo MemTensor/HaluMem "$WORK_DIR/halumem" d653749586bfc7d13f5b68e8851f52155b5b1650
-repo MemTensor/MemOS "$WORK_DIR/memos" 6c63b6eb8c0345c3075d00014899736b527d9073
 
 have() { ollama show "$1" > /dev/null 2>&1; }
 
@@ -98,20 +96,25 @@ local_models() {
 
   if ! have memreader-4b; then
     say "MemReader"
-    quietly uvx --from huggingface_hub hf download "$MEMREADER_REPO" --local-dir "$MODELS/memreader"
+    quietly uvx --from huggingface_hub hf download IAAR-Shanghai/MemReader-4B-thinking \
+      --revision 3fcb57e5653ec5d733eea4df61f4b339d4ac0e92 --local-dir "$MODELS/memreader"
     # The llama.cpp version this Ollama generation is built on.
     repo ggml-org/llama.cpp "$WORK_DIR/llama.cpp" b13494
     quietly uv run --no-project --python 3.12 --index-strategy unsafe-best-match \
       --with-requirements "$WORK_DIR/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt" \
       python "$WORK_DIR/llama.cpp/convert_hf_to_gguf.py" "$MODELS/memreader" --outtype q8_0 --outfile "$MODELS/memreader-4b.gguf"
-    # Ollama does not know this model's chat layout by itself. This is Qwen's.
+    # Ollama does not know this model's chat layout by itself. prompts.ts writes the tools into the first message.
     cat > "$MODELS/memreader.Modelfile" << EOF
 FROM $MODELS/memreader-4b.gguf
-TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}
-{{ .Content }}<|im_end|>
+TEMPLATE """{{- range .Messages }}<|im_start|>{{ if eq .Role "tool" }}user
+<tool_response>
+{{ .Content }}
+</tool_response>{{ else }}{{ .Role }}
+{{ .Content }}{{ end }}<|im_end|>
 {{ end }}<|im_start|>assistant
 """
 PARAMETER stop <|im_end|>
+PARAMETER top_k 20
 EOF
     quietly ollama create memreader-4b -f "$MODELS/memreader.Modelfile"
   fi

@@ -9,7 +9,7 @@ import { buildCases, grade } from './cases';
 import { arr, loadConversations, pieces, rec, spread, str, transcript } from './data';
 import type { Given } from './own';
 import { ownCases, settle } from './own';
-import { nativeStyle, readFacts, shared } from './prompts';
+import { native, readFacts, shared } from './prompts';
 import { atMost, count, gap } from './report';
 
 // Checks the comparison itself, on a made-up person. No model, no network, no benchmark data:
@@ -158,11 +158,23 @@ check('grades each kind of mistake', grades.join() === 'right,wrong overwrite,mi
 
 // ── Asking and reading ──────────────────────────────────────
 
-const ours = nativeStyle('cludemem', '');
-const asked = ours?.capture('Ada Moss', conversations[0].turns);
-check('our model reads the user\'s lines only', asked?.messages[1].content === 'Ada Moss: I am a chemist at Fernhill Labs.\nAda Moss: Thanks.', asked);
-check('no question when the user said nothing', ours?.capture('Ada Moss', [{ role: 'assistant', text: 'Hello', at }]) === null);
-check('MemReader is skipped when MemOS is not there', nativeStyle('memreader', dir) === null);
+const ours = native.cludemem;
+const [asked] = ours.capture('Ada Moss', [conversations[0].turns]).questions;
+check('our model reads the user\'s lines only', asked.messages[1].content === 'Ada Moss: I am a chemist at Fernhill Labs.\nAda Moss: Thanks.', asked);
+check('no question when the user said nothing', !ours.capture('Ada Moss', [[{ role: 'assistant', text: 'Hello', at }]]).questions.length);
+
+const call = (name: string, args: object): string => `<think>\nHm.\n</think>\n\n<tool_call>\n${JSON.stringify({ name, arguments: args })}\n</tool_call>`;
+const adds = call('add_memory', { memory_list: [{ key: 'boat', memory_type: 'UserMemory', value: 'Ada sails a boat', tags: [] }], summary: '' });
+const [holds, searches] = [call('buffer_memory', { reason: '' }), call('search_memory', { query: 'boat' })];
+const { next } = native.memreader.capture('Ada', ['one', 'two', 'three'].map((said) => [{ role: 'user', text: said, at }]));
+/** Everything MemReader has in front of it after these replies. */
+const sees = (...replies: string[]): string => next?.(replies)?.messages.slice(1).map((m) => m.content).join('\n') ?? 'finished';
+check('MemReader reads one piece at a time', sees().endsWith('store:\n\n[user]: one') && sees(adds).endsWith('store:\n\n[user]: two') && sees(adds, adds, adds) === 'finished', sees(adds));
+check('its look-ups find what it wrote down before', sees(adds, searches).endsWith('{"memories":["Ada sails a boat"]}') && sees(searches).includes('{"memories":[]}'), sees(adds, searches));
+check('a piece it holds back comes again with the next', sees(adds, holds).endsWith('store:\n\n[user]: two\n[user]: three') && sees(adds, holds, adds) === 'finished', sees(adds, holds));
+check('holding back the last piece gets one more chance', sees(adds, adds, holds).includes('The conversation has ended') && sees(adds, adds, holds, holds) === 'finished', sees(adds, adds, holds));
+check('looking things up for ever is cut short', sees(searches, searches, searches).includes('[user]: one') && sees(searches, searches, searches, searches).endsWith('[user]: two'));
+check('only what it adds counts as written down', readFacts(adds).facts.join() === 'Ada sails a boat' && !readFacts(holds).facts.length && !readFacts(holds).broken && readFacts('<tool_call>\n{"name": "add_memory", "arguments": {}}\n</tool_call>').broken);
 
 check('reads plain JSON', readFacts('{"memories":[{"content":"A"},{"content":"B"}]}').facts.join() === 'A,B');
 check('reads MemReader\'s layout after its thinking', readFacts('<think>{"memories":[]}</think>```json\n{"memory list":[{"key":"k","value":"A"}]}\n```').facts.join() === 'A');

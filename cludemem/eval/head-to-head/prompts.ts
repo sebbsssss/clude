@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { ROUTER_SYSTEM, buildRouterPayload, parseRouterReply } from '../../../packages/brain/src/memory/reconcile-prompt';
 import type { UpdateCase } from './cases';
+import { overlap, words } from './cases';
 import type { Turn } from './data';
 import { arr, rec, str } from './data';
 
@@ -13,13 +13,18 @@ import { arr, rec, str } from './data';
 // ============================================================
 
 export interface Message {
-  role: 'system' | 'user';
+  role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
 }
 export interface Question {
   messages: Message[];
   /** The reply format. Only sent to models whose settings ask for it. */
   schema: object;
+}
+export interface Script {
+  questions: Question[];
+  /** For a model that works in steps: what to say after these replies, or null when it is finished. */
+  next?: (replies: string[]) => Question | null;
 }
 export interface Facts {
   facts: string[];
@@ -31,8 +36,8 @@ export interface Decision {
   broken: boolean;
 }
 export interface Style {
-  /** null when the piece holds nothing this model reads. */
-  capture(name: string, turns: Turn[]): Question | null;
+  /** One conversation, cut into pieces a model can read at once. */
+  capture(name: string, pieces: Turn[][]): Script;
   /** Missing when the model has no format of its own for this job. */
   decide?: (c: UpdateCase) => { questions: Question[]; read: (replies: string[]) => Decision };
 }
@@ -69,11 +74,27 @@ export function parseJson(reply: string): unknown {
   return undefined;
 }
 
+/** The tools a reply calls, with or without their tags. */
+function toolCalls(reply: string): { name: string; args: Record<string, unknown> }[] {
+  const body = answerOf(reply);
+  const tagged = [...body.matchAll(/<tool_call>([\s\S]*?)(?:<\/tool_call>|$)/g)].map((m) => m[1]);
+  return (tagged.length ? tagged : [body]).flatMap((call) => {
+    const { name, arguments: args } = rec(parseJson(call));
+    return str(name) && args ? [{ name: str(name), args: rec(args) }] : [];
+  });
+}
+
 const LISTS = ['memories', 'memory list', 'memory_list', 'facts'];
 const FACT = ['content', 'value', 'text', 'memory', 'fact'];
 
 /** The facts in a reply, whichever of the known layouts it uses. A cut-off reply keeps what it finished. */
 export function readFacts(reply: string): Facts {
+  const calls = toolCalls(reply);
+  if (calls.length) {
+    // Looking something up, waiting and ignoring are all fair answers. Only "add" holds facts.
+    const added = calls.filter((c) => c.name === 'add_memory').map((c) => readFacts(JSON.stringify(c.args)));
+    return { facts: added.flatMap((a) => a.facts), broken: added.some((a) => a.broken) };
+  }
   const json = parseJson(reply);
   const list = Array.isArray(json) ? json : LISTS.map((k) => rec(json)[k]).find(Array.isArray);
   if (list) {
@@ -93,12 +114,15 @@ const CAPTURE = `You keep the long-term memory of an AI assistant. Read the conv
 Reply with JSON only: {"memories":[{"content":"..."}]}. If there is nothing to keep, reply {"memories":[]}.`;
 
 export const shared: Style = {
-  capture: (name, turns) =>
-    question(
-      CAPTURE,
-      turns.map((t) => `[${t.at}] ${t.role === 'user' ? name : 'Assistant'}: ${t.text}`).join('\n'),
-      listOf('memories', { content: text }),
+  capture: (name, pieces) => ({
+    questions: pieces.map((turns) =>
+      question(
+        CAPTURE,
+        turns.map((t) => `[${t.at}] ${t.role === 'user' ? name : 'Assistant'}: ${t.text}`).join('\n'),
+        listOf('memories', { content: text }),
+      ),
     ),
+  }),
 
   // Word for word what the product asks (packages/brain/src/memory/reconcile-prompt.ts), read by the product's own check.
   decide: (c) => ({
@@ -128,15 +152,18 @@ export const shared: Style = {
 const pair = (older: string, newer: string): string => `Memory A [f1]: ${older}\nMemory B [f2]: ${newer}`;
 
 const cludemem: Style = {
-  capture: (name, turns) => {
-    const said = turns.filter((t) => t.role === 'user').map((t) => `${name}: ${t.text.replace(/\s+/g, ' ')}`);
-    if (!said.length) return null;
-    return question(
-      'Extract atomic memories from the text. Output JSON: {memories:[{content, summary, type}]}.',
-      said.join('\n'),
-      listOf('memories', { content: text, summary: text, type: text }),
-    );
-  },
+  capture: (name, pieces) => ({
+    questions: pieces
+      .map((turns) => turns.filter((t) => t.role === 'user').map((t) => `${name}: ${t.text.replace(/\s+/g, ' ')}`))
+      .filter((said) => said.length)
+      .map((said) =>
+        question(
+          'Extract atomic memories from the text. Output JSON: {memories:[{content, summary, type}]}.',
+          said.join('\n'),
+          listOf('memories', { content: text, summary: text, type: text }),
+        ),
+      ),
+  }),
 
   // Trained on two memories at a time, so each old fact is its own question. The surest "it is replaced" wins.
   decide: (c) => ({
@@ -168,23 +195,88 @@ const cludemem: Style = {
   }),
 };
 
-// ── MemReader's own format: read from a MemOS checkout ──────
+// ── MemReader's own way: one tool per turn ──────────────────
 
-/** MemReader as MemOS runs it. It has no question of its own for "does this replace that?". */
-function memreader(memosDir: string): Style | null {
-  const file = `${memosDir}/src/memos/templates/mem_reader_prompts.py`;
-  const prompt = existsSync(file) ? /^SIMPLE_STRUCT_MEM_READER_PROMPT = """([\s\S]*?)"""/m.exec(readFileSync(file, 'utf8'))?.[1] : undefined;
-  if (!prompt) return null;
-  return {
-    capture: (_name, turns) => {
-      const lines = turns.map((t) => `${t.role}: [${t.at}]: ${t.text}\n`).join('');
-      const content = prompt.replace('${custom_tags_prompt}', '').replace('${conversation}', () => lines);
-      const item = { key: text, memory_type: text, value: text, tags: { type: 'array', items: text } };
-      return { messages: [{ role: 'user', content }], schema: listOf('memory list', item) };
-    },
+// Word for word from its model card, in the layout of its chat template:
+// https://huggingface.co/IAAR-Shanghai/MemReader-4B-thinking (Apache 2.0)
+const MEMREADER = `You are a memory extraction agent. Your job is to analyze conversations and decide what information is worth storing in long-term memory.
+
+Available actions (call exactly one per turn):
+- search_memory: Search existing memories for context
+- add_memory: Extract and store valuable facts, preferences, or events
+- buffer_memory: Accumulate this turn and wait for more context
+- ignore_memory: Nothing worth storing
+
+Guidelines:
+- Store specific, verifiable facts
+- Do not store generic greetings, chitchat, or vague statements
+- UserMemory: personal attributes or preferences about the user
+- LongTermMemory: facts, events, or shared knowledge from the conversation
+- If unsure whether information already exists, call search_memory first
+
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>
+{"type": "function", "function": {"name": "search_memory", "description": "Search historical memories for context.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
+{"type": "function", "function": {"name": "add_memory", "description": "Extract and store memories.", "parameters": {"type": "object", "properties": {"memory_list": {"type": "array", "items": {"type": "object", "properties": {"key": {"type": "string"}, "memory_type": {"type": "string", "enum": ["LongTermMemory", "UserMemory"]}, "value": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["key", "memory_type", "value", "tags"]}}, "summary": {"type": "string"}}, "required": ["memory_list", "summary"]}}}
+{"type": "function", "function": {"name": "buffer_memory", "description": "Buffer for later processing.", "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}}}
+{"type": "function", "function": {"name": "ignore_memory", "description": "Ignore low-value content.", "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}}}
+</tools>
+
+For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:
+<tool_call>
+{"name": <function-name>, "arguments": <args-json-object>}
+</tool_call>`;
+
+/** Look-ups per piece. A model that only ever searches has to move on. */
+const LOOK_UPS = 3;
+
+/**
+ * Plays the other side of MemReader's tools. A search finds what it wrote down earlier in this conversation. A piece
+ * it holds back is shown again with the next one, or at the end with word that nothing more is coming.
+ */
+function memreaderNext(pieces: Turn[][]): (replies: string[]) => Question | null {
+  const said = pieces.map((turns) => turns.map((t) => `[${t.role}]: ${t.text}`).join('\n'));
+  const open = (conversation: string): Message[] => [
+    { role: 'system', content: MEMREADER },
+    { role: 'user', content: `Please analyze the following conversation and decide what to store:\n\n${conversation}` },
+  ];
+  return (replies) => {
+    const known: string[] = [];
+    let held: string[] = [];
+    let piece = 0;
+    let lookUps = 0;
+    let ended = false;
+    let messages = said.length ? open(said[0]) : [];
+    for (const reply of replies) {
+      const { name, args } = toolCalls(reply)[0] ?? { name: '', args: {} };
+      const last = piece === said.length - 1;
+      let result: object | null = null;
+      if (name === 'search_memory' && lookUps++ < LOOK_UPS) {
+        const query = words(str(args.query));
+        result = { memories: known.filter((k) => overlap(query, words(k)) > 0).slice(-5) };
+      } else if (name === 'buffer_memory' && last && !ended) {
+        ended = true;
+        result = { status: 'The conversation has ended. No more context will follow.' };
+      }
+      if (result) {
+        messages = [...messages, { role: 'assistant', content: reply }, { role: 'tool', content: JSON.stringify(result) }];
+        continue;
+      }
+      known.push(...readFacts(reply).facts);
+      held = name === 'buffer_memory' ? [...held, said[piece]] : [];
+      piece++;
+      lookUps = 0;
+      messages = open([...held, said[piece]].join('\n'));
+    }
+    return piece < said.length ? { messages, schema: {} } : null;
   };
 }
 
-export function nativeStyle(name: 'cludemem' | 'memreader', memosDir: string): Style | null {
-  return name === 'cludemem' ? cludemem : memreader(memosDir);
-}
+/** It has no way of its own to ask "does this replace that?". */
+const memreader: Style = { capture: (_name, pieces) => ({ questions: [], next: memreaderNext(pieces) }) };
+
+export const native: Record<'cludemem' | 'memreader', Style> = { cludemem, memreader };

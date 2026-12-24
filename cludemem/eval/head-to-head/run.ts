@@ -9,7 +9,7 @@ import { loadConversations, pieces, spread } from './data';
 import type { Given } from './own';
 import { fetchOwn, ownCases, settle } from './own';
 import type { Style } from './prompts';
-import { nativeStyle, parseJson, readFacts, shared } from './prompts';
+import { native, parseJson, readFacts, shared } from './prompts';
 import type { CaptureResult, UpdateResult } from './report';
 import { captureTable, count, updateTable, verdict } from './report';
 import type { Tally } from './score';
@@ -68,10 +68,11 @@ function lineup(chosen = option('only', '')): Entry[] {
   const unknown = only.filter((id) => !MODELS.some((m) => m.id === id));
   if (unknown.length) throw new Stop(`No model called ${unknown.join(', ')}. There are: ${MODELS.map((m) => m.id).join(', ')}.`);
   return MODELS.filter((m) => !only.length || only.includes(m.id)).flatMap((model) => {
-    const native = model.native ? nativeStyle(model.native, `${WORK}/memos`) : null;
-    if (model.native && !native) console.log(`${model.label} is only asked the shared way: its own prompt needs MemOS in ${WORK}/memos.`);
-    const plain = { id: model.id, label: native ? `${model.label} (shared question)` : model.label, model, style: shared };
-    return native ? [{ id: `${model.id}-native`, label: `${model.label} (its own format)`, model, style: native }, plain] : [plain];
+    if (!model.native) return [{ id: model.id, label: model.label, model, style: shared }];
+    return [
+      { id: `${model.id}-native`, label: `${model.label} (its own format)`, model, style: native[model.native] },
+      { id: model.id, label: `${model.label} (shared question)`, model, style: shared },
+    ];
   });
 }
 
@@ -90,7 +91,7 @@ function questionsIn(set: SetName): UpdateCase[] {
 }
 
 const captureItems = (e: Entry, list: Conversation[]): Item[] =>
-  list.map((c) => ({ key: c.key, questions: pieces(c.turns, PIECE).flatMap((p) => e.style.capture(c.name, p) ?? []) }));
+  list.map((c) => ({ key: c.key, ...e.style.capture(c.name, pieces(c.turns, PIECE)) }));
 const updateItems = (e: Entry, list: UpdateCase[]): Item[] => list.flatMap((c) => (e.style.decide ? [{ key: c.key, questions: e.style.decide(c).questions }] : []));
 
 // ── The steps ───────────────────────────────────────────────
@@ -245,7 +246,7 @@ function captureResults(set: SetName): { rows: CaptureResult[]; conversations: n
       correct: share((t) => t.correct, (t) => t.checked),
       resisted: share((t) => t.resisted, (t) => t.decoys),
       brokenShare: replies.filter((r) => readFacts(r).broken).length / Math.max(1, replies.length),
-      seconds: seconds / Math.max(1, replies.length),
+      seconds: seconds / Math.max(1, used.length),
       dollars,
     };
   });

@@ -5,7 +5,7 @@ This compares four models on the two jobs that decide whether a memory is any go
 1. **Catching every fact.** The model reads a conversation and writes down what is worth remembering about the user.
 2. **Knowing when a new fact replaces an old one.** It sees a new fact next to up to six old ones and says "new", "replaces that one" or "same as that one".
 
-The models are CludeMem-E4B (ours), plain Gemma 4 E4B (what ours was made from), MemReader-4B and Claude Haiku 5.5. They are tested on [HaluMem](https://github.com/MemTensor/HaluMem), a public benchmark, and on your own Clude conversations.
+The models are CludeMem-E4B (ours), plain Gemma 4 E4B (what ours was made from), [MemReader-4B-thinking](https://huggingface.co/IAAR-Shanghai/MemReader-4B-thinking) and Claude Haiku 5.5. They are tested on [HaluMem](https://github.com/MemTensor/HaluMem), a public benchmark, and on your own Clude conversations.
 
 **What counts as a pass** was fixed before the first run: CludeMem has to clearly beat plain Gemma on both jobs, and overwrite fewer than 2% of the facts that were still true. The report says whether it did and what to do next.
 
@@ -30,7 +30,7 @@ To run single steps, or to use an Ollama you already have, call the command itse
 npx tsx cludemem/eval/head-to-head/run.ts capture halumem --try
 ```
 
-This needs HaluMem and [MemOS](https://github.com/MemTensor/MemOS) in `work/halumem` and `work/memos`. `run-all.sh` shows which versions. `HAIKU_MODEL=some-other-name` swaps in another model, and the same goes for `OURS_MODEL`, `GEMMA_MODEL`, `MEMREADER_MODEL` and `JUDGE_MODEL`.
+This needs HaluMem in `work/halumem`. `run-all.sh` shows which version. `HAIKU_MODEL=some-other-name` swaps in another model, and the same goes for `OURS_MODEL`, `GEMMA_MODEL`, `MEMREADER_MODEL` and `JUDGE_MODEL`.
 
 `npx tsx cludemem/eval/head-to-head/head-to-head.test.ts` checks the test itself. It needs no models and takes a few seconds.
 
@@ -59,14 +59,14 @@ It is saved as `work/report.md`.
 
 - All four read the same pieces of conversation and get the same plain question. The three local models run at the same 8-bit size on the same machine.
 - CludeMem is also asked in its own format, and so is MemReader for the first job, the only one it has a format for. Each is judged on its better score.
+- MemReader's own format is the one on its model card. It picks one of four tools per turn: write facts down, look something up, hold a piece until the next one, or ignore it. The test answers its look-ups with what it wrote down earlier in the same conversation.
 - Old facts are listed in an order that gives nothing away.
 - A server that fails stops the run. It is never written down as a wrong answer.
 - A saved reply counts only for the exact question it answered, so old and new runs never mix.
 
 ## Check before a run that counts
 
-- **Our own format.** `pair()` in `prompts.ts` follows the public data code, which has no dates. Compare it with one real training row.
-- **MemReader's own format.** It is asked the way MemOS asks it. The "thinking" version was trained to use tools, and those instructions are only on its Hugging Face page. Until they are added here, a low score for it proves little.
+`pair()` in `prompts.ts`, our own format for the second job, follows the public data code, which has no dates. Compare it with one real training row and make it match exactly.
 
 ## Limits
 

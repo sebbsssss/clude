@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname } from 'node:path';
 import { hash } from './cases';
 import { arr, rec, str } from './data';
-import type { Question } from './prompts';
+import type { Question, Script } from './prompts';
 
 // ============================================================
 // The four models, and one careful way of asking them things.
@@ -38,8 +38,8 @@ const named = (id: string, usual: string): string => process.env[`${id.toUpperCa
 export const MODELS: Model[] = [
   { id: 'ours', label: 'CludeMem-E4B', name: named('ours', 'cludemem-e4b'), ...OWN, native: 'cludemem', settings: steady, forceJson: true },
   { id: 'gemma', label: 'plain Gemma 4 E4B', name: named('gemma', 'gemma4:e4b-it-q8_0'), ...OWN, settings: steady, forceJson: true },
-  // Thinks before it answers, so it is run with its makers' settings and left to write its own JSON.
-  { id: 'memreader', label: 'MemReader-4B', name: named('memreader', 'memreader-4b'), ...OWN, native: 'memreader', settings: { temperature: 0.6, top_p: 0.95, seed: 1 }, forceJson: false },
+  // Thinks before it answers, so it is run with its makers' settings and left to write its own reply.
+  { id: 'memreader', label: 'MemReader-4B', name: named('memreader', 'memreader-4b'), ...OWN, native: 'memreader', settings: { temperature: 0.2, top_p: 0.95, seed: 1 }, forceJson: false },
   // Haiku 5.5 turns down any request that sets a temperature.
   { id: 'haiku', label: 'Claude Haiku 5.5', name: named('haiku', 'anthropic/claude-haiku-5.5'), ...HOSTED, settings: {}, forceJson: false, price: { in: 0.1, out: 0.5 } },
 ];
@@ -62,9 +62,8 @@ export interface Saved {
   tokensIn: number;
   tokensOut: number;
 }
-export interface Item {
+export interface Item extends Script {
   key: string;
-  questions: Question[];
 }
 
 /** Something a person has to fix. The message is all they need to see. */
@@ -119,7 +118,13 @@ async function askOnce(model: Model, q: Question): Promise<{ reply: string; seco
   throw new Stop(`${model.label} stopped answering (${trouble.trim()}). Everything so far is saved: run the same command again to carry on.`);
 }
 
-const stampOf = (model: Model, item: Item): number => hash(item.questions.map((q) => requestBody(model, q)).join('\n'));
+/** Marks the exact questions behind these replies. For a model that works in steps, that means going through them again. */
+function stampOf(model: Model, item: Item, replies: string[]): number {
+  const { next } = item;
+  const steps = next ? replies.map((_, i) => next(replies.slice(0, i))) : [];
+  const finished = !next || !next(replies);
+  return hash([...item.questions, ...steps].map((q) => (q ? requestBody(model, q) : 'one reply too many')).join('\n') + (finished ? '' : 'unfinished'));
+}
 
 export function load(file: string): Map<string, Saved> {
   if (!existsSync(file)) return new Map();
@@ -138,7 +143,7 @@ export function load(file: string): Map<string, Saved> {
 /** The saved reply to exactly this question. A reply to an older wording, or from another model, does not count. */
 export function replyTo(saved: Map<string, Saved>, model: Model, item: Item): Saved | undefined {
   const s = saved.get(item.key);
-  return s?.stamp === stampOf(model, item) ? s : undefined;
+  return s?.stamp === stampOf(model, item, s?.replies ?? []) ? s : undefined;
 }
 export function unasked(saved: Map<string, Saved>, model: Model, items: Item[]): Item[] {
   return items.filter((item) => !replyTo(saved, model, item));
@@ -162,9 +167,10 @@ export async function askAll(file: string, model: Model, items: Item[], parallel
   const worker = async (): Promise<void> => {
     while (next < due.length && !stop) {
       const item = due[next++];
-      const s: Saved = { key: item.key, stamp: stampOf(model, item), replies: [], seconds: 0, tokensIn: 0, tokensOut: 0 };
+      const s: Saved = { key: item.key, stamp: 0, replies: [], seconds: 0, tokensIn: 0, tokensOut: 0 };
+      const nextQuestion = (): Question | null => (item.next ? item.next(s.replies) : (item.questions[s.replies.length] ?? null));
       try {
-        for (const q of item.questions) {
+        for (let q = nextQuestion(); q; q = nextQuestion()) {
           const r = await askOnce(model, q);
           s.replies.push(r.reply);
           s.seconds += r.seconds;
@@ -175,6 +181,7 @@ export async function askAll(file: string, model: Model, items: Item[], parallel
         stop ??= e;
         return;
       }
+      s.stamp = stampOf(model, item, s.replies);
       appendFileSync(file, `${JSON.stringify(s)}\n`);
       saved.set(s.key, s);
       done++;
