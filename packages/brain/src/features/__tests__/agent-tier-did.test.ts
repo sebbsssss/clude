@@ -14,7 +14,7 @@ vi.mock('@clude/shared/core/logger', () => ({
 }));
 
 vi.mock('../../auth/privy-wallet-resolver', () => ({
-  resolveWalletsForDid: vi.fn().mockResolvedValue([]),
+  didOwnsWallet: vi.fn().mockResolvedValue(false),
   // Step 2.6 in agent-tier provisions an embedded wallet via Privy. In tests
   // we make this throw by default so the flow falls through to step 3
   // (synthetic wallet). Individual tests can override via mockEnsurePrivyWallet.
@@ -25,11 +25,11 @@ vi.mock('../../auth/privy-wallet-resolver', () => ({
 }));
 
 import { getDb } from '@clude/shared/core/database';
-import { resolveWalletsForDid } from '../../auth/privy-wallet-resolver';
+import { didOwnsWallet } from '../../auth/privy-wallet-resolver';
 import { findOrCreateAgentForDid } from '../agent-tier.js';
 
 const mockGetDb = vi.mocked(getDb);
-const mockResolveWallets = vi.mocked(resolveWalletsForDid);
+const mockOwnsWallet = vi.mocked(didOwnsWallet);
 
 function makeChain(terminalValue: any) {
   const chain: any = {
@@ -57,7 +57,7 @@ function makeDb(chains: any[]) {
 describe('findOrCreateAgentForDid', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    mockResolveWallets.mockResolvedValue([]);
+    mockOwnsWallet.mockResolvedValue(false);
   });
 
   it('returns existing agent when DID is already registered', async () => {
@@ -83,9 +83,10 @@ describe('findOrCreateAgentForDid', () => {
     expect(lookupChain.eq).toHaveBeenCalledWith('is_active', true);
   });
 
-  it('calls findOrCreateAgentForWallet and backfills privy_did when wallet is provided', async () => {
+  it('opens the wallet\'s agent and backfills privy_did when Privy confirms the wallet', async () => {
     const wallet = 'wallet_addr_xyz';
     const did = 'did:privy:newdid456';
+    mockOwnsWallet.mockResolvedValue(true);
 
     // First call: DID lookup returns nothing
     const didLookupChain: any = {
@@ -126,6 +127,7 @@ describe('findOrCreateAgentForDid', () => {
     expect(result.isNew).toBe(false);
     expect(result.ownerWallet).toBe(wallet);
     expect(updateChain.update).toHaveBeenCalledWith({ privy_did: did });
+    expect(mockOwnsWallet).toHaveBeenCalledWith(did, wallet);
   });
 
   it('creates agent with synthetic owner_wallet when no wallet is provided', async () => {
@@ -234,7 +236,6 @@ describe('findOrCreateAgentForDid', () => {
 
   it('falls through to synthetic wallet when Privy embedded-wallet provisioning fails', async () => {
     const did = 'did:privy:emailuser_privydown';
-    mockResolveWallets.mockRejectedValue(new Error('Privy API 500'));
 
     const didLookupChain: any = {
       select: vi.fn().mockReturnThis(),
@@ -302,7 +303,7 @@ describe('findOrCreateAgentForDid', () => {
     }
 
     it('adopts orphan real-wallet agent when wallet is in linked_accounts', async () => {
-      mockResolveWallets.mockResolvedValue([REAL_WALLET]);
+      mockOwnsWallet.mockResolvedValue(true);
 
       const didLookupChain = syntheticDidLookup();
       const collisionChain = collisionCheck();
@@ -356,12 +357,10 @@ describe('findOrCreateAgentForDid', () => {
 
     it('does NOT adopt when wallet is not in Privy linked_accounts (prevents account takeover)', async () => {
       // Privy says this DID does not own the wallet — refuse adoption
-      mockResolveWallets.mockResolvedValue([]);
+      mockOwnsWallet.mockResolvedValue(false);
 
       const didLookupChain = syntheticDidLookup();
-      const collisionChain = collisionCheck();
-      // No adoption queries should run. Only the above two chains should fire.
-      // Any further .from call returns a terminal no-op chain.
+      // No query about the wallet should run: every further .from call gets this no-op chain.
       const noopChain: any = {
         select: vi.fn().mockReturnThis(),
         eq: vi.fn().mockReturnThis(),
@@ -372,7 +371,7 @@ describe('findOrCreateAgentForDid', () => {
       };
 
       let callIndex = 0;
-      const chains = [didLookupChain, collisionChain];
+      const chains = [didLookupChain];
       const db = { from: vi.fn(() => chains[callIndex++] ?? noopChain) };
       mockGetDb.mockReturnValue(db as any);
 
@@ -385,12 +384,13 @@ describe('findOrCreateAgentForDid', () => {
         isNew: false,
         ownerWallet: SYNTHETIC_WALLET,
       });
+      expect(noopChain.eq).not.toHaveBeenCalledWith('owner_wallet', REAL_WALLET);
     });
 
     it('does NOT adopt when the real-wallet agent is already claimed by another DID', async () => {
       // Privy confirms ownership, BUT the real-wallet row already has a DID —
       // orphan-only filter excludes it. Refuse to steal another user's claim.
-      mockResolveWallets.mockResolvedValue([REAL_WALLET]);
+      mockOwnsWallet.mockResolvedValue(true);
 
       const didLookupChain = syntheticDidLookup();
       const collisionChain = collisionCheck();

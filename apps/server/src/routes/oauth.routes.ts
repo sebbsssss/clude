@@ -5,6 +5,7 @@
  *   POST /register            RFC 7591 Dynamic Client Registration (public PKCE clients)
  *   GET  /authorize           Validates the request, redirects the browser to the Privy
  *                             consent UI (the chat SPA's /authorize route)
+ *   GET  /client              Who is asking and where the access goes, for the consent UI
  *   POST /authorize/complete  Called by the consent UI after Privy login: verifies the Privy
  *                             token -> DID -> owner_wallet, issues a single-use auth code
  *   POST /token               authorization_code + refresh_token grants (PKCE-verified)
@@ -15,7 +16,6 @@
 import express, { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { config } from '@clude/shared/config';
-import { getDb } from '@clude/shared/core/database';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { findOrCreateAgentForDid } from '@clude/brain/features/agent-tier';
 import {
@@ -32,6 +32,7 @@ import {
   DEFAULT_SCOPE,
 } from '../oauth/core.js';
 import { verifyPrivyTokenToDid } from '../oauth/privy-verify.js';
+import { describeReturnAddress } from '../oauth/return-address.js';
 
 const log = createChildLogger('oauth-routes');
 
@@ -56,9 +57,13 @@ function oauthError(res: Response, status: number, error: string, description?: 
   res.status(status).json({ error, error_description: description });
 }
 
+const returnAddress = z
+  .string()
+  .refine((address) => describeReturnAddress(address) !== null, 'redirect_uri must be an https address or an app on this computer');
+
 const registerSchema = z
   .object({
-    redirect_uris: z.array(z.string().url()).min(1),
+    redirect_uris: z.array(returnAddress).min(1),
     client_name: z.string().max(200).optional(),
     scope: z.string().max(200).optional(),
   })
@@ -67,17 +72,22 @@ const registerSchema = z
 const authorizeSchema = z.object({
   response_type: z.literal('code'),
   client_id: z.string().min(1),
-  redirect_uri: z.string().url(),
+  redirect_uri: returnAddress,
   code_challenge: z.string().min(1),
   code_challenge_method: z.literal('S256'),
   scope: z.string().optional(),
   state: z.string().optional(),
 });
 
+const clientSchema = z.object({
+  client_id: z.string().min(1),
+  redirect_uri: returnAddress,
+});
+
 const completeSchema = z.object({
   privy_token: z.string().min(1),
   client_id: z.string().min(1),
-  redirect_uri: z.string().url(),
+  redirect_uri: returnAddress,
   code_challenge: z.string().min(1),
   code_challenge_method: z.literal('S256'),
   scope: z.string().optional(),
@@ -124,18 +134,6 @@ async function handleAuthCodeGrant(req: Request, res: Response): Promise<void> {
     ownerWallet: consumed.ownerWallet,
     scope: consumed.scope,
   });
-  // TEMP DEBUG — capture exactly what we mint + what the client sent (remove after diagnosing).
-  try {
-    await getDb().from('mcp_auth_debug').insert({
-      has_auth: true,
-      ua: 'TOKEN_MINT',
-      token_iss: issuer,
-      token_aud: resourceFromRequest(req),
-      token_sub: consumed.ownerWallet,
-      oauth_ok: true,
-      result: `mint resource=${String((req.body && req.body.resource) ?? 'NONE')} redirect=${consumed.redirectUri} client=${consumed.clientId}`,
-    });
-  } catch { /* debug only */ }
   res.json({
     access_token: token,
     token_type: 'Bearer',
@@ -234,6 +232,20 @@ export function oauthRoutes(): Router {
     });
     if (q.state) params.set('state', q.state);
     res.redirect(302, `${CONSENT_PATH}?${params.toString()}`);
+  });
+
+  // ── What the consent page tells the person ────────────────────────────────────
+  router.get('/client', async (req: Request, res: Response) => {
+    const parsed = clientSchema.safeParse(req.query);
+    if (!parsed.success) return oauthError(res, 400, 'invalid_request', parsed.error.message);
+    const { client_id, redirect_uri } = parsed.data;
+
+    const client = await getClient(client_id);
+    const destination = describeReturnAddress(redirect_uri);
+    if (!client || !destination || !client.redirectUris.includes(redirect_uri)) {
+      return oauthError(res, 400, 'invalid_request', 'redirect_uri not registered for this client');
+    }
+    res.json({ name: client.clientName, destination: destination.label, is_claude: destination.isClaude });
   });
 
   // ── Consent completion: called by the consent UI after Privy login ─────────

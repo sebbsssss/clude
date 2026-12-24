@@ -16,13 +16,12 @@
  * for Railway's multi-instance deployment without sticky sessions.
  */
 import { Router, Request, Response } from 'express';
-import { createHash } from 'crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { authenticateAgent, recordAgentInteraction } from '@clude/brain/features/agent-tier';
+import { ensureAccountOwner } from '@clude/brain/auth/account-owner';
 import { verifyAccessToken as verifyOAuthAccessToken } from '../oauth/core.js';
-import { getDb } from '@clude/shared/core/database';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import {
   storeMemory,
@@ -211,47 +210,7 @@ async function authFromBearer(authHeader: string | undefined): Promise<McpAuth |
   // 2) Legacy Clude API key (clk_…) — kept working for existing SDK users.
   const agent = await authenticateAgent(token);
   if (!agent) return null;
-  let ownerWallet = agent.owner_wallet;
-  if (!ownerWallet) {
-    // Auto-assign a deterministic wallet-like ID, mirroring cortexAuth
-    ownerWallet = createHash('sha256').update(`cortex:${agent.agent_id}`).digest('hex').slice(0, 44);
-    const db = getDb();
-    await db.from('agent_keys').update({ owner_wallet: ownerWallet }).eq('id', agent.id);
-    log.info({ agentId: agent.agent_id }, 'Auto-assigned owner_wallet for MCP user');
-  }
-  return { ownerWallet, agentId: agent.agent_id, scope: 'memory:read memory:write' };
-}
-
-// TEMPORARY debug capture — records what Claude's MCP request carries (token claims + verify
-// result) so we can see it on prod. Remove after diagnosing the connector. Never throws.
-async function logMcpDebug(req: Request, auth: McpAuth | null): Promise<void> {
-  try {
-    const authHeader = req.headers['authorization'] as string | undefined;
-    let iss: string | null = null, aud: string | null = null, sub: string | null = null, exp: number | null = null;
-    if (authHeader?.startsWith('Bearer ')) {
-      const parts = authHeader.slice(7).trim().split('.');
-      if (parts.length === 3) {
-        try {
-          const p = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-          iss = p.iss ?? null;
-          aud = Array.isArray(p.aud) ? p.aud.join(',') : (p.aud ?? null);
-          sub = p.sub ?? null;
-          exp = typeof p.exp === 'number' ? p.exp : null;
-        } catch { /* not a JWT */ }
-      }
-    }
-    const isOauth = !!auth && auth.agentId.startsWith('oauth:');
-    await getDb().from('mcp_auth_debug').insert({
-      has_auth: !!authHeader,
-      ua: ((req.headers['user-agent'] as string | undefined) ?? '').slice(0, 160) || null,
-      token_iss: iss,
-      token_aud: aud,
-      token_sub: sub,
-      token_exp: exp,
-      oauth_ok: isOauth,
-      result: `${req.method} ${auth ? (isOauth ? 'oauth' : 'legacy') : 'unauthorized'}`,
-    });
-  } catch { /* debug logging must never break the request */ }
+  return { ownerWallet: await ensureAccountOwner(agent), agentId: agent.agent_id, scope: 'memory:read memory:write' };
 }
 
 function sendUnauthorized(res: Response, resourceMetadataUrl: string): void {
@@ -279,14 +238,14 @@ export function mcpRoutes(): Router {
   // Authenticated GET is handed to the transport for the server->client SSE stream.
   const handle = async (req: Request, res: Response): Promise<void> => {
     const resourceMetadataUrl = `${req.protocol}://${req.get('host')}${resourceMetadataPath}`;
-    const auth = await authFromBearer(req.headers['authorization'] as string | undefined);
-    await logMcpDebug(req, auth);
-    if (!auth) {
-      sendUnauthorized(res, resourceMetadataUrl);
-      return;
-    }
 
     try {
+      const auth = await authFromBearer(req.headers['authorization'] as string | undefined);
+      if (!auth) {
+        sendUnauthorized(res, resourceMetadataUrl);
+        return;
+      }
+
       const server = buildServerForOwner(auth.ownerWallet, auth.agentId, auth.scope);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on('close', () => {

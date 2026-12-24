@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, ChevronDown, CheckCircle, AlertCircle, Copy, Loader2, QrCode, Smartphone } from 'lucide-react';
+import { X, ChevronDown, CheckCircle, AlertCircle, Loader2, QrCode, Smartphone } from 'lucide-react';
 import { useSolanaWallet } from '../hooks/use-solana-wallet';
 import { Connection, PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js';
 import { createQR } from '@solana/pay';
@@ -15,7 +15,6 @@ interface Props {
   onSuccess: (previousBalance: number) => void;
 }
 
-type Chain = 'solana' | 'base';
 type TxState = 'idle' | 'building' | 'signing' | 'confirming' | 'success' | 'error';
 type PayMethod = 'wallet' | 'qr';
 
@@ -27,7 +26,6 @@ const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ
 const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
 const USDC_MINT = new PublicKey(USDC_MINT_ADDRESS);
 const USDC_DECIMALS = 6;
-const BASE_DEST = '0x48346152f7AaF4c645e939fC21Db0F9da287975d';
 
 /** Detect mobile by touch support + screen width */
 function isMobileDevice(): boolean {
@@ -46,6 +44,7 @@ function createUsdcTransferInstruction(
   dest: PublicKey,
   owner: PublicKey,
   amountUsdc: number,
+  reference: PublicKey,
 ): TransactionInstruction {
   // TransferChecked (opcode 12) instead of legacy Transfer (3): the checked
   // variant includes the mint pubkey + decimals so wallets like Phantom can
@@ -64,6 +63,8 @@ function createUsdcTransferInstruction(
       { pubkey: USDC_MINT, isSigner: false, isWritable: false },
       { pubkey: dest, isSigner: false, isWritable: true },
       { pubkey: owner, isSigner: true, isWritable: false },
+      // Solana Pay reference: tells the server which top-up this payment is for
+      { pubkey: reference, isSigner: false, isWritable: false },
     ],
     data,
   });
@@ -103,6 +104,7 @@ async function buildSolanaUsdcTx(
   senderAddress: string,
   destAddress: string,
   amountUsdc: number,
+  reference: string,
   presetBlockhash?: string,
 ): Promise<Uint8Array> {
   // Prefer a server-supplied blockhash — the public mainnet RPC blocks browsers
@@ -123,7 +125,7 @@ async function buildSolanaUsdcTx(
   tx.feePayer = sender;
   // Ensure destination ATA exists (idempotent — no-op if already initialized)
   tx.add(createAtaIdempotentInstruction(sender, destAta, dest, USDC_MINT));
-  tx.add(createUsdcTransferInstruction(sourceAta, destAta, sender, amountUsdc));
+  tx.add(createUsdcTransferInstruction(sourceAta, destAta, sender, amountUsdc, new PublicKey(reference)));
   return tx.serialize({ requireAllSignatures: false });
 }
 
@@ -134,12 +136,9 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
   const [selectedAmount, setSelectedAmount] = useState<number | null>(10);
   const [customAmount, setCustomAmount] = useState('');
   const [isCustom, setIsCustom] = useState(false);
-  const [chain, setChain] = useState<Chain>('solana');
-  const [showChainDropdown, setShowChainDropdown] = useState(false);
   const [txState, setTxState] = useState<TxState>('idle');
   const [errorMsg, setErrorMsg] = useState('');
   const [txHash, setTxHash] = useState('');
-  const [copied, setCopied] = useState(false);
   const [payMethod, setPayMethod] = useState<PayMethod>('qr');
   const [walletRejected, setWalletRejected] = useState(false);
   const [solanaPayUrl, setSolanaPayUrl] = useState('');
@@ -232,11 +231,11 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
     setErrorMsg('');
 
     try {
-      const intent = await api.createTopupIntent(effectiveAmount, 'solana');
+      const intent = await api.createTopupIntent(effectiveAmount);
       setIntentId(intent.id);
 
       // The backend returns the full solana: URI
-      const url = (intent as any).solana_pay_url as string;
+      const url = intent.solana_pay_url;
       setSolanaPayUrl(url);
 
       if (payMethod === 'qr') {
@@ -309,7 +308,7 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
     // 1. Create intent on backend
     let intent: Awaited<ReturnType<typeof api.createTopupIntent>>;
     try {
-      intent = await api.createTopupIntent(effectiveAmount, 'solana');
+      intent = await api.createTopupIntent(effectiveAmount);
     } catch (err: any) {
       console.error('[TopUp] Intent creation failed:', err);
       setErrorMsg(err?.message || 'Failed to create payment intent. Please try again.');
@@ -333,6 +332,7 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
         senderAddress,
         intent.dest_address,
         effectiveAmount,
+        intent.reference,
         intent.recent_blockhash,
       );
       console.log('[TopUp] Tx built successfully, size:', txBytes.length, 'bytes');
@@ -392,37 +392,12 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
     }
   }, [senderWallet, senderName, isEmbedded, signAndSendTransaction, effectiveAmount, isValidAmount, currentBalance, onSuccess, startStatusPolling]);
 
-  const handleBaseManualConfirm = useCallback(async (manualTxHash: string) => {
-    if (!manualTxHash.trim()) return;
-    setTxState('confirming');
-    try {
-      const intent = await api.createTopupIntent(effectiveAmount, 'base');
-      await api.confirmTopup(manualTxHash.trim(), intent.id);
-      setTxHash(manualTxHash.trim());
-      setTxState('success');
-      onSuccess(currentBalance ?? 0);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Confirmation failed. Please try again.');
-      setTxState('error');
-    }
-  }, [effectiveAmount, currentBalance, onSuccess]);
-
   const handleSend = () => {
-    if (chain === 'solana') {
-      if (payMethod === 'wallet') {
-        handleSolanaWallet();
-      } else {
-        handleSolanaPayIntent();
-      }
+    if (payMethod === 'wallet') {
+      handleSolanaWallet();
+    } else {
+      handleSolanaPayIntent();
     }
-    // Base: handled inline in the UI
-  };
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
   };
 
   return (
@@ -517,7 +492,7 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
                     wallets (typically Phantom vs the auto-provisioned Privy
                     embedded wallet). Read-only chip when only one wallet is
                     connected; dropdown when there are multiple. */}
-                {chain === 'solana' && senderWallet && (
+                {senderWallet && (
                   <div className="mb-3 relative">
                     <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-2">From</p>
                     {wallets.length > 1 ? (
@@ -587,57 +562,6 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
                   </div>
                 )}
 
-                {/* Chain selector */}
-                <div className="mb-5">
-                  <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-2">Network</p>
-                  <div className="relative">
-                    <button
-                      onClick={() => setShowChainDropdown((v) => !v)}
-                      className="w-full flex items-center justify-between bg-zinc-800 border border-zinc-700 hover:bg-zinc-750 rounded-lg px-3 py-2 text-[12px] text-zinc-300 transition-colors"
-                    >
-                      <span className="flex items-center gap-2">
-                        {chain === 'solana' ? (
-                          <><span className="text-purple-400">◆</span> Solana (recommended)</>
-                        ) : (
-                          <><span className="text-blue-400">⬡</span> Base</>
-                        )}
-                      </span>
-                      <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
-                    </button>
-                    <AnimatePresence>
-                      {showChainDropdown && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -4 }}
-                          className="absolute top-full mt-1 left-0 right-0 bg-zinc-800 border border-zinc-700 rounded-lg overflow-hidden z-10 shadow-lg"
-                        >
-                          <button
-                            onClick={() => { setChain('solana'); setShowChainDropdown(false); }}
-                            className={`w-full text-left px-3 py-2 text-[12px] flex items-center gap-2 transition-colors ${chain === 'solana' ? 'text-white bg-zinc-700' : 'text-zinc-300 hover:bg-zinc-700'}`}
-                          >
-                            <span className="text-purple-400">◆</span>
-                            <div>
-                              <div>Solana</div>
-                              <div className="text-[9px] text-zinc-500">USDC · ~30 sec confirmation</div>
-                            </div>
-                          </button>
-                          <button
-                            onClick={() => { setChain('base'); setShowChainDropdown(false); }}
-                            className={`w-full text-left px-3 py-2 text-[12px] flex items-center gap-2 transition-colors ${chain === 'base' ? 'text-white bg-zinc-700' : 'text-zinc-300 hover:bg-zinc-700'}`}
-                          >
-                            <span className="text-blue-400">⬡</span>
-                            <div>
-                              <div>Base</div>
-                              <div className="text-[9px] text-zinc-500">USDC · ~2 min confirmation</div>
-                            </div>
-                          </button>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                </div>
-
                 {/* Error */}
                 {txState === 'error' && (
                   <div className="mb-4 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 space-y-2">
@@ -645,7 +569,7 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
                       <AlertCircle className="h-3.5 w-3.5 text-red-400 shrink-0 mt-0.5" />
                       <p className="text-[11px] text-red-400">{errorMsg}</p>
                     </div>
-                    {walletRejected && chain === 'solana' && (
+                    {walletRejected && (
                       <button
                         onClick={() => {
                           setPayMethod('qr');
@@ -661,76 +585,71 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
                   </div>
                 )}
 
-                {/* Solana: payment method toggle + send/QR */}
-                {chain === 'solana' && (
-                  <div className="space-y-3">
-                    {/* Method toggle */}
-                    {(txState === 'idle' || txState === 'error') && (
-                      <div className="space-y-2">
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => setPayMethod('qr')}
-                            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors border ${
-                              payMethod === 'qr'
-                                ? 'bg-blue-600/20 border-blue-500/50 text-blue-300'
-                                : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-300'
-                            }`}
-                          >
-                            <QrCode className="h-3 w-3" /> QR Code
-                          </button>
-                          <button
-                            onClick={() => setPayMethod('wallet')}
-                            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors border ${
-                              payMethod === 'wallet'
-                                ? 'bg-blue-600/20 border-blue-500/50 text-blue-300'
-                                : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-300'
-                            }`}
-                          >
-                            <Smartphone className="h-3 w-3" /> Wallet
-                          </button>
-                        </div>
-                        {payMethod === 'qr' && (
-                          <p className="text-[10px] text-zinc-500">
-                            Scan with your mobile wallet app — works even if your browser wallet is blocked.
-                          </p>
-                        )}
+                {/* Payment method toggle + send/QR */}
+                <div className="space-y-3">
+                  {/* Method toggle */}
+                  {(txState === 'idle' || txState === 'error') && (
+                    <div className="space-y-2">
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => setPayMethod('qr')}
+                          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors border ${
+                            payMethod === 'qr'
+                              ? 'bg-blue-600/20 border-blue-500/50 text-blue-300'
+                              : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-300'
+                          }`}
+                        >
+                          <QrCode className="h-3 w-3" /> QR Code
+                        </button>
+                        <button
+                          onClick={() => setPayMethod('wallet')}
+                          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors border ${
+                            payMethod === 'wallet'
+                              ? 'bg-blue-600/20 border-blue-500/50 text-blue-300'
+                              : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-300'
+                          }`}
+                        >
+                          <Smartphone className="h-3 w-3" /> Wallet
+                        </button>
                       </div>
-                    )}
+                      {payMethod === 'qr' && (
+                        <p className="text-[10px] text-zinc-500">
+                          Scan with your mobile wallet app — works even if your browser wallet is blocked.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
-                    {/* QR code display (shown while confirming with QR method) */}
-                    {payMethod === 'qr' && txState === 'confirming' && (
-                      <div className="flex flex-col items-center space-y-2">
-                        <div ref={qrRef} className="bg-white rounded-xl p-2" />
-                        <p className="text-[10px] text-zinc-400">Scan with any Solana wallet to pay</p>
-                        <div className="flex items-center gap-1.5">
-                          <Loader2 className="h-3 w-3 animate-spin text-blue-400" />
-                          <p className="text-[10px] text-blue-400">Waiting for payment…</p>
-                        </div>
+                  {/* QR code display (shown while confirming with QR method) */}
+                  {payMethod === 'qr' && txState === 'confirming' && (
+                    <div className="flex flex-col items-center space-y-2">
+                      <div ref={qrRef} className="bg-white rounded-xl p-2" />
+                      <p className="text-[10px] text-zinc-400">Scan with any Solana wallet to pay</p>
+                      <div className="flex items-center gap-1.5">
+                        <Loader2 className="h-3 w-3 animate-spin text-blue-400" />
+                        <p className="text-[10px] text-blue-400">Waiting for payment…</p>
                       </div>
-                    )}
+                    </div>
+                  )}
 
-                    {/* Send button (wallet mode) or Generate QR button */}
-                    {txState !== 'confirming' || payMethod !== 'qr' ? (
-                      <button
-                        onClick={handleSend}
-                        disabled={!isValidAmount || txState === 'building' || txState === 'signing' || txState === 'confirming'}
-                        className="w-full py-2.5 bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-700 disabled:text-zinc-500 text-white disabled:cursor-not-allowed text-[13px] font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
-                      >
-                        {txState === 'building' && <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Creating payment…</>}
-                        {txState === 'signing' && <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Waiting for signature…</>}
-                        {txState === 'confirming' && <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Confirming…</>}
-                        {(txState === 'idle' || txState === 'error') && payMethod === 'wallet' && <>Send ${effectiveAmount > 0 ? effectiveAmount.toFixed(2) : '—'} USDC</>}
-                        {(txState === 'idle' || txState === 'error') && payMethod === 'qr' && <>Generate QR Code</>}
-                      </button>
-                    ) : null}
-                  </div>
-                )}
-
-                {/* Base: manual flow */}
-                {chain === 'base' && <BaseManualFlow amount={effectiveAmount} isValid={isValidAmount} onConfirm={handleBaseManualConfirm} txState={txState} copyToClipboard={copyToClipboard} copied={copied} />}
+                  {/* Send button (wallet mode) or Generate QR button */}
+                  {txState !== 'confirming' || payMethod !== 'qr' ? (
+                    <button
+                      onClick={handleSend}
+                      disabled={!isValidAmount || txState === 'building' || txState === 'signing' || txState === 'confirming'}
+                      className="w-full py-2.5 bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-700 disabled:text-zinc-500 text-white disabled:cursor-not-allowed text-[13px] font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
+                    >
+                      {txState === 'building' && <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Creating payment…</>}
+                      {txState === 'signing' && <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Waiting for signature…</>}
+                      {txState === 'confirming' && <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Confirming…</>}
+                      {(txState === 'idle' || txState === 'error') && payMethod === 'wallet' && <>Send ${effectiveAmount > 0 ? effectiveAmount.toFixed(2) : '—'} USDC</>}
+                      {(txState === 'idle' || txState === 'error') && payMethod === 'qr' && <>Generate QR Code</>}
+                    </button>
+                  ) : null}
+                </div>
 
                 <p className="text-[9px] text-zinc-600 text-center mt-3">
-                  Minimum ${MIN_AMOUNT} USDC · Transfers are non-refundable
+                  Minimum ${MIN_AMOUNT} USDC on Solana · Transfers are non-refundable
                 </p>
               </>
             )}
@@ -738,77 +657,5 @@ export function TopUpModal({ open, onClose, currentBalance, onSuccess }: Props) 
         </>
       )}
     </AnimatePresence>
-  );
-}
-
-function BaseManualFlow({
-  amount,
-  isValid,
-  onConfirm,
-  txState,
-  copyToClipboard,
-  copied,
-}: {
-  amount: number;
-  isValid: boolean;
-  onConfirm: (txHash: string) => void;
-  txState: TxState;
-  copyToClipboard: (text: string) => void;
-  copied: boolean;
-}) {
-  const [manualHash, setManualHash] = useState('');
-  const [step, setStep] = useState<'instructions' | 'confirm'>('instructions');
-
-  if (!isValid) {
-    return (
-      <button disabled className="w-full py-2.5 bg-zinc-700 text-zinc-500 cursor-not-allowed text-[13px] font-medium rounded-lg">
-        Enter amount to continue
-      </button>
-    );
-  }
-
-  if (step === 'instructions') {
-    return (
-      <div className="space-y-3">
-        <div className="bg-zinc-800 rounded-lg p-3 space-y-2">
-          <p className="text-[10px] text-zinc-400">Send exactly <span className="text-white font-mono">{amount.toFixed(2)} USDC</span> to:</p>
-          <div className="flex items-center gap-2">
-            <code className="text-[10px] text-zinc-300 font-mono break-all flex-1">{BASE_DEST}</code>
-            <button onClick={() => copyToClipboard(BASE_DEST)} className="text-zinc-500 hover:text-zinc-300 transition-colors shrink-0">
-              {copied ? <CheckCircle className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}
-            </button>
-          </div>
-          <p className="text-[9px] text-zinc-500">Base network · USDC only</p>
-        </div>
-        <button
-          onClick={() => setStep('confirm')}
-          className="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-medium rounded-lg transition-colors"
-        >
-          I've sent the USDC
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-3">
-      <div>
-        <p className="text-[10px] text-zinc-400 mb-1.5">Paste your transaction hash</p>
-        <input
-          type="text"
-          placeholder="0x..."
-          value={manualHash}
-          onChange={(e) => setManualHash(e.target.value)}
-          className="w-full bg-zinc-800 border border-zinc-700 focus:border-blue-500/50 rounded-lg px-3 py-2 text-[11px] text-white font-mono placeholder:text-zinc-600 outline-none transition-colors"
-        />
-      </div>
-      <button
-        onClick={() => onConfirm(manualHash)}
-        disabled={!manualHash.trim() || txState === 'confirming'}
-        className="w-full py-2.5 bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-700 disabled:text-zinc-500 disabled:cursor-not-allowed text-white text-[13px] font-medium rounded-lg transition-colors flex items-center justify-center gap-2"
-      >
-        {txState === 'confirming' ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Confirming…</> : 'Confirm Top-Up'}
-      </button>
-    </div>
   );
 }

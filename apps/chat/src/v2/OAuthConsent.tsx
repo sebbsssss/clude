@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { usePrivy, useLoginWithEmail } from '@privy-io/react-auth';
 import { CcWordmark } from './atoms';
@@ -6,12 +6,20 @@ import { CcWordmark } from './atoms';
 /**
  * OAuth 2.1 consent screen for the MCP connector (served at /chat/authorize).
  *
- * Claude redirects the browser here (via the server's GET /api/oauth/authorize, which has
+ * The app redirects the browser here (via the server's GET /api/oauth/authorize, which has
  * already validated client_id + redirect_uri). The user signs in with Privy (email OTP or
  * wallet) — no API key — then approves. We hand the Privy access token to
  * POST /api/oauth/authorize/complete, which maps the Privy DID -> owner_wallet and mints a
- * single-use authorization code, then we bounce the browser back to Claude with that code.
+ * single-use authorization code, then we bounce the browser back to the app with that code.
+ *
+ * The page leads with where the access goes.
  */
+interface Requester {
+  name: string | null;
+  destination: string;
+  is_claude: boolean;
+}
+
 export function OAuthConsent() {
   const [params] = useSearchParams();
   const { ready, authenticated, getAccessToken, login } = usePrivy();
@@ -25,8 +33,10 @@ export function OAuthConsent() {
     scope: params.get('scope') ?? 'memory:read memory:write',
     state: params.get('state') ?? '',
   };
-  const invalid = !oauth.client_id || !oauth.redirect_uri || !oauth.code_challenge;
+  const incomplete = !oauth.client_id || !oauth.redirect_uri || !oauth.code_challenge;
 
+  const [requester, setRequester] = useState<Requester | null>(null);
+  const [unknownApp, setUnknownApp] = useState(false);
   const [step, setStep] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -35,6 +45,15 @@ export function OAuthConsent() {
   const [error, setError] = useState<string | null>(null);
 
   const canWrite = oauth.scope.split(' ').includes('memory:write');
+
+  useEffect(() => {
+    if (incomplete) return;
+    const query = new URLSearchParams({ client_id: oauth.client_id, redirect_uri: oauth.redirect_uri });
+    fetch(`/api/oauth/client?${query}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
+      .then(setRequester)
+      .catch(() => setUnknownApp(true));
+  }, [incomplete, oauth.client_id, oauth.redirect_uri]);
 
   const sendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,27 +132,27 @@ export function OAuthConsent() {
             </div>
           )}
           <div className="cc-auth__legal">
-            Clude stores only what you choose to save and keeps it private to your account. It does
-            not read your Claude chat history.
+            Clude stores only what you choose to save and keeps it private to your account.
+            {requester?.is_claude && ' It does not read your Claude chat history.'}
           </div>
         </div>
       </div>
     </div>
   );
 
-  if (invalid) {
+  if (incomplete || unknownApp) {
     return card(
       <div>
         <h2 className="cc-auth__title">Invalid request</h2>
         <p className="cc-auth__desc">
-          This authorization link is missing required parameters. Start the connection again from
-          Claude.
+          This link is incomplete, or we don't know the app behind it. Start the connection again
+          from the app you want to connect.
         </p>
       </div>,
     );
   }
 
-  if (!ready) {
+  if (!ready || !requester) {
     return card(
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--fg-3)' }}>
         <span className="cc-spinner" /> Loading…
@@ -155,10 +174,21 @@ export function OAuthConsent() {
     return card(
       <>
         <div>
-          <h2 className="cc-auth__title">Connect Clude to Claude</h2>
-          <p className="cc-auth__desc">
-            Claude is requesting access to your Clude memory. After you allow, Claude can:
-          </p>
+          <h2 className="cc-auth__title">
+            Connect Clude to {requester.is_claude ? 'Claude' : requester.destination}
+          </h2>
+          {requester.is_claude ? (
+            <p className="cc-auth__desc">
+              Claude is requesting access to your Clude memory. After you allow, Claude can:
+            </p>
+          ) : (
+            <p className="cc-auth__desc">
+              {requester.name ? <>An app that calls itself “{requester.name}”</> : 'An app'} wants
+              access to your Clude memory. Your memories will go
+              to <strong>{requester.destination}</strong>. Only allow this if you started the
+              connection yourself and know this app. After you allow, it can:
+            </p>
+          )}
           <ul style={{ margin: '12px 0', paddingLeft: 18, color: 'var(--fg-2)', fontSize: 13, lineHeight: 1.7 }}>
             <li>Recall memories you've saved (read)</li>
             {canWrite && <li>Save new memories on your behalf (write)</li>}
@@ -193,8 +223,8 @@ export function OAuthConsent() {
         <div>
           <h2 className="cc-auth__title">Sign in to continue</h2>
           <p className="cc-auth__desc">
-            Enter your email to connect Claude to your Clude memory. New here? An account is created
-            automatically.
+            Enter your email to connect {requester.is_claude ? 'Claude' : requester.destination} to
+            your Clude memory. New here? An account is created automatically.
           </p>
         </div>
         <div className="cc-auth__field">

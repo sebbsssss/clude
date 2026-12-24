@@ -236,6 +236,8 @@ export async function rotateRefreshToken(
 
 export interface RegisteredClient {
   clientId: string;
+  /** What the app calls itself. */
+  clientName: string | null;
   redirectUris: string[];
 }
 
@@ -257,15 +259,15 @@ export async function registerClient(params: {
       metadata: params.metadata ?? {},
     });
   if (error) throw new Error(`failed to register client: ${error.message}`);
-  return { clientId, redirectUris: params.redirectUris };
+  return { clientId, clientName: params.clientName ?? null, redirectUris: params.redirectUris };
 }
 
 export async function getClient(clientId: string): Promise<RegisteredClient | null> {
   const { data, error } = await getDb()
     .from('oauth_clients')
-    .select('client_id, redirect_uris')
+    .select('client_id, client_name, redirect_uris')
     .eq('client_id', clientId)
     .maybeSingle();
   if (error || !data) return null;
-  return { clientId: data.client_id, redirectUris: data.redirect_uris ?? [] };
+  return { clientId: data.client_id, clientName: data.client_name ?? null, redirectUris: data.redirect_uris ?? [] };
 }

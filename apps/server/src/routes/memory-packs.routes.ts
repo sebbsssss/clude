@@ -2,35 +2,22 @@ import { Router, Request, Response } from 'express';
 import { getMemoryStats, getRecentMemories, storeMemory } from '@clude/brain/memory';
 import { getDb } from '@clude/shared/core/database';
 import { requirePrivyAuth, optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
-import { optionalOwnership } from '@clude/brain/auth/require-ownership';
+import { requireOwnership } from '@clude/brain/auth/require-ownership';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import { createChildLogger } from '@clude/shared/core/logger';
 
 const log = createChildLogger('memory-packs-routes');
 
-/**
- * Resolve owner scope from request.
- * Priority: req.verifiedWallet (set by requireOwnership/optionalOwnership) > ?wallet= param.
- * DID fallback is handled upstream by ownership middleware.
- */
-function getRequestOwner(req: Request): string | null {
-  if (req.verifiedWallet) return req.verifiedWallet;
-  const wallet = req.query.wallet as string | undefined;
-  if (wallet) return wallet;
-  return null;
-}
-
 export function memoryPacksRoutes(): Router {
   const router = Router();
 
   // Export memory pack (paginated — handles 25K+ memories)
-  router.post('/export', requirePrivyAuth, optionalOwnership, async (req: Request, res: Response) => {
+  router.post('/export', requirePrivyAuth, requireOwnership, async (req: Request, res: Response) => {
     try {
       const { name, description, tags, types } = req.body;
       if (!name) { res.status(400).json({ error: 'name is required' }); return; }
 
-      const owner = getRequestOwner(req);
-      if (!owner) { res.json({ memories: [], memory_count: 0 }); return; }
+      const owner = req.verifiedWallet!;
 
       const db = getDb();
       let allMemories: any[] = [];
@@ -112,7 +99,7 @@ export function memoryPacksRoutes(): Router {
   });
 
   // Import memory pack
-  router.post('/import', requirePrivyAuth, optionalOwnership, async (req: Request, res: Response) => {
+  router.post('/import', requirePrivyAuth, requireOwnership, async (req: Request, res: Response) => {
     try {
       const pack = req.body;
       if (!pack || !Array.isArray(pack.memories)) {
@@ -122,7 +109,7 @@ export function memoryPacksRoutes(): Router {
 
       let imported = 0;
       for (const mem of pack.memories) {
-        const id = await storeMemory({
+        const id = await withOwnerWallet(req.verifiedWallet!, () => storeMemory({
           type: mem.memory_type || 'episodic',
           content: String(mem.content || '').slice(0, 5000),
           summary: String(mem.summary || '').slice(0, 500),
@@ -133,7 +120,7 @@ export function memoryPacksRoutes(): Router {
           source: 'import',
           relatedUser: req.privyUser?.userId || mem.related_user || null,
           metadata: { imported_from: pack.name || 'unknown', original_id: mem.id },
-        });
+        }));
         if (id) imported++;
       }
 
@@ -145,7 +132,7 @@ export function memoryPacksRoutes(): Router {
   });
 
   // Smart export (AI-synthesized context brief)
-  router.post('/smart-export', requirePrivyAuth, optionalOwnership, async (req: Request, res: Response) => {
+  router.post('/smart-export', requirePrivyAuth, requireOwnership, async (req: Request, res: Response) => {
     try {
       const { name, provider } = req.body;
       if (!name) { res.status(400).json({ error: 'name is required' }); return; }
@@ -153,8 +140,7 @@ export function memoryPacksRoutes(): Router {
       const validProviders = ['chatgpt', 'claude', 'gemini'];
       const targetProvider = validProviders.includes(provider) ? provider : 'claude';
 
-      const owner = getRequestOwner(req);
-      if (!owner) { res.status(401).json({ error: 'Authentication required' }); return; }
+      const owner = req.verifiedWallet!;
 
       const openrouterApiKey = process.env.OPENROUTER_API_KEY;
       if (!openrouterApiKey) { res.status(500).json({ error: 'OpenRouter API not configured' }); return; }

@@ -28,6 +28,8 @@ const mockHydrateMemories = vi.fn();
 vi.mock('@clude/brain/memory', () => ({
   recallMemories: (...args: any[]) => mockRecallMemories(...args),
   hydrateMemories: (...args: any[]) => mockHydrateMemories(...args),
+  scopeToOwner: (query: { eq: (column: string, value: unknown) => unknown }) => query.eq('owner_wallet', getContextOwnerWallet()),
+  SCOPE_BOT_OWN: '__BOT_OWN__',
 }));
 
 vi.mock('@clude/brain/features/compound', () => ({

@@ -292,19 +292,19 @@ class ChatAPI {
     return this.fetchJson(`${API_BASE}/api/chat/balance`);
   }
 
-  async createTopupIntent(amountUsdc: number, chain: 'solana' | 'base'): Promise<{
+  async createTopupIntent(amountUsdc: number): Promise<{
     id: string;
     wallet_address: string;
     amount_usdc: number;
     chain: string;
     dest_address: string;
-    reference?: string;
-    solana_pay_url?: string;
+    reference: string;
+    solana_pay_url: string;
     recent_blockhash?: string;
   }> {
     return this.fetchJson(`${API_BASE}/api/chat/topup/intent`, {
       method: 'POST',
-      body: JSON.stringify({ amount_usdc: amountUsdc, chain }),
+      body: JSON.stringify({ amount_usdc: amountUsdc }),
     });
   }
 

@@ -55,6 +55,7 @@ vi.mock('@clude/brain/auth/privy-auth', () => ({
 vi.mock('@clude/brain/auth/require-ownership', () => ({
   requireOwnership: (_req: Request, _res: Response, next: NextFunction) => next(),
   optionalOwnership: (_req: Request, _res: Response, next: NextFunction) => next(),
+  callerOwnsWallet: async (_req: Request, wallet: string) => authedWallet === wallet,
 }));
 
 // ── Table-routed Supabase mock ───────────────────────────────────────────────

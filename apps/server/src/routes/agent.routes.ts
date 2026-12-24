@@ -1,10 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { authenticateAgent, recordAgentInteraction, AgentRegistration } from '@clude/brain/features/agent-tier';
+import { ensureAccountOwner } from '@clude/brain/auth/account-owner';
 import { getAgentTierModifier } from '@clude/brain/character/agent-tier-modifiers';
 import { getCurrentMood } from '@clude/brain/core-ext/price-oracle';
 import { recallMemories, storeMemory, getMemoryStats, scoreImportanceWithLLM, type MemoryType } from '@clude/brain/memory';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 import { getDb } from '@clude/shared/core/database';
+import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import { config } from '@clude/shared/config';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { buildAndGenerate } from '@clude/brain/services/response.service';
@@ -79,18 +81,9 @@ export function agentRoutes(): Router {
       }
 
       const agent = agentReq.agent!;
-      const mood = getCurrentMood();
 
-      // Recall memories for this agent
-      const memories = await recallMemories({
-        relatedUser: agent.agent_id,
-        query,
-        tags: [agent.tier, 'agent'],
-        memoryTypes: ['episodic', 'semantic'],
-        limit: 4,
-      });
-
-      const response = await buildAndGenerate({
+      // Earlier questions of this agent live in its own account (see storeAgentMemory)
+      const response = await withOwnerWallet(await ensureAccountOwner(agent), () => buildAndGenerate({
         message: query,
         context: context ? JSON.stringify(context) : undefined,
         agentModifier: getAgentTierModifier(agent.tier),
@@ -104,7 +97,7 @@ export function agentRoutes(): Router {
           memoryTypes: ['episodic', 'semantic'],
           limit: 4,
         },
-      });
+      }));
 
       // Store interaction memory (async)
       storeAgentMemory(agent, 'query', query, response).catch(err => log.warn({ err }, 'Background agent task failed'));
@@ -213,7 +206,8 @@ export function agentRoutes(): Router {
   });
 
   // ---- Memory as a Service ----
-  // Private memory namespace for each agent, powered by the Cortex.
+  // Private memory namespace for each agent, powered by the Cortex: the same account its key opens
+  // at /api/cortex.
 
   // POST /memory/store — store a memory in agent's namespace
   router.post('/memory/store', async (req: Request, res: Response) => {
@@ -238,7 +232,7 @@ export function agentRoutes(): Router {
         imp = await scoreImportanceWithLLM(`Agent "${agent.agent_name}" memory: "${summary.slice(0, 200)}"`);
       }
 
-      const id = await storeMemory({
+      const id = await withOwnerWallet(await ensureAccountOwner(agent), () => storeMemory({
         type: memoryType,
         content: content.slice(0, 5000),
         summary: summary.slice(0, 500),
@@ -248,7 +242,7 @@ export function agentRoutes(): Router {
         source: typeof source === 'string' ? source.slice(0, 100) : `agent-api:${agent.agent_name}`,
         relatedUser: agent.agent_id,
         metadata: { agentName: agent.agent_name },
-      });
+      }));
 
       recordAgentInteraction(agent.agent_id).catch(err => log.warn({ err }, 'Background agent task failed'));
 
@@ -270,14 +264,14 @@ export function agentRoutes(): Router {
       const agent = agentReq.agent!;
       const { query, tags, memory_types, limit, min_importance } = req.body;
 
-      const memories = await recallMemories({
+      const memories = await withOwnerWallet(await ensureAccountOwner(agent), () => recallMemories({
         query: typeof query === 'string' ? query : undefined,
         tags: Array.isArray(tags) ? tags : undefined,
         memoryTypes: Array.isArray(memory_types) ? memory_types.filter((t: string) => ['episodic', 'semantic', 'procedural', 'self_model'].includes(t)) as MemoryType[] : undefined,
         limit: Math.min(typeof limit === 'number' ? limit : 5, 20),
         minImportance: typeof min_importance === 'number' ? min_importance : undefined,
         relatedUser: agent.agent_id,
-      });
+      }));
 
       recordAgentInteraction(agent.agent_id).catch(err => log.warn({ err }, 'Background agent task failed'));
 
@@ -312,6 +306,7 @@ export function agentRoutes(): Router {
       const { data } = await db
         .from('memories')
         .select('memory_type, importance, decay_factor')
+        .eq('owner_wallet', await ensureAccountOwner(agent))
         .eq('related_user', agent.agent_id)
         .gt('decay_factor', 0.01);
 
@@ -356,7 +351,8 @@ async function storeAgentMemory(
   const description = `Agent "${agent.agent_name}" (${agent.tier}) via ${feature}: "${request.slice(0, 200)}"`;
   const importance = await scoreImportanceWithLLM(description, { tier: agent.tier, feature });
 
-  await storeMemory({
+  // Always in the agent's own account
+  await withOwnerWallet(await ensureAccountOwner(agent), () => storeMemory({
     type: 'episodic',
     content: `Agent "${agent.agent_name}" (${agent.tier}) via ${feature}: "${request.slice(0, 300)}"\nResponse: "${response.slice(0, 300)}"`,
     summary: `${agent.tier} agent ${agent.agent_name}: "${request.slice(0, 100)}"`,
@@ -365,5 +361,5 @@ async function storeAgentMemory(
     source: `agent-api:${feature}`,
     relatedUser: agent.agent_id,
     metadata: { agentName: agent.agent_name, feature },
-  });
+  }));
 }

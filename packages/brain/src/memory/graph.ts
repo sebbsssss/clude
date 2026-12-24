@@ -80,13 +80,11 @@ export async function findOrCreateEntity(
   const normalizedName = name.toLowerCase().trim();
 
   try {
-    // Check if entity exists (by name or alias)
-    const { data: existing } = await db
-      .from('entities')
-      .select('*')
-      .or(`normalized_name.eq.${normalizedName},aliases.cs.{${normalizedName}}`)
-      .limit(1)
-      .single();
+    // Check if entity exists (by name or alias). Two lookups on purpose: a name can be any text, and
+    // the parts of an .or() string cannot.
+    const byName = await db.from('entities').select('*').eq('normalized_name', normalizedName).limit(1).maybeSingle();
+    const existing = byName.data
+      ?? (await db.from('entities').select('*').contains('aliases', [normalizedName]).limit(1).maybeSingle()).data;
 
     if (existing) {
       // Update last_seen and increment mention_count
@@ -203,17 +201,15 @@ export async function getMemoriesByEntity(
     return [];
   }
 
-  const { getOwnerWallet } = require('./memory');
-  const ownerWallet = getOwnerWallet();
-
   const memories = (data || [])
     .map((d: any) => d.memories)
     .filter((m: any) => m !== null)
     .filter((m: any) => m.provider_delegated !== false) // exclude revoked (encryption §7)
-    .filter((m: any) => !opts?.memoryTypes || opts.memoryTypes.includes(m.memory_type))
-    .filter((m: any) => !ownerWallet || m.owner_wallet === ownerWallet);
+    .filter((m: any) => !opts?.memoryTypes || opts.memoryTypes.includes(m.memory_type));
 
-  return memories as Memory[];
+  // Entity rows are shared, so the owner is checked on the memories.
+  const { applyOwnerPostGuard, getOwnerScope } = require('./memory');
+  return applyOwnerPostGuard(memories, getOwnerScope()).kept as Memory[];
 }
 
 /**
@@ -384,7 +380,7 @@ export async function extractAndLinkEntities(
       // Calculate salience based on position and frequency
       const firstPos = combined.toLowerCase().indexOf(name.toLowerCase());
       const positionScore = firstPos < 100 ? 0.8 : firstPos < 300 ? 0.6 : 0.4;
-      const frequency = (combined.toLowerCase().match(new RegExp(name.toLowerCase(), 'g')) || []).length;
+      const frequency = combined.toLowerCase().split(name.toLowerCase()).length - 1;
       const frequencyScore = Math.min(frequency * 0.1, 0.3);
       const salience = Math.min(1, positionScore + frequencyScore);
 
@@ -423,108 +419,6 @@ export async function extractAndLinkEntities(
 // ---- GRAPH QUERIES ---- //
 
 /**
- * Get the full knowledge graph for visualization.
- * Returns nodes (entities + optionally memories) and edges.
- */
-export async function getKnowledgeGraph(opts?: {
-  entityTypes?: EntityType[];
-  minMentions?: number;
-  includeMemories?: boolean;
-  limit?: number;
-}): Promise<{
-  nodes: Array<{ id: string; type: string; label: string; size: number }>;
-  edges: Array<{ source: string; target: string; type: string; weight: number }>;
-}> {
-  const db = getDb();
-  const limit = opts?.limit || 100;
-
-  // Get entities
-  let entityQuery = db
-    .from('entities')
-    .select('id, entity_type, name, mention_count')
-    .gte('mention_count', opts?.minMentions || 1)
-    .order('mention_count', { ascending: false })
-    .limit(limit);
-
-  if (opts?.entityTypes) {
-    entityQuery = entityQuery.in('entity_type', opts.entityTypes);
-  }
-
-  const { data: entities } = await entityQuery;
-
-  const nodes: Array<{ id: string; type: string; label: string; size: number }> = [];
-  const edges: Array<{ source: string; target: string; type: string; weight: number }> = [];
-
-  // Add entity nodes
-  for (const e of entities || []) {
-    nodes.push({
-      id: `entity-${e.id}`,
-      type: e.entity_type,
-      label: e.name,
-      size: Math.log2(e.mention_count + 1) * 10 + 5,
-    });
-  }
-
-  // Get entity relations
-  const entityIds = (entities || []).map(e => e.id);
-  if (entityIds.length > 0) {
-    const { data: relations } = await db
-      .from('entity_relations')
-      .select('source_entity_id, target_entity_id, relation_type, strength')
-      .in('source_entity_id', entityIds)
-      .in('target_entity_id', entityIds);
-
-    for (const r of relations || []) {
-      edges.push({
-        source: `entity-${r.source_entity_id}`,
-        target: `entity-${r.target_entity_id}`,
-        type: r.relation_type,
-        weight: r.strength,
-      });
-    }
-  }
-
-  // Optionally include memories
-  if (opts?.includeMemories && entityIds.length > 0) {
-    const { data: mentions } = await db
-      .from('entity_mentions')
-      .select(`
-        entity_id,
-        memory_id,
-        salience,
-        memories (id, memory_type, summary, importance)
-      `)
-      .in('entity_id', entityIds)
-      .gte('salience', 0.3)
-      .limit(limit * 2);
-
-    const seenMemories = new Set<number>();
-    for (const m of mentions || []) {
-      // Supabase returns joined record as object (not array) for single relations
-      const mem = m.memories as unknown as { id: number; memory_type: string; summary: string; importance: number } | null;
-      if (mem && !seenMemories.has(m.memory_id)) {
-        nodes.push({
-          id: `memory-${m.memory_id}`,
-          type: `memory-${mem.memory_type}`,
-          label: mem.summary.slice(0, 50),
-          size: mem.importance * 15 + 3,
-        });
-        seenMemories.add(m.memory_id);
-      }
-
-      edges.push({
-        source: `entity-${m.entity_id}`,
-        target: `memory-${m.memory_id}`,
-        type: 'mentioned_in',
-        weight: m.salience,
-      });
-    }
-  }
-
-  return { nodes, edges };
-}
-
-/**
  * Find entities similar to a query using vector search.
  */
 export async function findSimilarEntities(
@@ -559,41 +453,4 @@ export async function findSimilarEntities(
     .in('id', ids);
 
   return (entities || []) as Entity[];
-}
-
-// ---- STATS ---- //
-
-export async function getGraphStats(): Promise<{
-  entityCount: number;
-  relationCount: number;
-  mentionCount: number;
-  topEntities: Array<{ name: string; type: string; mentions: number }>;
-}> {
-  const db = getDb();
-
-  const [
-    { count: entityCount },
-    { count: relationCount },
-    { count: mentionCount },
-    { data: topEntities },
-  ] = await Promise.all([
-    db.from('entities').select('*', { count: 'exact', head: true }),
-    db.from('entity_relations').select('*', { count: 'exact', head: true }),
-    db.from('entity_mentions').select('*', { count: 'exact', head: true }),
-    db.from('entities')
-      .select('name, entity_type, mention_count')
-      .order('mention_count', { ascending: false })
-      .limit(10),
-  ]);
-
-  return {
-    entityCount: entityCount || 0,
-    relationCount: relationCount || 0,
-    mentionCount: mentionCount || 0,
-    topEntities: (topEntities || []).map((e: any) => ({
-      name: e.name,
-      type: e.entity_type,
-      mentions: e.mention_count,
-    })),
-  };
 }

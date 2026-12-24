@@ -62,6 +62,11 @@ function setCache(did: string, wallets: string[]) {
   cache.set(did, { wallets, ts: Date.now() });
 }
 
+/** The identity token counts for the signed-in user only. */
+function assertSameUser(user: User, did: string): void {
+  if (user.id !== did) throw new Error('Identity token belongs to a different user');
+}
+
 /** Extract Solana wallet addresses from a Privy user's linked accounts. */
 function extractSolanaWallets(user: User): string[] {
   const wallets: string[] = [];
@@ -147,6 +152,7 @@ export async function resolveWalletsForDid(did: string, idToken?: string): Promi
     if (idToken) {
       try {
         const user = await client.users().get({ id_token: idToken });
+        assertSameUser(user, did);
         const wallets = extractSolanaWallets(user);
         setCache(did, wallets);
         return wallets;
@@ -166,12 +172,20 @@ export async function resolveWalletsForDid(did: string, idToken?: string): Promi
   }
 }
 
+/** How old a stored answer may be before a "no" is checked with Privy once more. */
+const RECHECK_AFTER_MS = 15 * 1000;
+
 /**
  * Check whether a specific wallet address belongs to the given Privy user.
  */
 export async function didOwnsWallet(did: string, wallet: string, idToken?: string): Promise<boolean> {
-  const wallets = await resolveWalletsForDid(did, idToken);
-  return wallets.includes(wallet);
+  if ((await resolveWalletsForDid(did, idToken)).includes(wallet)) return true;
+
+  // The answer may have been stored before the person linked this wallet.
+  const answeredAt = cache.get(did)?.ts ?? Date.now();
+  if (Date.now() - answeredAt < RECHECK_AFTER_MS) return false;
+  cache.delete(did);
+  return (await resolveWalletsForDid(did, idToken)).includes(wallet);
 }
 
 /**
@@ -196,6 +210,7 @@ export async function resolveEmailForDid(did: string, idToken?: string): Promise
     if (idToken) {
       try {
         user = await client.users().get({ id_token: idToken });
+        assertSameUser(user, did);
       } catch (err: any) {
         log.warn({ err: err.message, did }, 'Identity token parse failed (email), falling back to API');
         user = await client.users()._get(did);
@@ -210,44 +225,6 @@ export async function resolveEmailForDid(did: string, idToken?: string): Promise
     log.warn({ err: err.message, did }, 'Failed to resolve email from Privy');
     return null;
   }
-}
-
-/**
- * Find or create a Privy user by email address.
- *
- * Idempotent: tries lookup first via getByEmailAddress, falls back to create
- * when the email is not yet registered. Returns the Privy DID.
- *
- * @throws if Privy is not configured or the API call fails
- */
-export async function findOrCreatePrivyUserByEmail(email: string): Promise<string> {
-  const client = getPrivyClient();
-  if (!client) {
-    throw new Error('Privy not configured (missing PRIVY_APP_ID or PRIVY_APP_SECRET)');
-  }
-
-  // Lookup first — this makes the function idempotent
-  try {
-    const user = await client.users().getByEmailAddress({ address: email });
-    if (user?.id) return user.id;
-  } catch (err: any) {
-    const status = err?.status ?? err?.statusCode;
-    if (status !== 404) {
-      throw err;
-    }
-    // 404 = not found, fall through to create
-  }
-
-  // Create new user
-  const user = await client.users().create({
-    linked_accounts: [{ type: 'email', address: email }],
-  });
-
-  if (!user?.id) {
-    throw new Error('Privy user creation returned no DID');
-  }
-
-  return user.id;
 }
 
 /**

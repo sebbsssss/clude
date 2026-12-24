@@ -73,6 +73,7 @@ vi.mock('@clude/brain/auth/require-ownership', () => ({
     (req as Request & { verifiedWallet?: string }).verifiedWallet = authedWallet;
     next();
   },
+  callerOwnsWallet: async (_req: Request, wallet: string) => authedWallet === wallet,
 }));
 
 // ── Supabase mock: programmable per-call ──
@@ -384,6 +385,8 @@ describe('GET /v1/packs/:id/preview', () => {
       ],
     });
   }
+
+  beforeEach(() => { authedWallet = 'wallet-1'; });
 
   it('returns revealed memories + valid inclusion proofs', async () => {
     seedPreviewQueries();
