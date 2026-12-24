@@ -23,6 +23,11 @@ describe('whose memory it is', () => {
     expect(() => readSearch({ query: 'x', user: 'u1' })).toThrow('Unknown field: user');
     expect(() => readList({})).toThrow(/Say whose memory/);
   });
+
+  it('names mistyped fields, but does not send back a novel', () => {
+    const fields = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`field_${i}`, 1]));
+    expect(() => readSearch({ query: 'x', user_id: 'u1', ...fields })).toThrow(/^Unknown field: field_0, field_1, .{1,190}$/);
+  });
 });
 
 describe('a conversation', () => {
@@ -36,12 +41,38 @@ describe('a conversation', () => {
         { role: 'assistant', content: null, tool_calls: [{ id: '1' }] },
         { role: 'tool', content: '{"ok":true}', tool_call_id: '1' },
         { role: 'assistant', content: [{ type: 'thinking', thinking: 'hm' }, { type: 'text', text: 'Noted' }] },
+        { role: 'assistant', content: [{ type: 'reasoning', text: 'hm' }] },
+        { role: 'assistant', content: null, refusal: 'No' },
+        { role: 'assistant', tool_calls: [{ id: '2' }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: '2', content: 'ok' }] },
+        { role: 'user', content: [{ text: 'Bye' }] },
       ],
     });
     expect(conversation).toEqual([
       { role: 'user', content: 'I like tea\nand jam', name: 'Mia' },
       { role: 'assistant', content: 'Noted' },
+      { role: 'user', content: 'Bye' },
     ]);
+  });
+
+  it.each([
+    ['a mistyped field', { role: 'user', contents: 'I like tea' }, 'messages[0].content must be a text or a list of parts'],
+    ['the form of Gemini', { role: 'user', parts: [{ text: 'I like tea' }] }, 'messages[0].content must be a text or a list of parts'],
+    ['nothing at all', { role: 'user', content: null }, 'messages[0].content must be a text or a list of parts'],
+    ['an assistant who says and does nothing', { role: 'assistant' }, 'messages[0].content must be a text or a list of parts'],
+    ['a mistyped part', { role: 'user', content: [{ type: 'txt', text: 'I like tea' }] }, 'messages[0].content[0].type "txt" is not known. The type of a text is "text"'],
+    ['a part without its text', { role: 'user', content: [{ type: 'image_url' }, { type: 'text', value: 'I like tea' }] }, 'messages[0].content[1] needs a "text"'],
+    ['plain texts as parts', { role: 'user', content: ['I like tea'] }, 'messages[0].content[0] must be an object such as { "type": "text", "text": "Hello" }'],
+  ])('is not taken for silence when it holds %s', (_what, message, reason) => {
+    expect(() => add({ messages: [message] })).toThrow(reason);
+  });
+
+  it('is refused at once when it is absurdly long, because the whole server would wait', () => {
+    const start = performance.now();
+    const many = Array(500_000).fill(1);
+    expect(() => add({ messages: many })).toThrow('messages must be a text or a list of 1 to 200 messages');
+    expect(() => add({ messages: [{ role: 'user', content: many }] })).toThrow(/^messages\[0\]\.content\[0\]/);
+    expect(performance.now() - start).toBeLessThan(500);
   });
 
   it('can be a plain text, loses what cannot be stored, and may hold nothing to read', () => {

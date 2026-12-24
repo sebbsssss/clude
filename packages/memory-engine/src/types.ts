@@ -104,10 +104,14 @@ export interface FactRequest {
   about: 'person' | 'agent';
   /** Extra rules from the customer about what matters to their app. */
   instructions?: string;
+  /** Fires when the caller will not wait any longer. */
+  signal?: AbortSignal;
+  /** Told what each answer of the model used, also when the answer turns out to be useless. */
+  onTokens?: (used: TokenUsage) => void;
 }
 
 /** Reads a conversation and proposes what to change. The one place where a model is asked. */
-export type FindFacts = (request: FactRequest) => Promise<{ changes: ProposedChange[]; usage: TokenUsage }>;
+export type FindFacts = (request: FactRequest) => Promise<ProposedChange[]>;
 
 export interface SearchRequest {
   owner: Owner;
@@ -127,7 +131,11 @@ export interface ListRequest {
 
 /** Where memories live. Every call names the customer's account first. */
 export interface MemoryStore {
-  /** The newest memories, or with `near` the closest to these vectors. `more`: there are more than `max`. */
+  /**
+   * What an add for `owner` may look at and change: everything about the person, narrowed down by
+   * the other names given, or without a person only what has exactly the same names. The newest, or
+   * with `near` the closest to these vectors. `more`: there are more than `max`.
+   */
   known(account: string, owner: Owner, max: number, near?: number[][]): Promise<{ more: boolean; memories: KnownMemory[] }>;
   apply(account: string, owner: Owner, changes: WrittenChange[]): Promise<AppliedChange[]>;
   search(account: string, request: SearchRequest): Promise<ScoredMemory[]>;

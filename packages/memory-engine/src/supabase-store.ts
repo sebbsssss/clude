@@ -96,14 +96,7 @@ export function supabaseStore(client: RpcClient): MemoryStore {
     async known(account, owner, max, near) {
       const rows = await call(
         'platform_known',
-        {
-          p_account: account,
-          p_user: owner.userId,
-          p_agent: owner.agentId,
-          p_app: owner.appId,
-          p_max: max,
-          p_near: near ?? null,
-        },
+        { p_account: account, ...names(owner), p_max: max, p_near: near ?? null },
         z.array(knownRow),
       );
       return {

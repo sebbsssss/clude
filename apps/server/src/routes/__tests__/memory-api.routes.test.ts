@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryError } from '@clude/memory-engine';
-import type { Memory } from '@clude/memory-engine';
+import type { AddRequest, Memory } from '@clude/memory-engine';
 import type { Caller } from '../../lib/memory-api/accounts';
 
 const { accounts, engine, setUp } = vi.hoisted(() => ({
@@ -81,7 +81,10 @@ describe('what is counted', () => {
   const add = () => send('post', '/memories', { user_id: 'u1', messages: 'I like tea' });
 
   it('counts an add, shows what is left and records the real cost', async () => {
-    engine.add.mockResolvedValue({ changes: [{ event: 'ADD', id: memory.id, memory: 'Likes tea', previousMemory: null, eventDate: null }], usage });
+    engine.add.mockImplementation(async (_account: string, { onTokens }: AddRequest) => {
+      onTokens?.(usage);
+      return [{ event: 'ADD', id: memory.id, memory: 'Likes tea', previousMemory: null, eventDate: null }];
+    });
     const res = await add();
     expect(res.body).toEqual({ results: [{ id: memory.id, event: 'ADD', memory: 'Likes tea', previous_memory: null, event_date: null }] });
     expect(accounts.openWithKey).toHaveBeenCalledWith(hashKey(key), 'add');
@@ -103,6 +106,16 @@ describe('what is counted', () => {
     expect(res.body.error).not.toContain('secret detail');
     expect(accounts.giveBack).toHaveBeenCalledTimes(givenBack ? 1 : 0);
     expect(res.headers['clude-monthly-remaining']).toBe(givenBack ? '96' : '95');
+  });
+
+  it('records the cost of an add that failed after the model had answered', async () => {
+    accounts.countTokens.mockRejectedValue(new Error('down')); // which is no reason to fail either
+    engine.add.mockImplementation(async (_account: string, { onTokens }: AddRequest) => {
+      onTokens?.(usage);
+      throw new MemoryError('too_long', 'Split it');
+    });
+    expect((await add()).status).toBe(422);
+    expect(accounts.countTokens).toHaveBeenCalledWith(caller, usage);
   });
 
   it('gives back what was refused at the door, also when giving back fails', async () => {
@@ -128,6 +141,14 @@ describe('what is counted', () => {
     await send('patch', `/memories/${memory.id}`, { memory: 'Likes tea a lot' });
     await send('patch', `/memories/${memory.id}`, { metadata: {} });
     expect(accounts.openWithKey.mock.calls.map(([, kind]) => kind)).toEqual(['add', null]);
+
+    // The text is there already: found out only after its vector was made and paid for.
+    engine.update.mockRejectedValue(new MemoryError('duplicate', 'There is a memory with this text'));
+    expect((await send('patch', `/memories/${memory.id}`, { memory: 'x' })).status).toBe(409);
+    expect(accounts.giveBack).not.toHaveBeenCalled();
+    engine.update.mockResolvedValue(null);
+    expect((await send('patch', `/memories/${memory.id}`, { memory: 'x' })).status).toBe(404);
+    expect(accounts.giveBack).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -175,5 +196,12 @@ describe('the calls', () => {
     const raw = (body: string) => request(api()).post('/api/v1/memories').set('Authorization', `Bearer ${key}`).send(body);
     expect((await raw('{oops')).body).toEqual({ error: 'The body is not valid JSON', code: 'invalid_request' });
     expect((await raw(JSON.stringify({ messages: 'x'.repeat(1_100_000) }))).status).toBe(413);
+  });
+
+  it('call it a mistake of the caller when a request cannot be read at all', async () => {
+    const zipped = await request(api()).post('/api/v1/memories').set({ Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }).send('no gzip');
+    for (const res of [zipped, await send('get', '/memories/%E0%A4%A')]) {
+      expect([res.status, res.body]).toEqual([400, { error: 'The request could not be read', code: 'invalid_request' }]);
+    }
   });
 });

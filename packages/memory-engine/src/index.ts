@@ -1,5 +1,5 @@
 export { MemoryEngine } from './engine';
-export type { AddRequest, AddResult, EngineOptions } from './engine';
+export type { AddRequest, EngineOptions } from './engine';
 export { MemoryError } from './errors';
 export type { MemoryErrorCode } from './errors';
 export { claudeFacts, DEFAULT_MODEL } from './claude';
@@ -8,6 +8,6 @@ export { supabaseStore } from './supabase-store';
 export type { RpcClient } from './supabase-store';
 export { buildInstructions, buildMaterial } from './instructions';
 export { checkChanges, cleanDate } from './check-changes';
-export { storable } from './text';
+export { cut, storable } from './text';
 export { VECTOR_SIZE } from './types';
 export type * from './types';

@@ -23,9 +23,11 @@ const results = [];
 async function ask(testCase) {
   const known = (testCase.known ?? []).map(([memory], i) => ({ id: `m${i + 1}`, memory, eventDate: null }));
   const conversation = testCase.says.map((said, i) => (typeof said === 'string' ? { role: i % 2 ? 'assistant' : 'user', content: said } : said));
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const onTokens = (used) => { for (const kind in used) usage[kind] += used[kind]; };
   const begin = performance.now();
   try {
-    const { changes: proposed, usage } = await findFacts({ conversation, known, day: DAY, about: testCase.about ?? 'person', instructions: testCase.rules });
+    const proposed = await findFacts({ conversation, known, day: DAY, about: testCase.about ?? 'person', instructions: testCase.rules, onTokens });
     const changes = checkChanges(proposed, known);
     results.push({ testCase, changes, usage, seconds: (performance.now() - begin) / 1000, ...grade(testCase, changes) });
   } catch (err) {

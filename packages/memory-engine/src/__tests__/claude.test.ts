@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { claudeFacts } from '../claude';
 import type { FactRequest } from '../types';
@@ -15,7 +15,7 @@ const Sent = z.object({
 
 /** A stand-in for the Claude API that gives the next prepared answer to each request. */
 let server: Server | undefined;
-async function standIn(answers: { status?: number; body: unknown }[]) {
+async function standIn(answers: { status?: number; body: unknown; after?: number }[]) {
   const requests: z.infer<typeof Sent>[] = [];
   server = createServer((req, res) => {
     let raw = '';
@@ -23,8 +23,10 @@ async function standIn(answers: { status?: number; body: unknown }[]) {
     req.on('end', () => {
       requests.push(Sent.parse(JSON.parse(raw)));
       const answer = answers[Math.min(requests.length, answers.length) - 1];
-      res.writeHead(answer.status ?? 200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(answer.body));
+      setTimeout(() => {
+        res.writeHead(answer.status ?? 200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(answer.body));
+      }, answer.after ?? 0);
     });
   });
   await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve));
@@ -49,7 +51,9 @@ describe('claudeFacts', () => {
   it('asks in the documented form and reads the answer after the thinking', async () => {
     const changes = [{ action: 'replace', number: 1, memory: 'Lives in Lisbon', date: '2026-12-23' }];
     const { find, requests } = await standIn([{ body: message(JSON.stringify({ changes })) }]);
-    await expect(find(request)).resolves.toEqual({ changes, usage: { inputTokens: 910, outputTokens: 50 } });
+    const onTokens = vi.fn();
+    await expect(find({ ...request, onTokens })).resolves.toEqual(changes);
+    expect(onTokens.mock.calls).toEqual([[{ inputTokens: 910, outputTokens: 50 }]]);
 
     const [sent] = requests;
     expect(sent.model).toBe('claude-haiku-5-5');
@@ -82,8 +86,18 @@ describe('claudeFacts', () => {
       { body: message('{"changes":[{"action":"destroy"}]}') },
       { body: message('{"changes":[]}') },
     ]);
-    await expect(find(request)).resolves.toEqual({ changes: [], usage: { inputTokens: 1820, outputTokens: 100 } });
+    const onTokens = vi.fn();
+    await expect(find({ ...request, onTokens })).resolves.toEqual([]);
     expect(requests).toHaveLength(2);
+    expect(onTokens).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops a slow model when the time is up, and does not ask again', async () => {
+    const { find, requests } = await standIn([{ body: message('{"changes":[]}'), after: 1_000 }]);
+    const start = performance.now();
+    await expect(find({ ...request, signal: AbortSignal.timeout(100) })).rejects.toMatchObject({ code: 'unavailable' });
+    expect(performance.now() - start).toBeLessThan(900);
+    expect(requests).toHaveLength(1);
   });
 
   it('gives up with a clear error when no usable answer comes', async () => {
@@ -92,12 +106,14 @@ describe('claudeFacts', () => {
     expect(requests).toHaveLength(2);
   });
 
-  it('tells a refusal and a cut-off answer apart from an outage', async () => {
+  it('tells a refusal and a cut-off answer apart from an outage, and counts them', async () => {
+    const onTokens = vi.fn();
     const refused = await standIn([{ body: message(null, 'refusal') }]);
-    await expect(refused.find(request)).rejects.toMatchObject({ code: 'declined' });
+    await expect(refused.find({ ...request, onTokens })).rejects.toMatchObject({ code: 'declined' });
     server?.close();
     const cut = await standIn([{ body: message('{"changes":[{"act', 'max_tokens') }]);
-    await expect(cut.find(request)).rejects.toMatchObject({ code: 'too_long' });
+    await expect(cut.find({ ...request, onTokens })).rejects.toMatchObject({ code: 'too_long' });
+    expect(onTokens).toHaveBeenCalledTimes(2);
     server?.close();
     const wrongKey = await standIn([{ status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } }]);
     await expect(wrongKey.find(request)).rejects.toMatchObject({ code: 'unavailable' });

@@ -97,6 +97,37 @@ describe.skipIf(!url || !serviceKey)('the store on a real database', () => {
     expect(await store.search(ours, { ...looks, owner: owner({ userId: 'alice', agentId: 'support' }) })).toHaveLength(1);
   });
 
+  it('keeps what an add may look at and change apart, by run and by agent', async () => {
+    const texts = async (names: Partial<Owner>) => (await store.known(ours, owner(names), 10)).memories.map((m) => m.memory).sort();
+    const told = async (names: Partial<Owner>, memory: string) => (await store.apply(ours, owner(names), [add(memory, { embedding: axis(5) })]))[0].id;
+
+    // Visitors without a name: nothing but the run tells them apart, so every name has to match.
+    const first = await told({ agentId: 'shop', runId: 'r1' }, 'Lives in Berlin');
+    await told({ agentId: 'shop' }, 'Answers in Spanish');
+    expect(await texts({ agentId: 'shop', runId: 'r1' })).toEqual(['Lives in Berlin']);
+    expect(await texts({ agentId: 'shop', runId: 'r2' })).toEqual([]);
+    expect(await texts({ runId: 'r1' })).toEqual([]);
+    expect(await texts({ agentId: 'shop' })).toEqual(['Answers in Spanish']);
+    expect((await store.known(ours, owner({ agentId: 'shop', runId: 'r2' }), 10, [axis(5)])).memories).toEqual([]);
+    const moved = { op: 'replace' as const, id: first, seen: 'Lives in Berlin', memory: 'Lives in Lisbon', eventDate: null, metadata: {}, embedding: null };
+    for (const other of [{ agentId: 'shop', runId: 'r2' }, { agentId: 'shop' }, { userId: 'dora', agentId: 'shop', runId: 'r1' }]) {
+      expect(await store.apply(ours, owner(other), [{ op: 'forget', id: first }])).toEqual([]);
+      expect(await store.apply(ours, owner(other), [moved])).toMatchObject([{ event: 'ADD' }]);
+    }
+    expect(await store.get(ours, first)).toMatchObject({ memory: 'Lives in Berlin' });
+
+    // One person: everything about them, narrowed down by the other names given.
+    const support = await told({ userId: 'dora', agentId: 'support' }, 'Allergic to nuts');
+    await told({ userId: 'dora', runId: 'r7' }, 'Has a cat');
+    expect(await texts({ userId: 'dora' })).toEqual(['Allergic to nuts', 'Has a cat', 'Lives in Lisbon']);
+    expect(await texts({ userId: 'dora', runId: 'r7' })).toEqual(['Has a cat']);
+    expect(await store.apply(ours, owner({ userId: 'dora', runId: 'r7' }), [{ op: 'forget', id: support }])).toEqual([]);
+    const nuts = { ...moved, id: support, seen: 'Allergic to nuts', memory: 'No longer allergic to nuts' };
+    expect(await store.apply(ours, owner({ userId: 'dora' }), [nuts])).toMatchObject([{ event: 'UPDATE' }]);
+    expect(await store.get(ours, support)).toMatchObject({ memory: 'No longer allergic to nuts', agentId: 'support' }); // stays where it was
+    for (const names of [{ userId: 'dora' }, { agentId: 'shop' }]) await store.deleteAll(ours, owner(names));
+  });
+
   it('ranks by meaning, and lifts the memory that holds the rare word of the question', async () => {
     const who = owner({ userId: 'ranking' });
     await store.apply(ours, who, [

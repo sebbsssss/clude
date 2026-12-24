@@ -52,7 +52,7 @@ export function memoryRoutes(open: Open): Router {
         try {
           res.json(await work(caller, req));
         } catch (err) {
-          if (takes && !isModelsWorkDone(err)) {
+          if (takes && !isPaidFor(err)) {
             await giveBack(caller, takes).then(
               () => showAllowance(res, caller, caller.used - 1),
               (failure) => log.error({ err: failure, account: caller.accountId, kind: takes }, 'Could not give back a call'),
@@ -73,10 +73,12 @@ export function memoryRoutes(open: Open): Router {
     const add = readAdd(req.body);
     if (caller.memoriesStored >= caller.maxMemories) throw storageFull();
     if (add.conversation.length === 0) return { results: [] };
-    const { changes, usage } = await memoryEngine().add(caller.accountId, add);
-    if (usage.inputTokens > 0) {
-      countTokens(caller, usage).catch((err) => log.error({ err, account: caller.accountId }, 'Could not count tokens'));
-    }
+    const changes = await memoryEngine().add(caller.accountId, {
+      ...add,
+      onTokens: (used) => {
+        countTokens(caller, used).catch((err) => log.error({ err, account: caller.accountId }, 'Could not count tokens'));
+      },
+    });
     return {
       results: changes.map((c) => ({
         id: c.id,
@@ -166,9 +168,9 @@ function shown(m: Memory): Record<string, unknown> {
   };
 }
 
-/** The model has read the conversation and we have paid for it, whatever happened after. */
-function isModelsWorkDone(err: unknown): boolean {
-  return err instanceof MemoryError && ['declined', 'too_long', 'storage_full'].includes(err.code);
+/** The model or the vector service has done its work and we have paid for it, whatever happened after. */
+function isPaidFor(err: unknown): boolean {
+  return err instanceof MemoryError && ['declined', 'too_long', 'storage_full', 'duplicate'].includes(err.code);
 }
 
 function showAllowance(res: Response, caller: Caller, used: number): void {

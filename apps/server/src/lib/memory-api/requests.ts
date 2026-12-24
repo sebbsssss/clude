@@ -3,7 +3,7 @@
  * must never turn into a search or a delete for somebody else.
  */
 import { z } from 'zod';
-import { cleanDate, storable } from '@clude/memory-engine';
+import { cleanDate, cut, storable } from '@clude/memory-engine';
 import type { Message, Metadata, Owner } from '@clude/memory-engine';
 import { ApiError } from './api-error.js';
 
@@ -57,9 +57,13 @@ function ownerOf(value: Ids): Owner {
     runId: value.run_id ?? '',
   };
   if (Object.values(owner).every((name) => name === '')) {
-    throw new ApiError(400, 'invalid_request', 'Say whose memory this is: send at least one of user_id, agent_id, app_id or run_id');
+    throw refused('Say whose memory this is: send at least one of user_id, agent_id, app_id or run_id');
   }
   return owner;
+}
+
+function refused(problem: string): ApiError {
+  return new ApiError(400, 'invalid_request', problem);
 }
 
 function check<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -68,20 +72,19 @@ function check<T>(schema: z.ZodType<T>, value: unknown): T {
   const [issue] = result.error.issues;
   const path = issue.path.reduce<string>((at, key) => (typeof key === 'number' ? `${at}[${key}]` : at ? `${at}.${String(key)}` : String(key)), '');
   const problem =
-    issue.code === 'unrecognized_keys' ? `Unknown field: ${issue.keys.join(', ')}`
+    issue.code === 'unrecognized_keys' ? `Unknown field: ${cut(issue.keys.join(', '), 200)}`
     : path === '' ? 'Send a JSON object'
     : `${path} ${issue.message}`;
-  throw new ApiError(400, 'invalid_request', problem);
+  throw refused(problem);
 }
 
 // ── Adding ───────────────────────────────────────────────────────────────────────────────────────
 
 /** Chat messages as OpenAI and Anthropic write them. Their extra fields are allowed and not used. */
-const part = z.object({ type: z.string(), text: z.string().optional() });
-const message = z.object(
+const message = z.looseObject(
   {
     role: z.string('must be a text such as "user" or "assistant"'),
-    content: z.union([z.string(), z.array(part), z.null(), z.undefined()], 'must be a text or a list of parts'),
+    content: z.unknown(),
     name: z.string('must be a text').max(100, 'must have at most 100 characters').nullish(),
   },
   'must be an object with "role" and "content"',
@@ -91,7 +94,8 @@ const MESSAGES_RULE = `must be a text or a list of 1 to ${MAX_MESSAGES} messages
 const addBody = z.strictObject({
   messages: z.preprocess(
     (v) => (typeof v === 'string' ? [{ role: 'user', content: v }] : v),
-    z.array(message, MESSAGES_RULE).min(1, MESSAGES_RULE).max(MAX_MESSAGES, MESSAGES_RULE),
+    // The length first. Looking into half a million entries would keep the server from doing anything else.
+    z.array(z.unknown(), MESSAGES_RULE).min(1, MESSAGES_RULE).max(MAX_MESSAGES, MESSAGES_RULE).pipe(z.array(message)),
   ),
   ...ids,
   metadata: metadata.optional(),
@@ -103,6 +107,38 @@ const addBody = z.strictObject({
 /** Who only instructs the model or answers for a tool. What they say is not about the person. */
 const NOT_A_SPEAKER = ['system', 'developer', 'tool', 'function'];
 const TEXT_PARTS = ['text', 'input_text', 'output_text'];
+/** Has a text too, but one that the model kept to itself. */
+const THOUGHTS = ['reasoning', 'reasoning_text', 'thinking'];
+const part = z.looseObject({ type: z.string().optional(), text: z.string().optional() });
+/** What an assistant's message can consist of instead of words. */
+const WORDLESS = ['tool_calls', 'function_call', 'refusal', 'audio'];
+
+/**
+ * What was said in one message. Pictures, tool calls and the like hold no words and are skipped. But
+ * a message we cannot read is refused: otherwise a typing mistake would look like small talk.
+ */
+function wordsIn(sent: z.infer<typeof message>, at: string): string {
+  const { content } = sent;
+  if (typeof content === 'string') return content;
+  if (sent.role === 'assistant' && (content === null || (content === undefined && WORDLESS.some((field) => sent[field])))) return '';
+  if (!Array.isArray(content)) throw refused(`${at}.content must be a text or a list of parts`);
+
+  const words: string[] = [];
+  let unknown: string | undefined;
+  for (const [i, raw] of content.entries()) {
+    const read = part.safeParse(raw);
+    if (!read.success) throw refused(`${at}.content[${i}] must be an object such as { "type": "text", "text": "Hello" }`);
+    const { type = 'text', text: said } = read.data;
+    if (TEXT_PARTS.includes(type)) {
+      if (said === undefined) throw refused(`${at}.content[${i}] needs a "text"`);
+      words.push(said);
+    } else if (said !== undefined && !THOUGHTS.includes(type)) {
+      unknown ??= `${at}.content[${i}].type "${cut(type, 40)}" is not known. The type of a text is "text"`;
+    }
+  }
+  if (words.length === 0 && unknown) throw refused(unknown);
+  return words.join('\n');
+}
 
 export interface Add {
   owner: Owner;
@@ -118,13 +154,11 @@ export function readAdd(body: unknown): Add {
   const sent = check(addBody, body);
   const owner = ownerOf(sent);
 
-  const conversation = sent.messages.flatMap(({ role, content, name }, i): Message[] => {
+  const conversation = sent.messages.flatMap((one, i): Message[] => {
+    const { role, name } = one;
     if (NOT_A_SPEAKER.includes(role)) return [];
-    if (role !== 'user' && role !== 'assistant') {
-      throw new ApiError(400, 'invalid_request', `messages[${i}].role must be "user" or "assistant"`);
-    }
-    const parts = typeof content === 'string' ? [content] : (content ?? []).flatMap((p) => (TEXT_PARTS.includes(p.type) ? [p.text ?? ''] : []));
-    const said = storable(parts.join('\n')).trim();
+    if (role !== 'user' && role !== 'assistant') throw refused(`messages[${i}].role must be "user" or "assistant"`);
+    const said = storable(wordsIn(one, `messages[${i}]`)).trim();
     return said === '' ? [] : [{ role, content: said, ...(name ? { name } : {}) }];
   });
 
@@ -133,7 +167,7 @@ export function readAdd(body: unknown): Add {
   }
   const tooLong = sent.infer ? -1 : conversation.findIndex((m) => m.content.length > MAX_MEMORY);
   if (tooLong >= 0) {
-    throw new ApiError(400, 'invalid_request', 'With "infer": false every message becomes a memory, and a memory can have 8,000 characters');
+    throw refused('With "infer": false every message becomes a memory, and a memory can have 8,000 characters');
   }
   return {
     owner,
@@ -156,7 +190,7 @@ function dayOf(timestamp: number | string): string {
     if (!Number.isNaN(at.getTime())) day = cleanDate(at.toISOString().slice(0, 10));
   }
   if (!day) {
-    throw new ApiError(400, 'invalid_request', 'timestamp must be a date such as "2026-05-08T14:30:00+02:00" or a number of seconds since 1970');
+    throw refused('timestamp must be a date such as "2026-05-08T14:30:00+02:00" or a number of seconds since 1970');
   }
   return day;
 }
@@ -182,7 +216,7 @@ const changeBody = z.strictObject({ memory: text(MAX_MEMORY).optional(), metadat
 export function readChange(body: unknown): { memory?: string; metadata?: Metadata } {
   const change = check(changeBody, body);
   if (change.memory === undefined && change.metadata === undefined) {
-    throw new ApiError(400, 'invalid_request', 'Send the new "memory", the new "metadata", or both');
+    throw refused('Send the new "memory", the new "metadata", or both');
   }
   return change;
 }
@@ -251,5 +285,5 @@ function readCursor<T>(cursor: string, shape: z.ZodType<T>): T {
   } catch {
     // Not one of ours: refused below.
   }
-  throw new ApiError(400, 'invalid_request', 'cursor must be the next_cursor of the page before');
+  throw refused('cursor must be the next_cursor of the page before');
 }

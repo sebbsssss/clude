@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS platform_memories (
   event_date DATE,
   metadata   JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(metadata) = 'object'),
   embedding  vector(1024),
-  words      TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', memory)) STORED,
+  -- For finding exact words. Of a long text only the start, because every search reads all of them.
+  words      TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', left(memory, 1000))) STORED,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (user_id <> '' OR agent_id <> '' OR app_id <> '' OR run_id <> '')
@@ -257,29 +258,37 @@ $$;
 
 -- ── Writing ─────────────────────────────────────────────────────────────────────────────────────
 
--- What is already known about this person, to compare a new conversation with. Up to p_max facts:
--- everything when there are few, otherwise the ones closest to the given vectors (p_near: a JSON list
--- of vectors). `more` tells the caller that there are more than p_max.
+-- What an add compares a new conversation with, and may change. With a person given that is everything
+-- about this person, narrowed down by the other names given. Without a person every name has to match,
+-- because two runs may well be two different visitors.
+-- Up to p_max facts: the newest, or the ones closest to the given vectors (p_near: a JSON list of
+-- vectors). `more` tells the caller that there are more than p_max.
 CREATE OR REPLACE FUNCTION platform_known(
-  p_account UUID, p_user TEXT, p_agent TEXT, p_app TEXT, p_max INTEGER, p_near JSONB DEFAULT NULL
+  p_account UUID, p_user TEXT, p_agent TEXT, p_app TEXT, p_run TEXT, p_max INTEGER, p_near JSONB DEFAULT NULL
 )
 RETURNS TABLE (id UUID, memory TEXT, event_date DATE, more BOOLEAN)
 LANGUAGE plpgsql STABLE
 SET search_path = public, extensions
+SET plan_cache_mode = force_custom_plan -- the best plan depends on which names are given
 AS $$
 DECLARE
-  v_more BOOLEAN;
+  v_any_agent BOOLEAN := p_user <> '' AND p_agent = '';
+  v_any_app   BOOLEAN := p_user <> '' AND p_app = '';
+  v_any_run   BOOLEAN := p_user <> '' AND p_run = '';
+  v_more      BOOLEAN;
 BEGIN
   SELECT count(*) > p_max INTO v_more FROM (
     SELECT 1 FROM platform_memories m
-     WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
+     WHERE m.account_id = p_account AND m.user_id = p_user AND (v_any_agent OR m.agent_id = p_agent)
+       AND (v_any_app OR m.app_id = p_app) AND (v_any_run OR m.run_id = p_run)
      LIMIT p_max + 1
   ) t;
 
-  IF NOT v_more OR p_near IS NULL OR jsonb_array_length(p_near) = 0 THEN
+  IF p_near IS NULL OR jsonb_array_length(p_near) = 0 THEN
     RETURN QUERY
       SELECT m.id, m.memory, m.event_date, v_more FROM platform_memories m
-       WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
+       WHERE m.account_id = p_account AND m.user_id = p_user AND (v_any_agent OR m.agent_id = p_agent)
+         AND (v_any_app OR m.app_id = p_app) AND (v_any_run OR m.run_id = p_run)
        ORDER BY m.created_at DESC, m.id DESC LIMIT p_max;
     RETURN;
   END IF;
@@ -295,8 +304,8 @@ BEGIN
           SELECT c.id, c.distance, row_number() OVER (ORDER BY c.distance) AS place FROM (
             SELECT mine.id, mine.embedding <=> near.v AS distance FROM (
               SELECT m.id, m.embedding FROM platform_memories m
-               WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
-                 AND m.embedding IS NOT NULL
+               WHERE m.account_id = p_account AND m.user_id = p_user AND (v_any_agent OR m.agent_id = p_agent)
+                 AND (v_any_app OR m.app_id = p_app) AND (v_any_run OR m.run_id = p_run) AND m.embedding IS NOT NULL
                ORDER BY m.created_at DESC, m.id DESC LIMIT 20000 -- as in platform_search
             ) mine
              ORDER BY mine.embedding <=> near.v LIMIT p_max
@@ -313,8 +322,9 @@ $$;
 --   {"op":"add",     "memory", "event_date", "metadata", "embedding"}
 --   {"op":"replace", "id", "seen", …same}   "seen" is the text the decision was based on
 --   {"op":"forget",  "id"}
--- A replace whose target has changed or gone since it was read is stored as a new memory instead, so
--- nothing is ever overwritten blindly.
+-- Only what platform_known shows under the same names can be replaced or forgotten. A replace whose
+-- target has changed or gone since it was read is stored as a new memory instead, so nothing is ever
+-- overwritten blindly.
 CREATE OR REPLACE FUNCTION platform_apply(
   p_account UUID, p_user TEXT, p_agent TEXT, p_app TEXT, p_run TEXT, p_changes JSONB
 )
@@ -351,7 +361,10 @@ BEGIN
 
     IF v_op IN ('replace', 'forget') THEN
       SELECT m.* INTO v_target FROM platform_memories m
-       WHERE m.id = (c->>'id')::uuid AND m.account_id = p_account AND m.user_id = p_user;
+       WHERE m.id = (c->>'id')::uuid AND m.account_id = p_account AND m.user_id = p_user
+         AND (m.agent_id = p_agent OR (p_user <> '' AND p_agent = ''))
+         AND (m.app_id = p_app OR (p_user <> '' AND p_app = ''))
+         AND (m.run_id = p_run OR (p_user <> '' AND p_run = ''));
     END IF;
 
     IF v_op = 'forget' THEN
@@ -367,8 +380,8 @@ BEGIN
       -- The new sentence may already be there as its own memory: then only the outdated one goes.
       SELECT m.id INTO v_twin FROM platform_memories m
        WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = v_target.agent_id
-         AND m.app_id = v_target.app_id AND md5(m.memory) = md5(v_text) AND m.id <> v_target.id
-         AND m.run_id = CASE WHEN p_run <> '' THEN p_run ELSE v_target.run_id END;
+         AND m.app_id = v_target.app_id AND m.run_id = v_target.run_id
+         AND md5(m.memory) = md5(v_text) AND m.id <> v_target.id;
       IF v_twin IS NOT NULL THEN
         DELETE FROM platform_memories m WHERE m.id = v_target.id;
         v_delta := v_delta - 1;
@@ -377,7 +390,7 @@ BEGIN
       END IF;
       UPDATE platform_memories m
          SET memory = v_text, event_date = v_date, metadata = m.metadata || v_meta, embedding = v_vector,
-             run_id = CASE WHEN p_run <> '' THEN p_run ELSE m.run_id END, updated_at = now()
+             updated_at = now()
        WHERE m.id = v_target.id;
       IF v_text <> v_target.memory THEN
         INSERT INTO platform_memory_history (memory_id, old_memory, new_memory)
