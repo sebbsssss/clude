@@ -47,7 +47,10 @@ function stripeAddress(): Pick<NonNullable<ConstructorParameters<typeof Stripe>[
   return { protocol: protocol === 'http:' ? 'http' : 'https', host: hostname, port: port || undefined };
 }
 
-/** The page where this customer pays for `plan`, or changes the plan they already pay for. */
+/**
+ * The page where this customer pays for `plan`, or changes the plan they already pay for.
+ * `returnTo` gets the mark `payment=done` or `payment=changed`, which tells the dashboard to look again.
+ */
 export async function checkoutUrl(account: Account, plan: PaidPlanId, returnTo: string): Promise<string> {
   const customer = account.stripeCustomerId ?? (await createCustomer(account));
   const { data: subscriptions } = await stripe().subscriptions.list({ customer, status: 'all', limit: 100 });
@@ -110,7 +113,7 @@ export async function portalUrl(account: Account, returnTo: string): Promise<str
   const ours = configurations.find((c) => c.metadata?.[PORTAL_LABEL] === 'true');
   const session = await stripe().billingPortal.sessions.create({
     customer: account.stripeCustomerId,
-    return_url: returnTo,
+    return_url: `${returnTo}?payment=changed`,
     ...(ours ? { configuration: ours.id } : {}),
   });
   return session.url;

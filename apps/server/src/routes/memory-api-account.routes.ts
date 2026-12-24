@@ -1,6 +1,7 @@
 /**
  * What the dashboard needs for a customer of the memory API: plan, use, keys and payment, and the
- * calls themselves under /memory to look at memories and try things out. For signed-in people only.
+ * calls themselves under /memory to look at memories and try things out. Only the list of plans is
+ * open to people who are not signed in.
  */
 import { Router } from 'express';
 import type { Request, RequestHandler } from 'express';
@@ -11,6 +12,7 @@ import type { Account, ApiKey } from '../lib/memory-api/accounts.js';
 import { ApiError } from '../lib/memory-api/api-error.js';
 import { checkoutUrl, copySubscription, paymentsReady, portalUrl } from '../lib/memory-api/billing.js';
 import { PAID_PLANS, PLANS } from '../lib/memory-api/plans.js';
+import { supportLink } from '../lib/memory-api/support.js';
 import { giveRequestId, memoryRoutes, sendError } from './memory-api.routes.js';
 
 const newKeyBody = z.object({ name: z.string().trim().min(1).max(60) });
@@ -34,7 +36,15 @@ const call =
 
 export function memoryApiAccountRoutes(): Router {
   const router = Router();
-  router.use(giveRequestId, requirePrivyAuth);
+  router.use(giveRequestId);
+
+  // Open to everybody. The dashboard also learns from it whether this server offers the API at all.
+  router.get('/plans', (_req, res) => {
+    const plans = Object.entries(PLANS).map(([id, { monthlyUsd, ...plan }]) => ({ id, monthly_usd: monthlyUsd, ...plan }));
+    res.set('Cache-Control', 'public, max-age=300').json({ plans, payments: paymentsReady(), support: supportLink() });
+  });
+
+  router.use(requirePrivyAuth);
 
   router.get('/overview', call(overview));
 
@@ -59,7 +69,7 @@ export function memoryApiAccountRoutes(): Router {
 
   router.post('/portal', call(async (account, req) => ({ url: await portalUrl(account, dashboardUrl(req)) })));
 
-  // Back from the payment page, the customer should not have to wait for Stripe's notice.
+  // Back from one of Stripe's pages, the customer should not have to wait for Stripe's notice.
   router.post('/refresh', call(async (account, req) => {
     if (account.stripeCustomerId) await copySubscription(account.stripeCustomerId);
     return overview(await accountOf(loginOf(req)));
@@ -80,8 +90,6 @@ async function overview(account: Account): Promise<unknown> {
     memories: standing.memories,
     resets_at: standing.resetsAt,
     keys: keys.map(shownKey),
-    plans: Object.entries(PLANS).map(([id, { monthlyUsd, ...plan }]) => ({ id, monthly_usd: monthlyUsd, ...plan })),
-    payments: paymentsReady(),
   };
 }
 

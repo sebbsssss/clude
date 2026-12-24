@@ -194,7 +194,7 @@ describe('paying', () => {
     atStripe(subscription());
     expect(await checkoutUrl(free, 'pro', BACK)).toBe('https://portal.example');
     expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
-    expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({ customer: 'cus_1', return_url: BACK, configuration: 'bpc_ours' });
+    expect(stripe.billingPortal.sessions.create).toHaveBeenCalledWith({ customer: 'cus_1', return_url: `${BACK}?payment=changed`, configuration: 'bpc_ours' });
     await expect(portalUrl({ ...free, stripeCustomerId: null }, BACK)).rejects.toMatchObject({ status: 409 });
   });
 

@@ -10,6 +10,7 @@ import type { Response } from 'express';
 import { Marked } from 'marked';
 import { config } from '@clude/shared/config';
 import { PLANS } from '../lib/memory-api/plans.js';
+import { supportLink } from '../lib/memory-api/support.js';
 
 const FOLDER = path.join(__dirname, '..', '..', '..', 'web', 'memory-api');
 
@@ -54,9 +55,7 @@ export function memoryApiPageRoutes(): Router {
 
 /** A file of the pages, with the address where customers get help. */
 function read(name: string): string {
-  const { supportEmail } = config.memoryApi;
-  const support = supportEmail ? `mailto:${supportEmail}` : 'https://github.com/sebbsssss/clude/issues';
-  return fill(readFileSync(path.join(FOLDER, name), 'utf8'), { support });
+  return fill(readFileSync(path.join(FOLDER, name), 'utf8'), { support: supportLink() });
 }
 
 function fill(text: string, values: Record<string, string>): string {
