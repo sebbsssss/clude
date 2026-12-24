@@ -32,4 +32,43 @@ jobs:
         run: pnpm --filter @clude/server typecheck
 
       - name: Build SDK
-        run: pnpm --filter @clude/server build:sdk
+        run: pnpm --filter "@clude/brain..." build && node scripts/build-publish.mjs
+
+  memory-api:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: pnpm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build what the server uses
+        run: pnpm --filter "@clude/server^..." build
+
+      - name: Memory engine and JavaScript client
+        run: |
+          pnpm --filter @clude/memory-engine --filter @clude/memory typecheck
+          pnpm --filter @clude/memory build
+          pnpm --filter @clude/memory-engine --filter @clude/memory test
+
+      - name: Server
+        run: pnpm --filter @clude/server test
+        env:
+          SITE_ONLY: "true"
+
+      - name: Python client
+        working-directory: packages/memory-client-python
+        run: |
+          pip install pytest .
+          python -m pytest -q
