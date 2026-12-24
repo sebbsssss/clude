@@ -279,15 +279,6 @@ class _TopUpScreenState extends ConsumerState<TopUpScreen> {
                   ],
                 ),
               ),
-              DropdownMenuItem(
-                value: 'base',
-                child: Row(
-                  children: [
-                    Text('◆ ', style: TextStyle(fontSize: 12)),
-                    Text('Base'),
-                  ],
-                ),
-              ),
             ],
             onChanged: (v) {
               if (v != null) setState(() => _chain = v);

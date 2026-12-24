@@ -5,13 +5,9 @@ import request from 'supertest';
 /**
  * Client-wallet-trust regression for /api/memory-packs.
  *
- * These routes scope owner-private data by `getRequestOwner(req)`, which is
- * `req.verifiedWallet ?? req.query.wallet`. The ?wallet= fallback is only safe
- * if `optionalOwnership` makes it UNREACHABLE with an unverified wallet:
- *   - when a wallet is claimed (query OR body), optionalOwnership delegates to
- *     requireOwnership, which proves ownership (sets verifiedWallet) or 4xx's;
- *   - when no wallet is claimed, it falls through with verifiedWallet UNSET and
- *     query.wallet absent, so getRequestOwner returns null.
+ * These routes read and write one account: `req.verifiedWallet`, which
+ * `requireOwnership` proves or ends the request. A ?wallet= or body.wallet is
+ * only a claim.
  *
  * The mocks below faithfully simulate that contract (a claimed wallet the
  * caller does NOT own is rejected). The DB mock records which owner_wallet the
@@ -25,7 +21,9 @@ const H = vi.hoisted(() => {
     state: { loggedIn: true, callerOwnedWallet: 'OWNER1111111111111111111111111111111111111' as string | null },
     // Records every owner_wallet value the memories table was scoped by.
     scopedOwners: [] as unknown[],
-    storeMemory: vi.fn(async () => 'mem-id'),
+    storeMemory: vi.fn(async () => { H.importedInto.push(getContextOwnerWallet()); return 'mem-id'; }),
+    // Records the account each imported memory was written to.
+    importedInto: [] as unknown[],
   };
 });
 
@@ -48,10 +46,10 @@ vi.mock('@clude/brain/auth/privy-auth', () => ({
   },
 }));
 
-// optionalOwnership / requireOwnership: FAITHFUL to the real contract.
+// requireOwnership: FAITHFUL to the real contract.
 //  - extractClaimedWallet reads ?wallet= first, then body.wallet.
-//  - optionalOwnership: no claimed wallet → next() with verifiedWallet UNSET.
-//  - requireOwnership: claimed wallet the caller doesn't own → 403; owns → set.
+//  - no claimed wallet → the caller's own account.
+//  - claimed wallet the caller doesn't own → 403; owns → set.
 vi.mock('@clude/brain/auth/require-ownership', () => {
   const extractClaimed = (req: Request): string | undefined =>
     (req.query.wallet as string | undefined) ||
@@ -74,13 +72,7 @@ vi.mock('@clude/brain/auth/require-ownership', () => {
     next();
   };
 
-  const optionalOwnership = (req: Request, res: Response, next: NextFunction) => {
-    const claimed = extractClaimed(req);
-    if (!claimed) { next(); return; }
-    requireOwnership(req, res, next);
-  };
-
-  return { requireOwnership, optionalOwnership };
+  return { requireOwnership };
 });
 
 vi.mock('@clude/brain/memory', () => ({
@@ -126,6 +118,8 @@ vi.mock('@clude/shared/core/database', () => ({
 }));
 
 // eslint-disable-next-line import/first
+import { getContextOwnerWallet } from '@clude/shared/core/owner-context';
+// eslint-disable-next-line import/first
 import { memoryPacksRoutes } from '../memory-packs.routes.js';
 
 function app() {
@@ -142,6 +136,7 @@ beforeEach(() => {
   H.state.loggedIn = true;
   H.state.callerOwnedWallet = OWNER;
   H.scopedOwners.length = 0;
+  H.importedInto.length = 0;
   H.storeMemory.mockClear();
 });
 
@@ -178,15 +173,21 @@ describe('memory-packs — client-wallet-trust regression', () => {
     expect([...new Set(H.scopedOwners)]).toEqual([OWNER]);
   });
 
-  it('/export with NO wallet returns an empty pack and never scopes a query', async () => {
-    // optionalOwnership passes through with verifiedWallet UNSET; getRequestOwner
-    // returns null; handler short-circuits BEFORE touching the DB.
-    H.state.callerOwnedWallet = OWNER; // irrelevant: no wallet claimed → not resolved
+  it('/export with NO wallet exports the caller\'s own account', async () => {
     const res = await request(app())
       .post('/api/memory-packs/export')
       .send({ name: 'pack' });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ memories: [], memory_count: 0 });
+    expect(res.body.memory_count).toBe(1);
+    expect([...new Set(H.scopedOwners)]).toEqual([OWNER]);
+  });
+
+  it('/export without an account is 401 and never scopes a query', async () => {
+    H.state.callerOwnedWallet = null;
+    const res = await request(app())
+      .post('/api/memory-packs/export')
+      .send({ name: 'pack' });
+    expect(res.status).toBe(401);
     expect(H.scopedOwners).toHaveLength(0);
   });
 
@@ -200,8 +201,8 @@ describe('memory-packs — client-wallet-trust regression', () => {
     expect(H.scopedOwners).not.toContain(VICTIM);
   });
 
-  it('/smart-export with NO wallet is 401 and never scopes a query', async () => {
-    H.state.callerOwnedWallet = OWNER;
+  it('/smart-export without an account is 401 and never scopes a query', async () => {
+    H.state.callerOwnedWallet = null;
     const res = await request(app())
       .post('/api/memory-packs/smart-export')
       .send({ name: 'brief' });
@@ -217,6 +218,14 @@ describe('memory-packs — client-wallet-trust regression', () => {
       .send({ name: 'p', wallet: VICTIM, memories: [{ content: 'x' }] });
     expect(res.status).toBe(403);
     expect(H.storeMemory).not.toHaveBeenCalled();
+  });
+
+  it('/import writes into the caller\'s own account', async () => {
+    const res = await request(app())
+      .post('/api/memory-packs/import')
+      .send({ name: 'p', memories: [{ content: 'x' }, { content: 'y' }] });
+    expect(res.status).toBe(200);
+    expect(H.importedInto).toEqual([OWNER, OWNER]);
   });
 
   it('unauthenticated requests are rejected (401)', async () => {

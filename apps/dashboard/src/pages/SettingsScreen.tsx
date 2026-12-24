@@ -40,7 +40,7 @@ export function SettingsScreen() {
 
   const [mcp, setMcp] = useState<McpTarget>('desktop');
   const [memoryCount, setMemoryCount] = useState<number | null>(null);
-  const [copied, setCopied] = useState<'' | 'config' | 'install'>('');
+  const [copied, setCopied] = useState<'' | 'config' | 'install' | 'key'>('');
 
   // Read the persisted Cortex credentials once on mount (localStorage is sync,
   // but reading inside an effect keeps render pure and SSR-safe).
@@ -67,7 +67,7 @@ export function SettingsScreen() {
 
   const installCmd = 'npx @clude/sdk setup';
 
-  async function copy(text: string, which: 'config' | 'install') {
+  async function copy(text: string, which: 'config' | 'install' | 'key') {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -99,7 +99,7 @@ export function SettingsScreen() {
         <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '6px 24px', marginBottom: 18 }}>
           <IdentityRow label="Email" value={email || 'Not linked'} />
           <IdentityRow label="Wallet" sub="Privy · Solana" value={truncateWallet(walletAddress)} />
-          <IdentityRow label="API key" value={maskKey(apiKey)} />
+          <IdentityRow label="API key" value={maskKey(apiKey)} onCopy={apiKey ? () => copy(apiKey, 'key') : undefined} copied={copied === 'key'} />
           <IdentityRow label="Endpoint" value={endpoint} last />
         </div>
 
@@ -187,14 +187,25 @@ const ghostBtn: CSSProperties = {
   border: '1px solid var(--border-2)', borderRadius: 9, padding: '9px 14px', cursor: 'pointer',
 };
 
-function IdentityRow({ label, value, sub, last }: { label: string; value: string; sub?: string; last?: boolean }) {
+function IdentityRow({ label, value, sub, last, onCopy, copied }: { label: string; value: string; sub?: string; last?: boolean; onCopy?: () => void; copied?: boolean }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, padding: '16px 0', borderBottom: last ? 'none' : '1px solid var(--hairline)' }}>
       <div>
         <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--fg)' }}>{label}</div>
         {sub && <div style={{ fontSize: 11.5, color: 'var(--fg-3)', marginTop: 2 }}>{sub}</div>}
       </div>
-      <div style={{ fontFamily: 'var(--mono)', fontSize: 13, color: 'var(--fg-2)', textAlign: 'right', wordBreak: 'break-all' }}>{value}</div>
+      <div style={{ fontFamily: 'var(--mono)', fontSize: 13, color: 'var(--fg-2)', textAlign: 'right', wordBreak: 'break-all' }}>
+        {value}
+        {onCopy && (
+          <button
+            className="pbtn"
+            onClick={onCopy}
+            style={{ marginLeft: 10, fontSize: 10.5, fontWeight: 600, fontFamily: 'var(--mono)', color: 'var(--accent-text)', background: 'var(--accent-soft)', border: 'none', borderRadius: 6, padding: '5px 10px', cursor: 'pointer' }}
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

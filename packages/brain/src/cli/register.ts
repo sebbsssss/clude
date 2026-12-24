@@ -30,14 +30,6 @@ export async function runRegister(): Promise<void> {
     return;
   }
 
-  printInfo('Optional: link a Solana wallet to prove ownership of your memories.');
-  printInfo('This is your PUBLIC address only — no private key needed.\n');
-  const wallet = await ask(rl, 'Solana wallet address (Enter to skip): ');
-  const validWallet = wallet && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet) ? wallet : undefined;
-  if (wallet && !validWallet) {
-    printWarn('Invalid Solana address format — skipping wallet');
-  }
-
   const url = 'https://clude.io';
 
   console.log('');
@@ -47,7 +39,7 @@ export async function runRegister(): Promise<void> {
     const res = await fetch(`${url}/api/cortex/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, wallet: validWallet }),
+      body: JSON.stringify({ name }),
     });
 
     process.stdout.clearLine(0);
@@ -67,14 +59,12 @@ export async function runRegister(): Promise<void> {
 
     console.log(`  ${c.bold}API Key:${c.reset}  ${c.green}${data.apiKey}${c.reset}`);
     console.log(`  ${c.bold}Agent ID:${c.reset} ${data.agentId}`);
-    if (validWallet) console.log(`  ${c.bold}Wallet:${c.reset}   ${validWallet}`);
     console.log('');
 
     printWarn('Save this API key — it will not be shown again.\n');
 
     printInfo('Add to your .env:');
     console.log(`    CORTEX_API_KEY=${data.apiKey}`);
-    if (validWallet) console.log(`    OWNER_WALLET=${validWallet}`);
     console.log('');
 
     printInfo('Install MCP for your IDE:');

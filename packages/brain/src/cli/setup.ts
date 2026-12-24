@@ -364,7 +364,7 @@ async function runZeroConfigSetup(): Promise<void> {
   console.log('');
   console.log(`  ${c.bold}Your agent now has memory.${c.reset}`);
   console.log('');
-  console.log(`  Dashboard: ${c.cyan}https://clude.io/dashboard${c.reset} (sign in with ${email})`);
+  console.log(`  Dashboard: ${c.cyan}https://clude.io/dashboard${c.reset} (sign in with your API key)`);
   console.log(`  Docs:      ${c.cyan}https://clude.io/docs${c.reset}`);
   console.log('');
 }
@@ -390,8 +390,8 @@ async function registerWithBackend(email: string): Promise<{
     });
 
     if (!res.ok) {
-      const text = await res.text().catch(() => 'unknown');
-      return { ok: false, error: `HTTP ${res.status}: ${text.slice(0, 100)}` };
+      const body = await res.json().catch(() => null) as { error?: string } | null;
+      return { ok: false, error: body?.error ?? `HTTP ${res.status}` };
     }
 
     const data = await res.json() as any;

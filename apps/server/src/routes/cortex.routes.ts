@@ -9,9 +9,10 @@
  * Isolation: withOwnerWallet() sets per-request scope via AsyncLocalStorage.
  */
 import { Router, Request, Response, NextFunction } from 'express';
-import { randomUUID, createHash } from 'crypto';
-import { authenticateAgent, registerAgent, recordAgentInteraction, findOrCreateAgentForDid, type AgentRegistration } from '@clude/brain/features/agent-tier';
-import { findOrCreatePrivyUserByEmail } from '@clude/brain/auth/privy-wallet-resolver';
+import { randomUUID } from 'crypto';
+import { z } from 'zod';
+import { authenticateAgent, registerAgent, recordAgentInteraction, type AgentRegistration } from '@clude/brain/features/agent-tier';
+import { ensureAccountOwner } from '@clude/brain/auth/account-owner';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import {
   storeMemory,
@@ -25,11 +26,9 @@ import {
   type MemoryType,
 } from '@clude/brain/memory';
 import { findClinamen } from '@clude/brain/memory/clinamen';
-import {
-  findSimilarEntities,
-  getMemoriesByEntity,
-  type EntityType,
-} from '@clude/brain/memory/graph';
+import type { EntityType } from '@clude/brain/memory/graph';
+import { getOwnerEntity, listOwnerEntities } from '@clude/brain/memory/owner-graph';
+import { entityDetailResponse } from '../lib/entity-response';
 import type { MemoryLinkType } from '@clude/shared/utils/constants';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 import { getDb } from '@clude/shared/core/database';
@@ -61,19 +60,13 @@ async function cortexAuth(req: Request, res: Response, next: NextFunction): Prom
     return;
   }
 
-  // Resolve owner_wallet from the agent_keys row; auto-generate if missing
-  let ownerWallet = agent.owner_wallet;
-  if (!ownerWallet) {
-    // Auto-assign a deterministic wallet-like ID so memories are scoped from the start
-    ownerWallet = createHash('sha256').update(`cortex:${agent.agent_id}`).digest('hex').slice(0, 44);
-    const db = getDb();
-    await db.from('agent_keys').update({ owner_wallet: ownerWallet }).eq('id', agent.id);
-    agent.owner_wallet = ownerWallet;
-    log.info({ agentId: agent.agent_id, ownerWallet }, 'Auto-assigned owner_wallet for agent');
+  try {
+    (req as CortexRequest).ownerWallet = await ensureAccountOwner(agent);
+  } catch {
+    res.status(500).json({ error: 'Could not load this account. Try again.' });
+    return;
   }
-
   (req as CortexRequest).agent = agent;
-  (req as CortexRequest).ownerWallet = ownerWallet ?? undefined;
   next();
 }
 
@@ -100,24 +93,51 @@ async function cortexRateLimit(req: Request, res: Response, next: NextFunction):
   next();
 }
 
+// ---- Registration ---- //
+
+const registerSchema = z.object({
+  name: z
+    .string('name is required (2+ characters)')
+    .min(2, 'name is required (2+ characters)')
+    .max(200, 'name is too long (200 characters at most)'),
+  // Skipping the email question sends '' or null.
+  email: z.preprocess(
+    (value) => value || undefined,
+    z.string('Invalid email format').trim().toLowerCase().max(254, 'Invalid email format').regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Invalid email format').optional(),
+  ),
+  // Older installers send '' or 'pending' when the wallet question is skipped, so anything that is
+  // not a wallet address counts as not given.
+  wallet: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/).optional().catch(undefined),
+});
+
+async function accountExists(column: 'email' | 'owner_wallet', value: string): Promise<boolean> {
+  let query = getDb().from('agent_keys').select('id').eq(column, value);
+  // A wallet stays taken even when its key was switched off, because its memories are still there.
+  if (column === 'email') query = query.eq('is_active', true);
+  const { data, error } = await query.limit(1);
+  if (error) throw new Error(`Account lookup failed: ${error.message}`);
+  return (data ?? []).length > 0;
+}
+
 // ---- Route factory ---- //
 
 export function cortexRoutes(): Router {
   const router = Router();
 
-  // Registration endpoint — NO auth required
+  // Registration endpoint — NO auth required.
+  //
+  // Always opens a new, empty account; an email or wallet given here is only kept as a note on it.
+  // Existing accounts are opened by signing in (Privy login or a signed message).
   router.post('/register', async (req: Request, res: Response) => {
     try {
-      const { name, wallet, email } = req.body;
-
-      if (!name || typeof name !== 'string' || name.length < 2) {
-        res.status(400).json({ error: 'name is required (2+ characters)' });
+      const parsed = registerSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0].message });
         return;
       }
-      // Wallet is optional — validate format only if provided
-      const validWallet = wallet && typeof wallet === 'string' && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet) ? wallet : null;
+      const { name, email, wallet } = parsed.data;
 
-      // Rate limit registrations: 3 per hour per IP
+      // Rate limit registrations: 10 per hour per IP
       const ip = req.ip || req.socket.remoteAddress || 'unknown';
       const allowed = await checkRateLimit(`cortex:register:${ip}`, 10, 60);
       if (!allowed) {
@@ -125,84 +145,28 @@ export function cortexRoutes(): Router {
         return;
       }
 
-      // Email-based registration branch (Privy DID flow)
-      if (email) {
-        if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          res.status(400).json({ error: 'Invalid email format' });
-          return;
-        }
-        try {
-          const did = await findOrCreatePrivyUserByEmail(email);
-          const walletForDid = (wallet && typeof wallet === 'string' && wallet.length > 0) ? wallet : undefined;
-          const result = await findOrCreateAgentForDid(did, walletForDid);
-          res.json({
-            apiKey: result.apiKey,
-            agentId: result.agentId,
-            wallet: result.ownerWallet,
-            email,
-            did,
-            message: 'Registered with email. Sign in to the dashboard with this email.',
-          });
-          return;
-        } catch (err: any) {
-          log.error({ err, email }, 'Email registration failed');
-          res.status(500).json({
-            error: `Registration failed: ${err.message}`,
-            fallback: 'Retry without email for anonymous registration',
-          });
-          return;
-        }
+      // Somebody who already has an account should not end up with a second, empty one.
+      // Installers print the first 100 characters of an error, so keep these short.
+      if (email && (await accountExists('email', email))) {
+        res.status(409).json({ error: 'Email already registered. Sign in at clude.io/dashboard to copy your key.' });
+        return;
+      }
+      if (wallet && (await accountExists('owner_wallet', wallet))) {
+        res.status(409).json({ error: 'Wallet already registered. Sign in at clude.io/dashboard to copy your key.' });
+        return;
       }
 
-      const db = getDb();
-
-      // Check if wallet already registered (only if wallet provided)
-      if (validWallet) {
-        const { data: existing } = await db
-          .from('agent_keys')
-          .select('id')
-          .eq('owner_wallet', validWallet)
-          .limit(1);
-
-        if (existing && existing.length > 0) {
-          res.status(409).json({ error: 'Wallet already registered. Contact support for key recovery.' });
-          return;
-        }
-      }
-
-      // Register using existing agent system
-      const { agentId, apiKey } = await registerAgent(name, 'AGENT_VERIFIED');
-
-      // Set owner_wallet on the agent_keys row (if provided)
-      if (validWallet) {
-        const { error: updateError } = await db
-          .from('agent_keys')
-          .update({ owner_wallet: validWallet })
-          .eq('agent_id', agentId);
-
-        if (updateError) {
-          // Roll back: deactivate the key so it can't be used without a wallet
-          await db.from('agent_keys').update({ is_active: false }).eq('agent_id', agentId);
-
-          // Unique constraint violation = wallet was just claimed by another request
-          if (updateError.code === '23505') {
-            res.status(409).json({ error: 'Wallet already registered. Contact support for key recovery.' });
-            return;
-          }
-
-          log.error({ err: updateError, agentId }, 'Failed to set owner_wallet');
-          res.status(500).json({ error: 'Registration failed — could not link wallet' });
-          return;
-        }
-      }
-
-      log.info({ agentId, wallet: validWallet ? validWallet.slice(0, 8) + '...' : 'none' }, 'Cortex user registered');
+      const { agentId, apiKey } = await registerAgent(name, 'AGENT_VERIFIED', {
+        ...(email ? { signup_email: email } : {}),
+        ...(wallet ? { signup_wallet: wallet } : {}),
+      });
+      log.info({ agentId, typedEmail: Boolean(email), typedWallet: Boolean(wallet) }, 'Cortex user registered');
 
       res.json({
         apiKey,
         agentId,
-        wallet: validWallet,
-        message: 'Save this API key — it will not be shown again.',
+        wallet: null,
+        message: 'Save this API key, it will not be shown again. Use it to sign in at clude.io/dashboard.',
       });
     } catch (err) {
       log.error({ err }, 'Cortex registration error');
@@ -928,46 +892,17 @@ ${memoryDump}`;
   });
 
   // ---------------------------------------------------------------------------
-  // Entities (mobile-compatible — same data as /api/graph)
+  // Entities (mobile-compatible — same data as /api/graph), from the caller's own memories only
   // ---------------------------------------------------------------------------
 
   router.get('/entities', async (req: Request, res: Response) => {
     try {
-      const entityTypes = req.query.entityTypes
-        ? String(req.query.entityTypes).split(',') as EntityType[]
-        : undefined;
-      const minMentions = parseInt(req.query.minMentions as string) || 1;
-      const limit = Math.min(parseInt(req.query.limit as string) || 100, 500);
-
-      const db = getDb();
-      let query = db
-        .from('entities')
-        .select('id, entity_type, name, aliases, description, mention_count, first_seen, last_seen')
-        .gte('mention_count', minMentions)
-        .order('mention_count', { ascending: false })
-        .limit(limit);
-
-      if (entityTypes) {
-        query = query.in('entity_type', entityTypes);
-      }
-
-      const { data: entities, error } = await query;
-      if (error) throw error;
-
-      res.json({
-        entities: (entities || []).map((e: any) => ({
-          id: e.id,
-          type: e.entity_type,
-          name: e.name,
-          aliases: e.aliases,
-          description: e.description,
-          mentionCount: e.mention_count,
-          firstSeen: e.first_seen,
-          lastSeen: e.last_seen,
-        })),
-        count: (entities || []).length,
-        timestamp: new Date().toISOString(),
+      const entities = await listOwnerEntities((req as CortexRequest).ownerWallet!, {
+        entityTypes: req.query.entityTypes ? (String(req.query.entityTypes).split(',') as EntityType[]) : undefined,
+        minMentions: parseInt(req.query.minMentions as string) || 1,
+        limit: Math.min(parseInt(req.query.limit as string) || 100, 500),
       });
+      res.json({ entities, count: entities.length, timestamp: new Date().toISOString() });
     } catch (err) {
       log.error({ err }, 'Cortex entities error');
       res.status(500).json({ error: 'Failed to fetch entities' });
@@ -976,33 +911,17 @@ ${memoryDump}`;
 
   router.get('/entities/search', async (req: Request, res: Response) => {
     try {
-      const query = String(req.query.q || '');
-      if (!query) {
+      const name = String(req.query.q || '');
+      if (!name) {
         res.status(400).json({ error: 'Query parameter q is required' });
         return;
       }
-
-      const entityTypes = req.query.types
-        ? String(req.query.types).split(',') as EntityType[]
-        : undefined;
-      const limit = Math.min(parseInt(req.query.limit as string) || 10, 50);
-
-      const entities = await findSimilarEntities(query, { limit, entityTypes });
-
-      res.json({
-        entities: entities.map(e => ({
-          id: e.id,
-          type: e.entity_type,
-          name: e.name,
-          aliases: e.aliases,
-          description: e.description,
-          mentionCount: e.mention_count,
-          firstSeen: e.first_seen,
-          lastSeen: e.last_seen,
-        })),
-        count: entities.length,
-        timestamp: new Date().toISOString(),
+      const entities = await listOwnerEntities((req as CortexRequest).ownerWallet!, {
+        name,
+        entityTypes: req.query.types ? (String(req.query.types).split(',') as EntityType[]) : undefined,
+        limit: Math.min(parseInt(req.query.limit as string) || 10, 50),
       });
+      res.json({ entities, count: entities.length, timestamp: new Date().toISOString() });
     } catch (err) {
       log.error({ err }, 'Cortex entity search error');
       res.status(500).json({ error: 'Entity search failed' });
@@ -1016,91 +935,12 @@ ${memoryDump}`;
         res.status(400).json({ error: 'Invalid entity ID' });
         return;
       }
-
-      const db = getDb();
-      const { data: entity, error } = await db
-        .from('entities')
-        .select('*')
-        .eq('id', id)
-        .single();
-
-      if (error || !entity) {
+      const detail = await getOwnerEntity((req as CortexRequest).ownerWallet!, id);
+      if (!detail) {
         res.status(404).json({ error: 'Entity not found' });
         return;
       }
-
-      const memories = await getMemoriesByEntity(id, { limit: 20 });
-
-      const { data: cooccurrence } = await db.rpc('get_entity_cooccurrence', {
-        entity_id: id,
-        min_cooccurrence: 1,
-        max_results: 10,
-      });
-
-      const { data: relations } = await db
-        .from('entity_relations')
-        .select(`
-          id,
-          relation_type,
-          strength,
-          target_entity_id,
-          target:entities!target_entity_id (id, name, entity_type)
-        `)
-        .eq('source_entity_id', id);
-
-      const { data: reverseRelations } = await db
-        .from('entity_relations')
-        .select(`
-          id,
-          relation_type,
-          strength,
-          source_entity_id,
-          source:entities!source_entity_id (id, name, entity_type)
-        `)
-        .eq('target_entity_id', id);
-
-      res.json({
-        entity: {
-          id: entity.id,
-          type: entity.entity_type,
-          name: entity.name,
-          aliases: entity.aliases,
-          description: entity.description,
-          mentionCount: entity.mention_count,
-          firstSeen: entity.first_seen,
-          lastSeen: entity.last_seen,
-          metadata: entity.metadata,
-        },
-        memories: memories.map((m: any) => ({
-          id: m.id,
-          type: m.memory_type,
-          summary: m.summary,
-          importance: m.importance,
-          createdAt: m.created_at,
-        })),
-        relatedEntities: (cooccurrence || []).map((c: any) => ({
-          entityId: c.related_entity_id,
-          cooccurrenceCount: c.cooccurrence_count,
-          avgSalience: c.avg_salience,
-        })),
-        relations: [
-          ...(relations || []).map((r: any) => ({
-            id: r.id,
-            type: r.relation_type,
-            strength: r.strength,
-            direction: 'outgoing',
-            target: r.target,
-          })),
-          ...(reverseRelations || []).map((r: any) => ({
-            id: r.id,
-            type: r.relation_type,
-            strength: r.strength,
-            direction: 'incoming',
-            source: r.source,
-          })),
-        ],
-        timestamp: new Date().toISOString(),
-      });
+      res.json({ ...entityDetailResponse(detail), timestamp: new Date().toISOString() });
     } catch (err) {
       log.error({ err }, 'Cortex entity details error');
       res.status(500).json({ error: 'Failed to fetch entity details' });

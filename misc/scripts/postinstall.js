@@ -255,7 +255,7 @@ if (existingKey) {
   writeTty(`  ${gray}Registering on clude.io...${reset}`);
 
   try {
-    const payload = JSON.stringify({ name: agentName, wallet: wallet || 'pending' });
+    const payload = JSON.stringify({ name: agentName });
     const result = execSync(
       `curl -s -X POST https://clude.io/api/cortex/register -H "Content-Type: application/json" -d '${payload.replace(/'/g, "'\\''")}'`,
       { timeout: 15000, encoding: 'utf-8' }

@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { getAccuracyStats, isCompoundRunning } from '@clude/brain/features/compound';
 import { createAdapters, fetchAllMarkets } from '@clude/brain/features/compound/market-adapters';
-import { hydrateMemories, recallMemories } from '@clude/brain/memory';
+import { hydrateMemories, recallMemories, scopeToOwner, SCOPE_BOT_OWN } from '@clude/brain/memory';
 import { getDb } from '@clude/shared/core/database';
 import { config } from '@clude/shared/config';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
@@ -14,9 +14,13 @@ const log = createChildLogger('compound-routes');
 // they depend on the recall fail-open (unscoped owner scope = all tenants), which
 // OWNER_SCOPE_FAILCLOSED=true removes, silently emptying these endpoints. Scope explicitly so the
 // data survives the fail-closed flip. (Memory 3.0 C0 owner fence.)
+// These pages are public, so EVERY read here goes through this.
+function inBotScope<T>(read: () => Promise<T>) {
+  return withOwnerWallet(config.owner.wallet || SCOPE_BOT_OWN, read);
+}
+
 async function recallCompound(opts: Parameters<typeof recallMemories>[0]) {
-  const owner = config.owner.wallet;
-  return owner ? withOwnerWallet(owner, () => recallMemories(opts)) : recallMemories(opts);
+  return inBotScope(() => recallMemories(opts));
 }
 
 /** Get a time bucket key for grouping timeline stats */
@@ -96,17 +100,15 @@ export function compoundRoutes(): Router {
       } else {
         // Fetch recent Compound predictions via direct DB query (fast, no recall pipeline)
         const db = getDb();
-        let query = db.from('memories')
-          .select('id, summary, metadata, created_at, tags')
-          .contains('tags', ['compound', 'prediction'])
-          .order('created_at', { ascending: false })
-          .limit(limit);
-
-        if (category) {
-          query = query.contains('tags', [category]);
-        }
-
-        const { data: memories, error: dbErr } = await query;
+        const { data: memories, error: dbErr } = await inBotScope(async () => {
+          let query = scopeToOwner(
+            db.from('memories')
+              .select('id, summary, metadata, created_at, tags')
+              .contains('tags', ['compound', 'prediction']),
+          );
+          if (category) query = query.contains('tags', [category]);
+          return query.order('created_at', { ascending: false }).limit(limit);
+        });
 
         if (dbErr) {
           log.error({ err: dbErr.message }, 'Compound memory query failed');
@@ -169,7 +171,7 @@ export function compoundRoutes(): Router {
         return;
       }
 
-      const [memory] = await hydrateMemories([memoryId]);
+      const [memory] = await inBotScope(() => hydrateMemories([memoryId]));
       if (!memory) {
         res.status(404).json({ error: 'Market prediction not found' });
         return;

@@ -51,7 +51,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Solana'), findsOneWidget);
-      expect(find.text('Base'), findsOneWidget);
+      expect(find.text('Base'), findsNothing); // payments are taken on Solana only
     });
 
     testWidgets('CTA disabled when no amount selected', (tester) async {

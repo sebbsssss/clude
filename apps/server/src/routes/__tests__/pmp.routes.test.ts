@@ -20,9 +20,13 @@ vi.mock('@clude/shared/core/logger', () => ({
   }),
 }));
 
-// ── Owner-context passthrough ──
+// ── Owner-context: passthrough that remembers which account the read was limited to ──
+let recallScope: string | null | undefined;
 vi.mock('@clude/shared/core/owner-context', () => ({
-  withOwnerWallet: async <T>(_w: string, fn: () => Promise<T>): Promise<T> => fn(),
+  withOwnerWallet: async <T>(wallet: string, fn: () => Promise<T>): Promise<T> => {
+    recallScope = wallet;
+    return fn();
+  },
 }));
 
 // ── Auth: per-test injection ──
@@ -64,6 +68,7 @@ const decryptOneContentMock = vi.fn(); // default impl (passthrough) set in befo
 vi.mock('@clude/brain/memory', () => ({
   storeMemory: (...args: unknown[]) => storeMemoryMock(...args),
   recallMemories: (...args: unknown[]) => recallMemoriesMock(...args),
+  SCOPE_BOT_OWN: '__BOT_OWN__',
   // VERIFY imports this; default passthrough, overridable per-test for the encrypted case.
   decryptOneContent: (...args: unknown[]) => decryptOneContentMock(...args),
   // Defensive: include the rest of the @clude/brain/memory surface so this mock doesn't
@@ -145,7 +150,7 @@ beforeEach(() => {
   authedWallet = null;
   queryQueue = [];
   updateCalls = [];
-  delete process.env.OWNER_FENCE; // default = log-only rollout mode
+  recallScope = undefined;
   storeMemoryMock.mockReset();
   recallMemoriesMock.mockReset();
   decryptOneContentMock.mockReset();
@@ -188,6 +193,7 @@ describe('DISCOVER — GET /v1/memories', () => {
         tokenization_status: 'minted',
       },
     ]);
+    authedWallet = 'wallet-1';
     const res = await request(buildApp()).get('/v1/memories?limit=10');
     expect(res.status).toBe(200);
     expect(res.body.count).toBe(1);
@@ -208,6 +214,7 @@ describe('DISCOVER — GET /v1/memories', () => {
   });
 
   it('forwards limit + tags + memory_types params to recallMemories', async () => {
+    authedWallet = 'wallet-1';
     recallMemoriesMock.mockResolvedValue([]);
     await request(buildApp()).get(
       '/v1/memories?query=foo&limit=7&tags=a&tags=b&memory_types=episodic',
@@ -267,6 +274,7 @@ describe('RETRIEVE — GET /v1/memories/:id', () => {
       },
       error: null,
     });
+    authedWallet = 'wallet-1';
     const res = await request(buildApp()).get('/v1/memories/mem-aaa');
     expect(res.status).toBe(200);
     expect(res.body.id).toBe('mem-aaa');
@@ -284,11 +292,13 @@ describe('RETRIEVE — GET /v1/memories/:id', () => {
     queryQueue.push({
       data: {
         hash_id: 'mem-old',
+        owner_wallet: 'wallet-1',
         compacted: true,
         compacted_into: 'mem-new',
       },
       error: null,
     });
+    authedWallet = 'wallet-1';
     const res = await request(buildApp()).get('/v1/memories/mem-old');
     expect(res.status).toBe(410);
     expect(res.body.error).toBe('revoked');
@@ -300,11 +310,10 @@ describe('RETRIEVE — GET /v1/memories/:id', () => {
 //
 // The PR #290 impersonation class, read variant: DISCOVER honored a bare
 // unauthenticated ?owner= as a recall scope, and RETRIEVE returned any
-// memory by hash_id cross-tenant. OWNER_FENCE=log observes (legacy behavior
-// preserved for one deploy); OWNER_FENCE=enforce blocks.
+// memory by hash_id cross-tenant. There is no switch that opens it again.
 
 describe('Owner fence (Memory 3.0 C0)', () => {
-  const tenantMemory = (owner: string | null) => ({
+  const tenantMemory = (owner: string | null, source = 'chat') => ({
     id: 9,
     hash_id: 'mem-fence',
     memory_type: 'semantic',
@@ -312,7 +321,7 @@ describe('Owner fence (Memory 3.0 C0)', () => {
     owner_wallet: owner,
     created_at: '2026-07-01T12:00:00.000Z',
     tags: [],
-    source: 'chat',
+    source,
     related_user: null,
     related_wallet: null,
     content_hash: 'h',
@@ -339,55 +348,38 @@ describe('Owner fence (Memory 3.0 C0)', () => {
   });
 
   describe('DISCOVER ?owner=', () => {
-    it('403s an unproven ?owner= under enforce, without running recall', async () => {
-      process.env.OWNER_FENCE = 'enforce';
+    it('403s an unproven ?owner=, without running recall', async () => {
       const res = await request(buildApp()).get('/v1/memories?owner=victim-wallet');
       expect(res.status).toBe(403);
       expect(res.body.error).toBe('owner_not_verified');
       expect(recallMemoriesMock).not.toHaveBeenCalled();
     });
 
-    it('serves an unproven ?owner= under default log-only mode (one-deploy observation window)', async () => {
-      recallMemoriesMock.mockResolvedValue([]);
-      const res = await request(buildApp()).get('/v1/memories?owner=victim-wallet');
-      expect(res.status).toBe(200);
-      expect(recallMemoriesMock).toHaveBeenCalled();
-    });
-
-    it('serves a PROVEN ?owner= under enforce (caller owns the wallet)', async () => {
-      process.env.OWNER_FENCE = 'enforce';
+    it('serves a PROVEN ?owner= (caller owns the wallet)', async () => {
       authedWallet = 'wallet-mine';
       recallMemoriesMock.mockResolvedValue([]);
       const res = await request(buildApp()).get('/v1/memories?owner=wallet-mine');
       expect(res.status).toBe(200);
+      expect(recallScope).toBe('wallet-mine');
     });
   });
 
   describe('RETRIEVE cross-tenant', () => {
-    it("404s another tenant's memory under enforce (no existence leak)", async () => {
-      process.env.OWNER_FENCE = 'enforce';
+    it("404s another tenant's memory (no existence leak)", async () => {
       queryQueue.push({ data: tenantMemory('victim-wallet'), error: null });
       const res = await request(buildApp()).get('/v1/memories/mem-fence');
       expect(res.status).toBe(404);
       expect(res.body.error).toBe('not_found');
     });
 
-    it("serves another tenant's memory under default log-only mode", async () => {
-      queryQueue.push({ data: tenantMemory('victim-wallet'), error: null });
-      const res = await request(buildApp()).get('/v1/memories/mem-fence');
-      expect(res.status).toBe(200);
-    });
-
-    it('serves a bot-public memory (owner_wallet null) under enforce', async () => {
-      process.env.OWNER_FENCE = 'enforce';
-      queryQueue.push({ data: tenantMemory(null), error: null });
+    it('serves a memory that was public to begin with', async () => {
+      queryQueue.push({ data: tenantMemory(null, 'question'), error: null });
       const res = await request(buildApp()).get('/v1/memories/mem-fence');
       expect(res.status).toBe(200);
       expect(res.body.id).toBe('mem-fence');
     });
 
-    it("serves the caller's OWN memory under enforce", async () => {
-      process.env.OWNER_FENCE = 'enforce';
+    it("serves the caller's OWN memory", async () => {
       authedWallet = 'wallet-mine';
       queryQueue.push({ data: tenantMemory('wallet-mine'), error: null });
       const res = await request(buildApp()).get('/v1/memories/mem-fence');

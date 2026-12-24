@@ -6,7 +6,7 @@ import { verifyMemoTransaction } from '@clude/shared/core/solana-client';
 import { getOpenRouterStats } from '@clude/shared/core/openrouter-client';
 import { isWebSearchEnabled } from '@clude/shared/core/web-search';
 import { requirePrivyAuth, optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
-import { requireOwnership, optionalOwnership } from '@clude/brain/auth/require-ownership';
+import { requireOwnership } from '@clude/brain/auth/require-ownership';
 import { traceMemory, explainMemory } from '@clude/brain/memory/trace';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import { createChildLogger } from '@clude/shared/core/logger';
@@ -14,16 +14,9 @@ import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 
 const log = createChildLogger('memory-routes');
 
-/**
- * Resolve owner scope from request.
- * Priority: req.verifiedWallet (set by requireOwnership) > ?wallet= param.
- * DID fallback is handled upstream by requireOwnership middleware.
- */
+/** The account requireOwnership proved for this request. */
 function getRequestOwner(req: Request): string | null {
-  if (req.verifiedWallet) return req.verifiedWallet;
-  const wallet = req.query.wallet as string | undefined;
-  if (wallet) return wallet;
-  return null;
+  return req.verifiedWallet ?? null;
 }
 
 async function withRequestScope<T>(req: Request, fn: () => Promise<T>): Promise<T | null> {
@@ -113,7 +106,7 @@ export function memoryRoutes(): Router {
   });
 
   // Trace a memory's full ancestry, descendants, and related memories
-  router.get('/memory/:id/trace', requirePrivyAuth, optionalOwnership, async (req: Request, res: Response) => {
+  router.get('/memory/:id/trace', requirePrivyAuth, requireOwnership, async (req: Request, res: Response) => {
     try {
       const memoryId = parseInt(req.params.id);
       if (isNaN(memoryId)) {
@@ -138,7 +131,8 @@ export function memoryRoutes(): Router {
         return;
       }
 
-      const trace = await traceMemory(memoryId, maxDepth);
+      // The walk along the links stays inside this account.
+      const trace = await withOwnerWallet(owner, () => traceMemory(memoryId, maxDepth));
       if (!trace) {
         res.status(404).json({ error: 'Memory not found' });
         return;
@@ -151,7 +145,7 @@ export function memoryRoutes(): Router {
   });
 
   // Explain a memory — "why did you think this?"
-  router.post('/memory/:id/explain', requirePrivyAuth, optionalOwnership, async (req: Request, res: Response) => {
+  router.post('/memory/:id/explain', requirePrivyAuth, requireOwnership, async (req: Request, res: Response) => {
     try {
       const memoryId = parseInt(req.params.id);
       if (isNaN(memoryId)) {
@@ -176,7 +170,7 @@ export function memoryRoutes(): Router {
         return;
       }
 
-      const result = await explainMemory(memoryId, question);
+      const result = await withOwnerWallet(owner, () => explainMemory(memoryId, question));
       if (!result) {
         res.status(404).json({ error: 'Memory not found or explanation failed' });
         return;
@@ -499,6 +493,7 @@ export function memoryRoutes(): Router {
         const { data, error } = await db
           .from('memories')
           .select('id, memory_type, content, summary, tags, importance, decay_factor, created_at, source')
+          .eq('owner_wallet', req.verifiedWallet!)
           .in('source', ['active_reflection', 'reflection', 'emergence', 'consolidation'])
           .gte('decay_factor', 0.05)
           .order('created_at', { ascending: false })

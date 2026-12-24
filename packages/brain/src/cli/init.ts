@@ -276,11 +276,6 @@ export async function runInit(): Promise<void> {
       if (!agentName || agentName.length < 2) {
         printWarn('Name must be at least 2 characters — skipping registration');
       } else {
-        printInfo('Optional: link a Solana wallet to prove ownership of your memories.');
-        printInfo('Public address only — no private key needed.\n');
-        config.ownerWallet = await ask(rl, 'Solana wallet address (Enter to skip): ');
-        console.log('');
-
         config.cortexHostUrl = 'https://clude.io';
 
         process.stdout.write(`  ${c.gray}Registering on clude.io...${c.reset}`);
@@ -289,10 +284,7 @@ export async function runInit(): Promise<void> {
           const res = await fetch(`${config.cortexHostUrl}/api/cortex/register`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: agentName,
-              wallet: config.ownerWallet || undefined,
-            }),
+            body: JSON.stringify({ name: agentName }),
           });
 
           if (process.stdout.clearLine) {

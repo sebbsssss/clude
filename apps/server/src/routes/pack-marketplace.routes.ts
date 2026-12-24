@@ -31,10 +31,10 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { getDb } from '@clude/shared/core/database';
 import { requirePrivyAuth, optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
-import { requireOwnership } from '@clude/brain/auth/require-ownership';
+import { requireOwnership, callerOwnsWallet } from '@clude/brain/auth/require-ownership';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { evaluateGate, type GateInput, type GateBlockingReason } from '../lib/compliance-gate.js';
-import { buildPackPreview, type PreviewMemoryBody } from '../lib/pack-preview.js';
+import { buildPackPreview, type PreviewMemoryBody, type PreviewRedaction } from '../lib/pack-preview.js';
 import { randomBytes } from 'node:crypto';
 
 const log = createChildLogger('pack-marketplace-routes');
@@ -723,7 +723,8 @@ export function packMarketplaceRoutes(): Router {
   /**
    * GET /v1/listings/:id/preview — sealed-safe preview via the shared
    * `buildPackPreview` helper (Merkle proofs over the revealed slice; per-leaf
-   * plaintext suppressed for personal packs). Reveals `preview_sample_count` leaves.
+   * plaintext suppressed for personal packs). Reveals `preview_sample_count` leaves, as much of
+   * them as `preview_redaction` allows. Before it is listed, only the seller can see it.
    */
   router.get('/v1/listings/:id/preview', optionalPrivyAuth, async (req: Request, res: Response) => {
     const id = String(req.params.id ?? '');
@@ -735,7 +736,7 @@ export function packMarketplaceRoutes(): Router {
       const db = getDb();
       const { data: listing, error: lErr } = await db
         .from('pack_listings')
-        .select('listing_id, pack_id, preview_sample_count')
+        .select('listing_id, pack_id, seller_wallet, status, preview_sample_count, preview_redaction')
         .eq('listing_id', id)
         .limit(1)
         .maybeSingle();
@@ -744,11 +745,18 @@ export function packMarketplaceRoutes(): Router {
         res.status(500).json({ error: 'preview_failed' } satisfies ErrorBody);
         return;
       }
-      if (!listing) {
+      const lr = listing as {
+        listing_id: string;
+        pack_id: string;
+        seller_wallet: string;
+        status: string;
+        preview_sample_count: number;
+        preview_redaction: PreviewRedaction;
+      } | null;
+      if (!lr || (lr.status !== 'listed' && !(await callerOwnsWallet(req, lr.seller_wallet)))) {
         res.status(404).json({ error: 'listing_not_found' } satisfies ErrorBody);
         return;
       }
-      const lr = listing as { listing_id: string; pack_id: string; preview_sample_count: number };
 
       const { data: packData, error: pErr } = await db
         .from('memory_packs')
@@ -789,11 +797,11 @@ export function packMarketplaceRoutes(): Router {
         return;
       }
 
-      const count = Math.max(1, Math.min(lr.preview_sample_count || 1, PREVIEW_MAX_REVEAL));
+      const count = Math.max(0, Math.min(lr.preview_sample_count, PREVIEW_MAX_REVEAL));
       const revealMemoryIds = contents.slice(0, Math.min(count, contents.length)).map((r) => r.memory_id);
       const { data: memoriesRaw } = await db
         .from('memories')
-        .select('id, hash_id, memory_type, content, owner_wallet, created_at, tags')
+        .select('id, hash_id, memory_type, content, summary, owner_wallet, created_at, tags')
         .in('id', revealMemoryIds);
       const memoryById = new Map<number, PreviewMemoryBody>();
       for (const m of (memoriesRaw ?? []) as PreviewMemoryBody[]) memoryById.set(m.id, m);
@@ -811,7 +819,7 @@ export function packMarketplaceRoutes(): Router {
         },
         contents,
         memoryById,
-        { count, maxReveal: PREVIEW_MAX_REVEAL },
+        { count, maxReveal: PREVIEW_MAX_REVEAL, redaction: lr.preview_redaction },
       );
       if (!preview.ok) {
         if (preview.reason === 'root_mismatch') {

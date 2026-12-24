@@ -9,8 +9,8 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { createChatUploadsRouter } from './chat-uploads.routes';
 import { buildSystemPrompt, renderMemoryLine } from '../lib/memory-prompt';
-import { createHash } from 'crypto';
 import { authenticateAgent, authenticateAgentByDid, type AgentRegistration, findOrCreateAgentForWallet, findOrCreateAgentForDid } from '@clude/brain/features/agent-tier';
+import { ensureAccountOwner } from '@clude/brain/auth/account-owner';
 import { requirePrivyAuth } from '@clude/brain/auth/privy-auth';
 import { resolveWalletsForDid } from '@clude/brain/auth/privy-wallet-resolver';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
@@ -161,17 +161,12 @@ async function chatAuth(req: Request, res: Response, next: NextFunction): Promis
       return;
     }
 
-    let ownerWallet = agent.owner_wallet;
-    if (!ownerWallet) {
-      // Auto-assign deterministic wallet-like ID (same as cortex-routes.ts)
-      ownerWallet = createHash('sha256').update(`cortex:${agent.agent_id}`).digest('hex').slice(0, 44);
-      const db = getDb();
-      await db.from('agent_keys').update({ owner_wallet: ownerWallet }).eq('id', agent.id);
-      agent.owner_wallet = ownerWallet;
-      log.info({ agentId: agent.agent_id, ownerWallet }, 'Auto-assigned owner_wallet for chat agent');
+    try {
+      (req as ChatRequest).ownerWallet = await ensureAccountOwner(agent);
+    } catch {
+      res.status(500).json({ error: 'Could not load this account. Try again.' });
+      return;
     }
-
-    (req as ChatRequest).ownerWallet = ownerWallet;
     next();
     return;
   }
