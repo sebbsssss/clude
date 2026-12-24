@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clude-memory"
+dynamic = ["version"]
+description = "Long-term memory for AI apps. Clude remembers what your users said, replaces what is outdated and finds it again."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+keywords = ["ai", "memory", "agents", "llm", "long-term-memory", "personalization", "clude"]
+dependencies = ["httpx>=0.24,<1"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://clude.io/memory-api"
+Source = "https://github.com/sebbsssss/clude"
+
+[dependency-groups]
+dev = ["pytest>=8", "mypy>=1.10", "ruff>=0.6"]
+
+[tool.hatch.version]
+path = "clude_memory/_client.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["clude_memory", "README.md"]
+
+[tool.mypy]
+strict = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["UP006", "UP007", "UP035", "UP045"] # keeps the types readable on Python 3.9
