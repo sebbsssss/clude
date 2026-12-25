@@ -1000,6 +1000,9 @@ const CORE_TABLES = [
   'chat_messages',
 ] as const;
 
+/** The column a table probe asks for, where the table has no `id`. */
+const PROBE_COLUMNS: Partial<Record<(typeof CORE_TABLES)[number], string>> = { rate_limits: 'key' };
+
 /** Core RPCs whose absence means a stale/partial schema (both live in the blob + migrations). */
 const CORE_RPC_PROBES: Array<{ name: string; args: Record<string, unknown> }> = [
   { name: 'get_linked_memories', args: { seed_ids: [], min_strength: 0.1, max_results: 1, filter_owner: null } },
@@ -1035,33 +1038,42 @@ export function getSchemaDriftReport(): SchemaReport | null {
 
 const MISSING_RE = /does not exist|could not find|schema cache/i;
 
+interface ProbeResult {
+  missing?: string;
+  probeError?: string;
+}
+
+async function probeTable(db: SupabaseClient, table: (typeof CORE_TABLES)[number]): Promise<ProbeResult> {
+  try {
+    const { error } = await db.from(table).select(PROBE_COLUMNS[table] ?? 'id', { head: true }).limit(1);
+    if (!error) return {};
+    return MISSING_RE.test(error.message ?? '') ? { missing: table } : { probeError: `${table}: ${error.message}` };
+  } catch (err) {
+    return { probeError: `${table}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+async function probeRpc(db: SupabaseClient, probe: (typeof CORE_RPC_PROBES)[number]): Promise<ProbeResult> {
+  try {
+    const { error } = await db.rpc(probe.name, probe.args);
+    return error && MISSING_RE.test(error.message ?? '') ? { missing: probe.name } : {};
+  } catch (err) {
+    return { probeError: `${probe.name}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+// The probes change nothing and do not depend on each other, so they are sent together. None of them
+// rejects, and the report follows the order of the lists above, not the order of the answers.
 async function verifyCoreSchema(db: SupabaseClient): Promise<{ missingTables: string[]; brokenRpcs: string[]; probeErrors: string[] }> {
-  const missingTables: string[] = [];
-  const probeErrors: string[] = [];
-
-  for (const table of CORE_TABLES) {
-    try {
-      const { error } = await db.from(table).select('id', { head: true, count: 'exact' }).limit(1);
-      if (error) {
-        if (MISSING_RE.test(error.message ?? '')) missingTables.push(table);
-        else probeErrors.push(`${table}: ${error.message}`);
-      }
-    } catch (err) {
-      probeErrors.push(`${table}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  const brokenRpcs: string[] = [];
-  for (const probe of CORE_RPC_PROBES) {
-    try {
-      const { error } = await db.rpc(probe.name, probe.args);
-      if (error && MISSING_RE.test(error.message ?? '')) brokenRpcs.push(probe.name);
-    } catch (err) {
-      probeErrors.push(`${probe.name}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  return { missingTables, brokenRpcs, probeErrors };
+  const [tables, rpcs] = await Promise.all([
+    Promise.all(CORE_TABLES.map((table) => probeTable(db, table))),
+    Promise.all(CORE_RPC_PROBES.map((probe) => probeRpc(db, probe))),
+  ]);
+  return {
+    missingTables: tables.flatMap((r) => r.missing ?? []),
+    brokenRpcs: rpcs.flatMap((r) => r.missing ?? []),
+    probeErrors: [...tables, ...rpcs].flatMap((r) => r.probeError ?? []),
+  };
 }
 
 /**
