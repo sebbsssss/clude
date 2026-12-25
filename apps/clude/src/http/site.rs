@@ -178,7 +178,8 @@ pub async fn page(State(app): State<Shared>, uri: Uri, headers: HeaderMap) -> Re
     // One address for every page, not three.
     let short = path.strip_suffix("index.html").or_else(|| path.strip_suffix(".html")).unwrap_or(path);
     let short = if short.len() > 1 { short.trim_end_matches('/') } else { short };
-    if short != path && short.starts_with('/') && !short.starts_with("//") {
+    // Browsers read "//host" and "/\\host" as the address of another site.
+    if short != path && short.starts_with('/') && !short[1..].starts_with(['/', '\\']) {
         return leads_to(short);
     }
 

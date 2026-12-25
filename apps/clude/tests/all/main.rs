@@ -8,6 +8,7 @@ mod chat;
 mod connect;
 mod leaving;
 mod plans;
+mod site;
 mod stand_ins;
 mod v1;
 mod world;
