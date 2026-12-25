@@ -90,9 +90,9 @@ export class Cortex {
   /** Initialize database schema, encryption, and on-chain registry. Call before store/recall. */
   async init(): Promise<void> {
     if (this.hostedMode) {
-      // Verify API key is valid by pinging stats
+      // Verify API key is valid; check=1 leaves the statistics out
       try {
-        await this.http!.get('/api/cortex/stats');
+        await this.http!.get('/api/cortex/stats', { check: '1' });
       } catch (err) {
         throw new Error(`Cortex hosted init failed — check your API key. ${(err as Error).message}`);
       }

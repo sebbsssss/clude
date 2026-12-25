@@ -363,6 +363,13 @@ export function cortexRoutes(): Router {
 
   // GET /stats — memory statistics
   router.get('/stats', async (req: Request, res: Response) => {
+    // ?check=1 only asks whether the key works, which the middleware above has already answered.
+    // A parameter and not a route of its own: servers that do not know it send the statistics, also with 200.
+    if (req.query.check === '1') {
+      res.json({ ok: true });
+      return;
+    }
+
     try {
       const cortexReq = req as CortexRequest;
 

@@ -113,12 +113,12 @@ class CludeAPI {
     throw new Error(`API error: ${result.status} ${result.message}`);
   }
 
-  /** Validate a Cortex API key by pinging stats. Bypasses request() to avoid triggering auth expiry. */
+  /** Ask only whether the Cortex API key works. Bypasses request() to avoid triggering auth expiry. */
   async validateApiKey(): Promise<boolean> {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
-      const res = await fetch(`${this.agentEndpoint}/api/cortex/stats`, { headers });
+      const res = await fetch(`${this.agentEndpoint}/api/cortex/stats?check=1`, { headers });
       return res.ok;
     } catch {
       return false;
