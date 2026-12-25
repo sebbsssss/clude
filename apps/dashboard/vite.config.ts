@@ -1,6 +1,14 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type PreviewServer, type ViteDevServer } from 'vite'
 import react from '@vitejs/plugin-react'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
+
+// Like the server (static.routes.ts), answer the public pages with guest.html.
+const serveGuestPages = (server: ViteDevServer | PreviewServer) => {
+  server.middlewares.use((req, _res, next) => {
+    if (/^\/dashboard\/(ansem|lotr)\/?(\?|$)/i.test(req.url ?? '')) req.url = '/dashboard/guest.html'
+    next()
+  })
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -10,6 +18,7 @@ export default defineConfig({
       include: ['buffer'],
       globals: { Buffer: true },
     }),
+    { name: 'guest-pages', configureServer: serveGuestPages, configurePreviewServer: serveGuestPages },
   ],
   envDir: '../..',
   base: '/dashboard/',
@@ -22,6 +31,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      input: { index: `${import.meta.dirname}/index.html`, guest: `${import.meta.dirname}/guest.html` },
+    },
     commonjsOptions: {
       // `@clude/shared` is a CommonJS workspace package symlinked under node_modules → its real
       // path is packages/shared/dist (outside node_modules), so the default `/node_modules/`

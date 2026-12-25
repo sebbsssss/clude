@@ -1,0 +1,4 @@
+/* The style sheets of main.tsx, as a file of their own. If guest.tsx imported them directly, the
+   bundler would share them with the dashboard and load them before its page styles, not after. */
+@import './index.css';
+@import './revamp.css';
