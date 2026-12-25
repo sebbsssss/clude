@@ -7,6 +7,7 @@ import { asFile, attach, type Attached, MOST } from '../files';
 import { Icon, Waiting } from '../icons';
 import { Markdown } from '../markdown';
 import { Card, counted, forgetWithRegret, NoteForm } from '../notes';
+import { beginning } from '../pieces';
 import { path } from '../router';
 import { start, usage } from '../state';
 import type { Attachment, Change, Message } from '../types';
@@ -386,7 +387,7 @@ function Change({ it, undo }: { it: Change; undo: () => Promise<void> }) {
         <>
           <span>{it.undone ? 'Undone' : WHAT[it.event]}</span>
           {!it.undone && it.event_date && it.event !== 'DELETE' && <span>{civil(it.event_date)}</span>}
-          {!it.undone && it.event === 'UPDATE' && it.previous_memory && <span>before: {it.previous_memory}</span>}
+          {!it.undone && it.event === 'UPDATE' && it.previous_memory && <span>before: {beginning(it.previous_memory) ?? it.previous_memory}</span>}
           {!it.undone && (
             <Doing class="plain" onClick={() => take().catch((error) => tell(said(error)))}>
               Undo

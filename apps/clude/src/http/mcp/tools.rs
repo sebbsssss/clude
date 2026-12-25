@@ -149,10 +149,10 @@ async fn recall(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
     fields.done()?;
     let names = Names::me();
     let found: Vec<Memory> = match &query {
-        None => app.engine.list(guest.account, &names, None, limit, None).await?,
+        None => app.engine.list(guest.account, &names, &[], limit, None).await?,
         Some(query) => {
             let mut caller = app.accounts.open(guest.account, Kind::Search).await?;
-            let search = Search { names: &names, query, metadata: None, limit, min_score: 0.0 };
+            let search = Search { names: &names, query, metadata: &[], limit, min_score: 0.0 };
             let work = async { Ok(app.engine.search(guest.account, search).await?) };
             calls::counted(app, &mut caller, Kind::Search, work).await?.into_iter().map(|(memory, _)| memory).collect()
         }

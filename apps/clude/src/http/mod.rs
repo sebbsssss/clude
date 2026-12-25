@@ -3,6 +3,7 @@
 mod app;
 mod calls;
 mod conversation;
+mod cortex;
 mod cron;
 mod fields;
 mod guard;
@@ -110,6 +111,7 @@ pub fn router(app: Shared) -> Router {
     let api = Router::new()
         .nest("/api/v1", v1::routes())
         .nest("/api/app", app::routes())
+        .nest("/api/cortex", cortex::routes())
         .layer(from_fn_with_state(app.clone(), guard::per_address::<1_200>));
     // Behind one address of Claude or ChatGPT there are many people.
     let for_apps =

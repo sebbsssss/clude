@@ -102,7 +102,7 @@ impl Store {
         names: &Names,
         query: &str,
         vector: Option<Vec<f32>>,
-        metadata: Option<&Value>,
+        metadata: &[Value],
         limit: i32,
         min_score: f64,
     ) -> Result<Vec<(Memory, f64)>, MemoryError> {
@@ -111,7 +111,7 @@ impl Store {
             .rows(
                 "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, score
                    FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                params![account, names.user, names.agent, names.app, names.run, query, vector, metadata.cloned(), limit, min_score],
+                params![account, names.user, names.agent, names.app, names.run, query, vector, metadata.to_vec(), limit, min_score],
             )
             .await?;
         Ok(rows.iter().map(|row| (memory(row), row.get(11))).collect())
@@ -121,7 +121,7 @@ impl Store {
         &self,
         account: Uuid,
         names: &Names,
-        metadata: Option<&Value>,
+        metadata: &[Value],
         limit: i32,
         before: Option<Before>,
     ) -> Result<Vec<Memory>, MemoryError> {
@@ -136,7 +136,7 @@ impl Store {
                     names.agent,
                     names.app,
                     names.run,
-                    metadata.cloned(),
+                    metadata.to_vec(),
                     limit,
                     before.map(|b| b.created_at),
                     before.map(|b| b.id)
@@ -146,16 +146,17 @@ impl Store {
         Ok(rows.iter().map(memory).collect())
     }
 
-    pub async fn get(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Memory>, MemoryError> {
-        let row = self
+    /// Those that exist, in any order.
+    pub async fn some(&self, account: Uuid, whose: Whose, ids: Vec<Uuid>) -> Result<Vec<Memory>, MemoryError> {
+        let rows = self
             .db
-            .row(
+            .rows(
                 "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
-                   FROM clude.memories WHERE id = $2 AND account_id = $1 AND (user_id = $4) = $3",
-                params![account, id, whose == Whose::Mine, ME],
+                   FROM clude.memories WHERE id = ANY ($2) AND account_id = $1 AND (user_id = $4) = $3",
+                params![account, ids, whose == Whose::Mine, ME],
             )
             .await?;
-        Ok(row.as_ref().map(memory))
+        Ok(rows.iter().map(memory).collect())
     }
 
     /// Every version of a memory, oldest first. Nothing when there is no such memory.
@@ -200,6 +201,17 @@ impl Store {
             )
             .await?;
         Ok(row.get(0))
+    }
+
+    /// Memories that have no vector yet, the oldest first.
+    pub async fn without_vector(&self, account: Uuid, max: i32) -> Result<Vec<(Uuid, String)>, MemoryError> {
+        let sql = "SELECT id, memory FROM clude.memories WHERE account_id = $1 AND embedding IS NULL ORDER BY created_at LIMIT $2::int";
+        Ok(self.db.rows(sql, params![account, max]).await?.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
+    pub async fn set_vectors(&self, memories: Vec<Uuid>, vectors: Vec<f32>) -> Result<(), MemoryError> {
+        self.db.rows("SELECT clude.set_vectors($1, $2)", params![memories, vectors]).await?;
+        Ok(())
     }
 
     pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<bool, MemoryError> {

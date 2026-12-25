@@ -274,6 +274,7 @@ Your plan sets how many conversations you can add and how many searches you can 
 
 - One add is one conversation, however many facts come out of it. It also counts when there was nothing to remember, because the model has read it.
 - Changing the text of a memory counts as an add. Reading, listing, deleting and changing metadata cost nothing.
+- Keys that begin with `clk_` and the earlier calls under `/api/cortex` keep working. New programs should use the calls on this page.
 - What connected apps look up and add counts too. The chat in Clude has its own allowance.
 - A call that fails on our side does not count.
 - Adds and searches tell you where you stand: `clude-monthly-limit`, `clude-monthly-remaining` and `clude-monthly-reset` are headers of the answer.

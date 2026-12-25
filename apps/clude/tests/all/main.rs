@@ -6,6 +6,7 @@
 mod app;
 mod chat;
 mod connect;
+mod from_before;
 mod leaving;
 mod plans;
 mod site;

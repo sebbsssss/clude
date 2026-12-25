@@ -30,22 +30,30 @@ fn database() -> &'static str {
         let made = thread::spawn(|| {
             let runtime = tokio::runtime::Runtime::new().expect("a runtime");
             runtime.block_on(async {
-                let server = database_server();
-                let name = format!("clude_test_{}", std::process::id());
-                let admin = Db::new(&format!("{server}/postgres"), None, 1).expect("TEST_DATABASE_URL");
+                let admin = admin();
+                // What earlier runs have left behind.
                 let old = "SELECT datname::text FROM pg_database d WHERE datname LIKE 'clude\\_test\\_%'
                              AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname)";
                 for row in admin.rows(old, &[]).await.expect("Tests need a Postgres server, see README.md") {
                     let _ = admin.rows(&format!("DROP DATABASE {}", row.get::<_, String>(0)), &[]).await;
                 }
-                admin.rows(&format!("CREATE DATABASE {name}"), &[]).await.expect("a new database");
-                let url = format!("{server}/{name}");
-                Db::new(&url, None, 1).unwrap().migrate().await.expect("the tables");
-                url
+                new_database(&admin, "all").await
             })
         });
         made.join().expect("the test database")
     })
+}
+
+fn admin() -> Db {
+    Db::new(&format!("{}/postgres", database_server()), None, 1).expect("TEST_DATABASE_URL")
+}
+
+async fn new_database(admin: &Db, name: &str) -> String {
+    let name = format!("clude_test_{}_{name}", std::process::id());
+    admin.rows(&format!("CREATE DATABASE {name}"), &[]).await.expect("a new database");
+    let url = format!("{}/{name}", database_server());
+    Db::new(&url, None, 1).unwrap().migrate().await.expect("the tables");
+    url
 }
 
 pub struct World {
@@ -93,6 +101,15 @@ pub struct Customer {
 impl World {
     pub async fn new() -> Self {
         Self::with(|_| {}).await
+    }
+
+    /// With a database of its own. For work that is done for everybody at once, such as a round of
+    /// upkeep: it would also do what other tests have left to do.
+    pub async fn alone() -> Self {
+        // The other databases are only tidied up once.
+        database();
+        let url = new_database(&admin(), &Uuid::new_v4().simple().to_string()).await;
+        Self::with(|config| config.database_url = url).await
     }
 
     pub async fn with(change: impl FnOnce(&mut Config)) -> Self {

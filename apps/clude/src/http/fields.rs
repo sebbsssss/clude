@@ -176,7 +176,8 @@ pub fn cursor(place: impl Serialize) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(&place).unwrap_or_default())
 }
 
-fn is_storable(value: &Value) -> bool {
+/// Postgres refuses to store a NUL.
+pub fn is_storable(value: &Value) -> bool {
     match value {
         Value::String(text) => !text.contains('\0'),
         Value::Array(items) => items.iter().all(is_storable),

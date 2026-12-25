@@ -245,6 +245,32 @@ impl Accounts {
         Err(ApiError::unavailable("Signing in did not work. Try again in a moment"))
     }
 
+    /// Whether somebody is here for the first time, and there are accounts that wait for their wallet.
+    pub async fn may_have_old(&self, login_id: &str) -> Result<bool> {
+        let sql = "SELECT NOT EXISTS (SELECT 1 FROM clude.accounts WHERE login_id = $1)
+                      AND EXISTS (SELECT 1 FROM clude.accounts WHERE login_id LIKE 'wallet:%')";
+        Ok(self.db.one(sql, params![login_id]).await?.get(0))
+    }
+
+    /// The account that was brought over for one of these wallets belongs to this login from now on.
+    pub async fn hand_over(&self, wallets: &[String], login_id: &str) -> Result<()> {
+        let old: Vec<String> = wallets.iter().map(|address| format!("wallet:{address}")).collect();
+        let done = self
+            .db
+            .rows(
+                "UPDATE clude.accounts SET login_id = $1, updated_at = now()
+                  WHERE id = (SELECT id FROM clude.accounts WHERE login_id = ANY ($2) ORDER BY memories_stored DESC, id LIMIT 1)
+                    AND NOT EXISTS (SELECT 1 FROM clude.accounts WHERE login_id = $1)",
+                params![login_id, old],
+            )
+            .await;
+        match done {
+            // They sign in twice at the same moment, and the other one was faster.
+            Ok(_) | Err(DbError::Duplicate) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Who a cookie belongs to. Each visit after a day keeps the session alive for another 30.
     pub async fn session(&self, secret: &str) -> Result<Option<Session>> {
         let hash = secrets::fingerprint(secret);
@@ -368,8 +394,11 @@ impl Accounts {
     }
 }
 
+/// Also the keys of the Clude before this one, which people still have in their programs.
 pub fn is_key(text: &str) -> bool {
-    text.strip_prefix(KEY_PREFIX).is_some_and(|rest| rest.len() == KEY_LENGTH && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
+    let rest = |prefix: &str, length: usize| text.strip_prefix(prefix).filter(|rest| rest.len() == length);
+    rest(KEY_PREFIX, KEY_LENGTH).is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric()))
+        || rest("clk_", 48).is_some_and(|rest| rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 fn api_key(row: &Row) -> ApiKey {

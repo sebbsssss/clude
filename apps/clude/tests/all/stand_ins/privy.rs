@@ -1,6 +1,9 @@
 //! Privy, which signs people in. Every address gets the code 123456, and wallets really have to sign.
 
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, ED25519, EcdsaKeyPair, UnparsedPublicKey};
 use axum::{
@@ -26,13 +29,16 @@ const KEY: &str = "stand-in";
 /// Holds the key that all tokens are signed with. A new one for every run.
 pub struct Desk {
     key: EncodingKey,
-    nonces: std::sync::Mutex<HashSet<String>>,
+    nonces: Mutex<HashSet<String>>,
+    /// What people have signed in with, or linked to their login.
+    linked: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl Default for Desk {
     fn default() -> Self {
         let pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
-        Self { key: EncodingKey::from_ec_der(pair.to_pkcs8v1().unwrap().as_ref()), nonces: Default::default() }
+        let key = EncodingKey::from_ec_der(pair.to_pkcs8v1().unwrap().as_ref());
+        Self { key, nonces: Default::default(), linked: Default::default() }
     }
 }
 
@@ -45,6 +51,10 @@ impl Desk {
         let header = Header { kid: Some(KEY.into()), ..Header::new(Algorithm::ES256) };
         jsonwebtoken::encode(&header, &claims, &self.key).unwrap()
     }
+
+    pub fn link(&self, login_id: &str, account: Value) {
+        self.linked.lock().unwrap().entry(login_id.into()).or_default().push(account);
+    }
 }
 
 /// The same person gets the same id every time.
@@ -56,6 +66,7 @@ fn login_id(who: &str) -> String {
 fn signed_in(own: &StandIns, who: &str, account: Value) -> Response {
     let id = login_id(who);
     let token = own.privy.token(&id, |_| {});
+    own.privy.link(&id, account.clone());
     Json(json!({
         "user": { "id": id, "linked_accounts": [account] }, "token": token, "privy_access_token": null,
         "refresh_token": "unused", "identity_token": null, "session_update_action": "set", "is_new_user": false
@@ -110,10 +121,23 @@ async fn from_other_sites(request: Request, next: Next) -> Response {
     response
 }
 
-/// Only for our server, which knows the secret.
-pub async fn delete_user(State(own): State<StandIns>, Path(id): Path<String>, headers: HeaderMap) -> StatusCode {
+/// Only our server knows the secret.
+fn is_our_server(headers: &HeaderMap) -> bool {
     let expected = format!("Basic {}", STANDARD.encode(format!("{APP}:{SECRET}")));
-    if headers.get(header::AUTHORIZATION).is_none_or(|it| it != &expected) || !headers.contains_key("privy-app-id") {
+    headers.get(header::AUTHORIZATION).is_some_and(|it| it == &expected) && headers.contains_key("privy-app-id")
+}
+
+pub async fn user(State(own): State<StandIns>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    if !is_our_server(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    own.see("privy-user", &json!(id));
+    let linked = own.privy.linked.lock().unwrap().get(&id).cloned().unwrap_or_default();
+    Json(json!({ "id": id, "created_at": 1, "linked_accounts": linked, "has_accepted_terms": false, "is_guest": false })).into_response()
+}
+
+pub async fn delete_user(State(own): State<StandIns>, Path(id): Path<String>, headers: HeaderMap) -> StatusCode {
+    if !is_our_server(&headers) {
         return StatusCode::UNAUTHORIZED;
     }
     own.see("privy-deleted", &json!(id));

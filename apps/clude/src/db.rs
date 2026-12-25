@@ -76,7 +76,7 @@ macro_rules! typed {
 typed! {
     &str => TEXT, String => TEXT, Vec<String> => TEXT_ARRAY,
     bool => BOOL, i32 => INT4, i64 => INT8, f64 => FLOAT8, Vec<f32> => FLOAT4_ARRAY, &[f32] => FLOAT4_ARRAY,
-    Uuid => UUID, Vec<Uuid> => UUID_ARRAY, Value => JSONB, Timestamp => TIMESTAMPTZ, Date => DATE, Vec<u8> => BYTEA,
+    Uuid => UUID, Vec<Uuid> => UUID_ARRAY, Vec<i64> => INT8_ARRAY, Value => JSONB, Vec<Value> => JSONB_ARRAY, Timestamp => TIMESTAMPTZ, Date => DATE, Vec<u8> => BYTEA,
 }
 impl<T: Typed> Typed for Option<T> {
     const TYPE: Type = T::TYPE;

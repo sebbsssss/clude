@@ -28,6 +28,7 @@ use crate::{
     accounts::{Session, Standing},
     error::{ApiError, Result},
     models,
+    privy::Privy,
 };
 
 pub fn routes() -> Router<Shared> {
@@ -102,8 +103,30 @@ async fn sign_in(State(app): State<Shared>, parts: Parts, Body(body): Body) -> R
     fields.done()?;
     let privy = app.privy.as_ref().ok_or_else(|| ApiError::not_set_up("Signing in is not set up on this server"))?;
     let login_id = privy.login_id(&token).await?;
+    find_old_account(&app, privy, &login_id).await?;
     let (session, secret) = app.accounts.sign_in(&login_id, &label).await?;
     welcome(&app, Some(&session), Some(&secret)).await
+}
+
+/// Some accounts that were brought over only know the wallet of their owner. At the first sign-in Privy
+/// tells us which wallets are theirs.
+async fn find_old_account(app: &Shared, privy: &Privy, login_id: &str) -> Result<()> {
+    if !privy.may_act() || !app.accounts.may_have_old(login_id).await? {
+        return Ok(());
+    }
+    match privy.wallets(login_id).await {
+        Ok(wallets) => app.accounts.hand_over(&wallets, login_id).await,
+        // Our settings are wrong. That must not keep new people out.
+        Err(error) if error.status().is_some_and(|it| it.is_client_error() && it != StatusCode::TOO_MANY_REQUESTS) => {
+            tracing::error!(error = %error.without_url(), "Privy does not tell us which wallets somebody has");
+            Ok(())
+        }
+        // Now they would get a new account and never find the old one.
+        Err(error) => {
+            tracing::warn!(error = %error.without_url(), "Privy could not be asked which wallets somebody has");
+            Err(ApiError::unavailable("Signing in does not work right now. Try again in a moment"))
+        }
+    }
 }
 
 async fn sign_out(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {

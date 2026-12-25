@@ -94,7 +94,7 @@ impl StandIns {
             .route("/vectors", post(vectors::answer))
             .route("/privy/api/v1/apps/{app}/jwks.json", get(privy::keys))
             .nest("/privy/api/v1", privy::routes())
-            .route("/privy/v1/users/{id}", delete(privy::delete_user))
+            .route("/privy/v1/users/{id}", get(privy::user).delete(privy::delete_user))
             .nest("/stripe", stripe::routes())
             .route("/apps/{name}", get(published))
             .layer(DefaultBodyLimit::max(40_000_000))

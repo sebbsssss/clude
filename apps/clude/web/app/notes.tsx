@@ -3,6 +3,7 @@
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { call, said } from './api';
+import { beginning } from './pieces';
 import { usage, put } from './state';
 import type { Change, Memory } from './types';
 import { grow, tell } from './ui';
@@ -103,10 +104,21 @@ export function NoteForm({ text, onSave, onCancel, label = 'Save' }: { text: str
 }
 
 export function Card({ children, about, class: look = '' }: { children: ComponentChildren; about?: ComponentChildren; class?: string }) {
+  const [whole, setWhole] = useState(false);
+  const short = typeof children === 'string' ? beginning(children) : null;
   return (
     <div class={`card ${look}`}>
-      <div class="note">{children}</div>
-      {about && <div class="about">{about}</div>}
+      <div class="note">{short && !whole ? short : children}</div>
+      {(about || short) && (
+        <div class="about">
+          {short && (
+            <button type="button" class="plain" aria-expanded={whole} onClick={() => setWhole(!whole)}>
+              {whole ? 'Show less' : 'Show all'}
+            </button>
+          )}
+          {about}
+        </div>
+      )}
     </div>
   );
 }

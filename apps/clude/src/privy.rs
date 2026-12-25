@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use jiff::Timestamp;
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation,
@@ -34,6 +34,19 @@ pub struct Privy {
 struct Claims {
     sub: String,
     iat: i64,
+}
+
+#[derive(Deserialize)]
+struct Person {
+    linked_accounts: Vec<Linked>,
+}
+
+#[derive(Deserialize)]
+struct Linked {
+    #[serde(rename = "type")]
+    kind: String,
+    chain_type: Option<String>,
+    address: Option<String>,
 }
 
 impl Privy {
@@ -89,21 +102,29 @@ impl Privy {
     }
 
     /// Whether we may do things in the name of our Privy account.
-    pub fn may_delete(&self) -> bool {
+    pub fn may_act(&self) -> bool {
         self.settings.secret.is_some()
+    }
+
+    fn about(&self, method: Method, login_id: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}/v1/users/{login_id}", self.settings.api_url))
+            .basic_auth(&self.settings.app_id, self.settings.secret.as_ref())
+            .header("privy-app-id", &self.settings.app_id)
+            .timeout(Duration::from_secs(15))
+    }
+
+    /// The Solana wallets this person has proven to be theirs.
+    pub async fn wallets(&self, login_id: &str) -> reqwest::Result<Vec<String>> {
+        let person: Person = self.about(Method::GET, login_id).send().await?.error_for_status()?.json().await?;
+        let solana = person.linked_accounts.into_iter().filter(|it| it.kind == "wallet" && it.chain_type.as_deref() == Some("solana"));
+        Ok(solana.filter_map(|it| it.address).collect())
     }
 
     /// Deletes a login for good. Whoever signs in with the same address again is somebody new. Fine when
     /// it is gone already.
     pub async fn delete_login(&self, login_id: &str) -> bool {
-        let url = format!("{}/v1/users/{login_id}", self.settings.api_url);
-        let request = self
-            .http
-            .delete(url)
-            .basic_auth(&self.settings.app_id, self.settings.secret.as_ref())
-            .header("privy-app-id", &self.settings.app_id)
-            .timeout(Duration::from_secs(15));
-        match request.send().await {
+        match self.about(Method::DELETE, login_id).send().await {
             Ok(answer) if answer.status().is_success() || answer.status() == StatusCode::NOT_FOUND => true,
             Ok(answer) => {
                 tracing::warn!(status = answer.status().as_u16(), "Privy did not delete a login");

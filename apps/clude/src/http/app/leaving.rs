@@ -36,7 +36,7 @@ pub async fn delete(State(app): State<Shared>, session: Session, headers: Header
         }
         None => {}
     }
-    app.accounts.delete(session.account, app.privy.as_ref().is_some_and(|it| it.may_delete())).await?;
+    app.accounts.delete(session.account, app.privy.as_ref().is_some_and(|it| it.may_act())).await?;
     let mut response = StatusCode::NO_CONTENT.into_response();
     if guard::cookie_in(&app, &headers).is_some() {
         give(&mut response, &guard::set_cookie(&app, None));

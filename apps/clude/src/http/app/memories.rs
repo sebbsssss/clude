@@ -66,7 +66,7 @@ async fn list(State(app): State<Shared>, session: Session, RawQuery(query): RawQ
     let limit = fields.limit(50)?;
     let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(created_at, id)| Before { created_at, id });
     fields.done()?;
-    Ok(page(app.engine.list(session.account, &names, None, limit, before).await?, limit))
+    Ok(page(app.engine.list(session.account, &names, &[], limit, before).await?, limit))
 }
 
 async fn search(State(app): State<Shared>, session: Session, Body(body): Body) -> Result<Json<Value>> {
@@ -76,7 +76,7 @@ async fn search(State(app): State<Shared>, session: Session, Body(body): Body) -
     let query = Fields::needed("query", query, "must be a text of 1 to 2,000 characters")?;
     fields.done()?;
     let mut caller = app.accounts.open(session.account, Kind::Search).await?;
-    let search = Search { names: &names, query: &query, metadata: None, limit: 30, min_score: 0.0 };
+    let search = Search { names: &names, query: &query, metadata: &[], limit: 30, min_score: 0.0 };
     let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(session.account, search).await?) }).await?;
     Ok(Json(json!({ "results": found.into_iter().map(|(memory, _)| Shown::from(memory)).collect::<Vec<_>>() })))
 }

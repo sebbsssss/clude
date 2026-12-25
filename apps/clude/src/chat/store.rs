@@ -92,6 +92,16 @@ pub struct Overdue {
     pub asked_at: Timestamp,
 }
 
+/// What somebody has said in a chat that was brought over.
+pub struct Unread {
+    pub id: i64,
+    pub said_at: Timestamp,
+    /// The answer before the question, or nothing.
+    pub before: String,
+    pub question: String,
+    pub now: Timestamp,
+}
+
 pub struct Job {
     pub id: i64,
     pub kind: String,
@@ -378,6 +388,20 @@ impl Store {
         Ok(())
     }
 
+    // ── Chats that were brought over ─────────────────────────────────────────────────────────────
+
+    /// The oldest question nobody has looked for facts in.
+    pub async fn unread(&self, account: Uuid) -> Result<Option<Unread>, DbError> {
+        let sql = "SELECT id, said_at, before, question, now() FROM clude.unread WHERE account_id = $1 ORDER BY id LIMIT 1";
+        let row = self.db.row(sql, params![account]).await?;
+        Ok(row.map(|row| Unread { id: row.get(0), said_at: row.get(1), before: row.get(2), question: row.get(3), now: row.get(4) }))
+    }
+
+    pub async fn was_read(&self, id: i64) -> Result<(), DbError> {
+        self.db.rows("DELETE FROM clude.unread WHERE id = $1", params![id]).await?;
+        Ok(())
+    }
+
     // ── Work for later ───────────────────────────────────────────────────────────────────────────
 
     /// Have a file deleted at the provider that never made it into our books.
@@ -390,6 +414,12 @@ impl Store {
     pub async fn take_job(&self) -> Result<Option<Job>, DbError> {
         let row = self.db.row("SELECT id, kind, about, attempts FROM clude.take_job()", &[]).await?;
         Ok(row.map(|row| Job { id: row.get(0), kind: row.get(1), about: row.get(2), attempts: row.get(3) }))
+    }
+
+    /// It has got somewhere and wants to go on.
+    pub async fn job_goes_on(&self, id: i64) -> Result<(), DbError> {
+        self.db.rows("UPDATE clude.jobs SET run_at = now(), attempts = 0 WHERE id = $1", params![id]).await?;
+        Ok(())
     }
 
     pub async fn job_done(&self, id: i64) -> Result<(), DbError> {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { load } from './load.mjs';
 
-const { pieces } = await load('app/pieces.ts');
+const { beginning, pieces } = await load('app/pieces.ts');
 
 test('a short text stays whole', () => {
   assert.deepEqual(pieces('  I like tea.\n'), ['I like tea.']);
@@ -22,4 +22,13 @@ test('without lines it is cut between sentences, then words, then anywhere', () 
   assert.deepEqual(pieces('one two three four', 9), ['one two', 'three', 'four']);
   assert.deepEqual(pieces('abcdefghij', 4), ['abcd', 'efgh', 'ij']);
   assert.deepEqual(pieces('abc😀def', 4), ['abc', '😀de', 'f']);
+});
+
+test('lists show how a long text begins', () => {
+  assert.equal(beginning('I like tea.'), null);
+  assert.equal(beginning('x'.repeat(700)), null);
+  assert.equal(beginning(Array(12).fill('- item').join('\n')), null);
+  assert.equal(beginning(Array(13).fill('- item').join('\n')), `${Array(8).fill('- item').join('\n')} …`);
+  const long = beginning('Some words. '.repeat(100));
+  assert.ok(long.length > 400 && long.length < 510 && long.endsWith('words. …'), long);
 });

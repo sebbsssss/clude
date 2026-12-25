@@ -108,8 +108,10 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     fields.done_for(&names)?;
 
     let mut caller = open(&app, key, Kind::Search).await?;
-    let (account, search) =
-        (caller.account, Search { names: &names, query: &query, metadata: metadata.as_ref(), limit, min_score: min_score.unwrap_or(0.0) });
+    let (account, search) = (
+        caller.account,
+        Search { names: &names, query: &query, metadata: metadata.as_slice(), limit, min_score: min_score.unwrap_or(0.0) },
+    );
     let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(account, search).await?) }).await;
     let shown = found.map(|found| {
         results(found.into_iter().map(|(memory, score)| Found { memory, score: (score * 1e4).round() / 1e4 }).collect::<Vec<_>>())
@@ -126,7 +128,7 @@ async fn list(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery
     fields.done_for(&names)?;
 
     let account = account_of(&app, key).await?;
-    let memories = app.engine.list(account, &names, metadata.as_ref(), limit, before).await?;
+    let memories = app.engine.list(account, &names, metadata.as_slice(), limit, before).await?;
     let next = memories.last().filter(|_| memories.len() == limit as usize).map(|m| cursor((m.created_at, m.id)));
     Ok(Json(json!({ "results": memories, "next_cursor": next })).into_response())
 }

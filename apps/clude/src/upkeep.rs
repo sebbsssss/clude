@@ -1,5 +1,6 @@
 //! What has to be done without anybody asking: lessons nobody got to, files and logins that have to be
-//! deleted elsewhere, plans to compare with the payment service, and old entries nobody needs any more.
+//! deleted elsewhere, accounts that were brought over, plans to compare with the payment service, and old
+//! entries nobody needs any more.
 
 use std::time::Duration;
 
@@ -37,15 +38,24 @@ pub async fn forever(app: Shared) {
 async fn work(app: &Shared, end: Instant) -> Result<(), DbError> {
     while Instant::now() < end {
         let Some(job) = app.jobs.take_job().await? else { break };
-        if done(app, &job).await? {
-            app.jobs.job_done(job.id).await?;
+        match do_it(app, &job).await? {
+            End::Done => app.jobs.job_done(job.id).await?,
+            End::GoesOn => app.jobs.job_goes_on(job.id).await?,
+            End::Later => {}
         }
     }
     Ok(())
 }
 
-/// Whether the job can be crossed off, also because there is no point in trying any longer.
-async fn done(app: &Shared, job: &Job) -> Result<bool, DbError> {
+enum End {
+    Done,
+    /// A piece of it is done, and there is more.
+    GoesOn,
+    /// It did not work. Its time comes again by itself.
+    Later,
+}
+
+async fn do_it(app: &Shared, job: &Job) -> Result<End, DbError> {
     let (done, tries) = match (&*job.kind, &app.chat, &app.privy) {
         ("learn", Some(chat), _) => match job.about.parse() {
             Ok(answer) => (chat.catch_up(answer).await.is_ok(), 5),
@@ -54,14 +64,21 @@ async fn done(app: &Shared, job: &Job) -> Result<bool, DbError> {
         ("delete_file", Some(chat), _) => (chat.delete_file(&job.about).await, 12),
         // Unless they came back in the meantime.
         ("delete_login", _, Some(privy)) => (app.accounts.exists(&job.about).await? || privy.delete_login(&job.about).await, 12),
+        ("settle", Some(chat), _) => match job.about.parse() {
+            Ok(account) => match chat.settle(account).await {
+                Ok(true) => return Ok(End::GoesOn),
+                other => (other.is_ok(), 12),
+            },
+            Err(_) => (false, 1),
+        },
         // Perhaps this copy of the program only lacks a setting.
         _ => (false, 12),
     };
     if !done && job.attempts >= tries {
         tracing::error!(kind = job.kind, about = job.about, "a job was given up");
-        return Ok(true);
+        return Ok(End::Done);
     }
-    Ok(done)
+    Ok(if done { End::Done } else { End::Later })
 }
 
 /// Every customer is looked at once a day. When the payment service does not answer, the next round goes on.

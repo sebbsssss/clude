@@ -1,4 +1,4 @@
-// A long text goes to the server in pieces.
+// Long texts: they go to the server in pieces, and lists only show how they begin.
 
 /** Cuts between two lines where that is possible, otherwise between two sentences or two words. */
 export function pieces(text: string, most = 30_000): string[] {
@@ -15,4 +15,11 @@ export function pieces(text: string, most = 30_000): string[] {
     rest = rest.slice(cut).trim();
   }
   return rest ? [...all, rest] : all;
+}
+
+/** How a text begins that would take too much room in a list. null when it can be shown whole. */
+export function beginning(text: string): string | null {
+  const lines = text.split('\n');
+  if (text.length <= 700 && lines.length <= 12) return null;
+  return `${pieces(lines.slice(0, 8).join('\n'), 500)[0]} …`;
 }

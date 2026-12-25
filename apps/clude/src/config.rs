@@ -68,7 +68,8 @@ pub struct Privy {
     pub app_id: String,
     /// `PRIVY_CLIENT_ID`
     pub client_id: Option<String>,
-    /// `PRIVY_APP_SECRET`: only needed to delete somebody's login together with their account.
+    /// `PRIVY_APP_SECRET`: only needed to delete somebody's login together with their account, and to
+    /// find out which wallets somebody has when old accounts wait for theirs (see bring-over.sql).
     pub secret: Option<String>,
     /// `PRIVY_URL`: only for tests.
     pub url: String,

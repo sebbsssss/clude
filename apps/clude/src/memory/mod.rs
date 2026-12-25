@@ -233,7 +233,8 @@ pub enum How {
 pub struct Search<'a> {
     pub names: &'a Names,
     pub query: &'a str,
-    pub metadata: Option<&'a Value>,
+    /// Only memories whose metadata contains one of these. Without any, all of them.
+    pub metadata: &'a [Value],
     pub limit: i32,
     pub min_score: f64,
 }
@@ -380,6 +381,25 @@ impl Engine {
         Ok(limited(self.store.known(account, &lesson.names, KNOWN_MAX, near).await?))
     }
 
+    /// Gives some of the memories that were brought over their vectors. false when all have one.
+    pub async fn fill_in_vectors(&self, account: Uuid) -> Result<bool, MemoryError> {
+        let Some(vectors) = &self.vectors else { return Ok(false) };
+        let memories = self.store.without_vector(account, 100).await?;
+        // Together not more than the services take at once, in any alphabet.
+        let mut bytes = 0;
+        let some = memories.iter().take_while(|(_, text)| {
+            bytes += text.len();
+            bytes <= 200_000
+        });
+        let (ids, texts): (Vec<Uuid>, Vec<&str>) = some.map(|(id, text)| (*id, text.as_str())).unzip();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let numbers = vectors.of_stored(&texts).await?;
+        self.store.set_vectors(ids, numbers).await?;
+        Ok(true)
+    }
+
     async fn stored_vectors(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
         match &self.vectors {
             Some(vectors) => vectors.of_stored(texts).await,
@@ -400,9 +420,8 @@ impl Engine {
     /// basics about them. Without a question only those.
     pub async fn recall(&self, account: Uuid, question: &str) -> Result<Vec<Memory>, MemoryError> {
         let me = Names::me();
-        let find = async |query: &str, vector: Option<Vec<f32>>, limit: i32| {
-            self.store.search(account, &me, query, vector, None, limit, 0.0).await
-        };
+        let find =
+            async |query: &str, vector: Option<Vec<f32>>, limit: i32| self.store.search(account, &me, query, vector, &[], limit, 0.0).await;
         let closest = async {
             if question.trim().is_empty() {
                 return Ok(Vec::new());
@@ -436,7 +455,7 @@ impl Engine {
     /// Undo one change to the account holder's memory. false when the memory says something else by now,
     /// or is gone: then nothing is touched.
     pub async fn take_back(&self, account: Uuid, done: &Applied) -> Result<bool, MemoryError> {
-        let now = self.store.get(account, Whose::Mine, done.id).await?;
+        let now = self.get(account, Whose::Mine, done.id).await?;
         let unchanged = now.is_some_and(|m| Some(&m.memory) == done.memory.as_ref());
         let old = || json!({ "memory": done.previous_memory, "event_date": done.previous_event_date, "vector": null });
         let mut change = match done.event {
@@ -466,7 +485,7 @@ impl Engine {
         &self,
         account: Uuid,
         names: &Names,
-        metadata: Option<&Value>,
+        metadata: &[Value],
         limit: i32,
         before: Option<Before>,
     ) -> Result<Vec<Memory>, MemoryError> {
@@ -474,7 +493,12 @@ impl Engine {
     }
 
     pub async fn get(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Memory>, MemoryError> {
-        self.store.get(account, whose, id).await
+        Ok(self.store.some(account, whose, vec![id]).await?.pop())
+    }
+
+    /// Those that exist, in any order.
+    pub async fn some(&self, account: Uuid, whose: Whose, ids: Vec<Uuid>) -> Result<Vec<Memory>, MemoryError> {
+        self.store.some(account, whose, ids).await
     }
 
     pub async fn history(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Vec<Version>>, MemoryError> {
@@ -493,7 +517,7 @@ impl Engine {
         let mut vector = None;
         if let Some(text) = text {
             // A vector costs money, so look first whether there is something to change.
-            if self.store.get(account, whose, id).await?.is_none() {
+            if self.get(account, whose, id).await?.is_none() {
                 return Ok(None);
             }
             vector = Some(self.stored_vectors(&[text]).await?).filter(|v| !v.is_empty());
@@ -501,7 +525,7 @@ impl Engine {
         if !self.store.update(account, whose, id, text, vector, metadata).await? {
             return Ok(None);
         }
-        self.store.get(account, whose, id).await
+        self.get(account, whose, id).await
     }
 
     pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<bool, MemoryError> {

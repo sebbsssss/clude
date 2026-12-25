@@ -13,7 +13,7 @@ use anthropic::{
     ApiErrorKind, CallError,
     types::messages::{EffortLevel, MessageCreateParams, MessageParam, OutputConfig},
 };
-use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedSender;
@@ -231,20 +231,8 @@ impl Chat {
         asked: &ZonedDateTime,
         since: Timestamp,
     ) -> Result<Vec<Learned>, MemoryError> {
-        // "Yes, the second one" means nothing without what was said before.
-        let mut conversation: Vec<Message> =
-            before.filter(|text| !text.is_empty()).map(|text| Message::assistant(&text::ends(text, 1_500))).into_iter().collect();
-        conversation.push(Message::user(question));
-        let lesson = Lesson {
-            names: Names::me(),
-            conversation,
-            how: How::Read { day: asked.date(), instructions: Some(rules::LEARNING.into()) },
-            metadata: json!({}),
-            source: "chat".into(),
-            since,
-        };
         let mut spent = Spent::default();
-        let result = self.engine.learn(account, &lesson, &mut spent).await;
+        let result = self.engine.learn(account, &lesson(before, question, asked.date(), since), &mut spent).await;
         let later = matches!(result, Err(MemoryError::Unavailable(_) | MemoryError::Busy(_)));
         let result = result.map(|changes| -> Vec<Learned> {
             let changed = changes.into_iter().filter(|change| change.event != Change::None);
@@ -277,6 +265,25 @@ impl Chat {
             Err(error @ (MemoryError::Unavailable(_) | MemoryError::Busy(_))) => Err(error),
             _ => Ok(()),
         }
+    }
+
+    /// Does one piece of what is left to do for an account that was brought over: first all memories get
+    /// their vectors, then the old chats are looked through for facts. false when nothing is left.
+    pub async fn settle(&self, account: Uuid) -> Result<bool, MemoryError> {
+        if self.engine.fill_in_vectors(account).await? {
+            return Ok(true);
+        }
+        let Some(unread) = self.store.unread(account).await? else { return Ok(false) };
+        let day = unread.said_at.to_zoned_datetime(TimeZone::UTC).date();
+        let lesson = lesson(Some(&unread.before), &unread.question, day, unread.now);
+        // What it uses is not taken from what the chat may cost: they have not asked for it.
+        match self.engine.learn(account, &lesson, &mut Spent::default()).await {
+            Err(error @ (MemoryError::Unavailable(_) | MemoryError::Busy(_) | MemoryError::NotSetUp)) => return Err(error),
+            Err(error) => tracing::warn!(%error, %account, "nothing could be learned from an old question"),
+            Ok(_) => {}
+        }
+        self.store.was_read(unread.id).await?;
+        Ok(true)
     }
 
     /// Take back one thing that was learned from a question. Returns what is left of the lesson.
@@ -318,6 +325,20 @@ impl Chat {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "a title could not be stored"),
         }
+    }
+}
+
+/// What there is to learn from a question to the chat.
+fn lesson(before: Option<&str>, question: &str, day: Date, since: Timestamp) -> Lesson {
+    // "Yes, the second one" means nothing without what was said before.
+    let before = before.filter(|text| !text.is_empty()).map(|text| Message::assistant(&text::ends(text, 1_500)));
+    Lesson {
+        names: Names::me(),
+        conversation: before.into_iter().chain([Message::user(question)]).collect(),
+        how: How::Read { day, instructions: Some(rules::LEARNING.into()) },
+        metadata: json!({}),
+        source: "chat".into(),
+        since,
     }
 }
 

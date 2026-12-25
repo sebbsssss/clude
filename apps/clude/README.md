@@ -70,7 +70,7 @@ every setting. These are the ones a real server needs:
 | `ANTHROPIC_API_KEY` | The chat, and learning from conversations |
 | `EMBEDDING_API_KEY` | Finding memories by meaning, through Voyage AI unless `EMBEDDING_PROVIDER` says otherwise |
 | `PRIVY_APP_ID`, `PRIVY_CLIENT_ID` | Signing in. The address of the site has to be allowed at Privy |
-| `PRIVY_APP_SECRET` | Deleting a login together with its account |
+| `PRIVY_APP_SECRET` | Deleting a login together with its account, and giving old accounts to whoever has their wallet |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Paying |
 | `STRIPE_TAX` | `automatic`: Stripe works out the taxes. `managed`: Stripe also pays them |
 | `COMPANY`, `SUPPORT_EMAIL` | Who runs this and how to reach them, for the privacy page and the terms |
@@ -78,12 +78,20 @@ every setting. These are the ones a real server needs:
 
 In this order:
 
-1. `clude migrate` creates the tables. They live in a schema of their own, `clude`.
+1. `clude migrate` creates the tables. They live in a schema of their own, `clude`. Where there is no
+   command line, one start with `DATABASE_MIGRATE=true` does the same.
 2. `clude stripe-setup` creates the plans of `plans.json` at Stripe, the page where customers manage
    them, and the address for Stripe's notices. It prints the secret for `STRIPE_WEBHOOK_SECRET` once.
    Run it again after a change of the plans.
 3. Start the program, sign in, and create a key.
 4. `CLUDE_API_KEY=… node checks/docs.mjs https://…` tries everything the docs promise.
+
+## Bring people over
+
+People who used the Clude before this one keep their account, their memories and their chats.
+`bring-over.sql` moves them from the old tables, which have to be in the same database. It explains
+itself. Their old API keys go on working, for everything here and for the calls of the old API that
+programs still use (`/api/cortex`, see `src/http/cortex.rs`).
 
 ## Test it
 
