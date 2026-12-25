@@ -1,0 +1,72 @@
+# The Clude in apps/clude: the pages, the program, and all its tests against a real Postgres.
+name: Clude
+
+on:
+  push:
+    paths: ["apps/clude/**", ".github/workflows/clude.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clude-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
+
+    defaults:
+      run:
+        working-directory: apps/clude
+
+    env:
+      CARGO_TERM_COLOR: never
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: apps/clude/web/package-lock.json
+
+      - name: Rust
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal --component clippy --component rustfmt
+          rustup default 1.97.0
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/clude/target
+          key: clude-${{ runner.os }}-${{ hashFiles('apps/clude/Cargo.lock') }}
+
+      - name: Build the pages
+        run: ./build.sh
+
+      - name: Check the pages
+        run: npm run check
+        working-directory: apps/clude/web
+
+      - name: Style
+        run: cargo fmt --check
+
+      - name: Lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432
