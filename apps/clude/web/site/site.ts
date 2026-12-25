@@ -1,4 +1,7 @@
-// The website works without this. It adds: copying, and taking the first sentence along into the app.
+// The website works without this. It adds: copying, taking the first sentence along into the app, and
+// the shortcut into Cursor.
+
+import { forCursor } from '../app/links';
 
 // The app leaves this behind, because pages cannot see the cookie.
 if (localStorage.getItem('clude:in')) {
@@ -21,3 +24,8 @@ document.addEventListener('submit', (event) => {
   const field = (event.target as Element).querySelector<HTMLInputElement>('[data-say]');
   if (field?.value.trim()) sessionStorage.setItem('clude:say', field.value.trim());
 });
+
+// Without a mouse there is no Cursor either. The link then leads to the page that explains it.
+const cursor = document.querySelector<HTMLAnchorElement>('[data-cursor]');
+const address = document.getElementById('address')?.textContent;
+if (cursor && address && matchMedia('(pointer: fine)').matches) cursor.href = forCursor(address);

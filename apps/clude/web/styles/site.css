@@ -609,7 +609,13 @@ details p {
 .code .button:hover {
   background: var(--blue);
 }
-/* Where there is a pointer, the button only shows up when it can be wanted. */
+/* Without a pointer the button is always there, so the code begins below it. */
+@media (hover: none) {
+  .code pre {
+    padding-top: 54px;
+  }
+}
+/* With one, it only shows up when it can be wanted. */
 @media (hover: hover) {
   .code .button {
     opacity: 0;
@@ -632,6 +638,11 @@ details p {
 .text th {
   font-weight: 500;
   text-align: left;
+}
+/* Long commands break anywhere, short names stay in one piece. */
+.text td + td code {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .text th,
 .text td {

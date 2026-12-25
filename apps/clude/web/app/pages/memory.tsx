@@ -108,7 +108,7 @@ export function MemoryPage() {
           label="More"
           choices={[
             { icon: 'memory', label: 'Bring over notes from another app', run: () => setImporting(true) },
-            { icon: 'file', label: 'Save everything as a file', run: () => location.assign('/api/app/export') },
+            { icon: 'file', label: 'Save as a file', run: () => location.assign('/api/app/export') },
             { icon: 'delete', label: 'Delete all notes', danger: true, run: () => void wipe() },
           ]}
         />

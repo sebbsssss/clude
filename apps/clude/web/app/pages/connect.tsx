@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { call, said } from '../api';
 import { Waiting } from '../icons';
+import { forCursor } from '../links';
 import { start } from '../state';
 import type { Connection } from '../types';
 import { CopyLine, day, Doing, sure, tell } from '../ui';
@@ -102,7 +103,6 @@ export function ConnectPage() {
 
 function guides(address: string) {
   const elsewhere = { target: '_blank', rel: 'noopener' };
-  const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=clude&config=${encodeURIComponent(btoa(JSON.stringify({ type: 'http', url: address })))}`;
   return [
     {
       name: 'Claude',
@@ -167,7 +167,7 @@ function guides(address: string) {
         <>
           <ol class="steps">
             <li>
-              <a class="button small" href={cursor}>
+              <a class="button small" href={forCursor(address)}>
                 Add Clude to Cursor
               </a>
             </li>

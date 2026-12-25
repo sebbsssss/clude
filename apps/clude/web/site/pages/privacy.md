@@ -12,7 +12,7 @@ Clude exists to remember things about you. So this page says exactly what that m
 - You can read every note Clude has about you, correct it, and delete it. Deleting works at once.
 - We do not sell your data, we show no advertising, and we do not follow you around the web.
 - We do not train AI models with your notes, chats or files.
-- You can take everything along in one file, and delete your whole account yourself, both in the [settings](/app/settings).
+- You can take your notes and chats along in one file, and delete your whole account yourself, both in the [settings](/app/settings).
 
 ## What we store
 

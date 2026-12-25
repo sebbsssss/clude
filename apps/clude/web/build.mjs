@@ -122,6 +122,10 @@ function pages(metafile) {
 
   put('app.html', fill(read('app/index.html'), parts));
   cpSync(at('images'), at('dist'), { recursive: true, filter: (path) => !path.endsWith('logo.svg') });
+  put(
+    'llms.txt',
+    `# Clude\n\n> One memory for all your AI apps. Clude keeps short notes about a person in plain sentences, and lends them to the apps the person connects. Developers can give the users of their own apps a memory through an API.\n\n- [Docs](${SITE}/docs.md): connecting apps through MCP, and the API with all calls, limits and errors\n- [Prices](${SITE}/pricing)\n- [Privacy](${SITE}/privacy): what is stored, and who else gets to see it\n`,
+  );
   put('robots.txt', `User-agent: *\nDisallow: /app\nDisallow: /api\n\nSitemap: ${SITE}/sitemap.xml\n`);
   put(
     'sitemap.xml',

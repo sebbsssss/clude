@@ -38,6 +38,8 @@ const MOVED: &[(&str, &str)] = &[
     ("/agents", "/app/connect"),
     ("/memory-api/docs.md", "/docs.md"),
     ("/memory-api", "/docs"),
+    ("/llms-full.txt", "/docs.md"),
+    ("/agents.md", "/docs.md"),
     ("/venice", "/privacy"),
 ];
 
