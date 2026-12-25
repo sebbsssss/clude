@@ -66,6 +66,9 @@ export async function authenticateAgentByDid(did: string): Promise<AgentRegistra
 }
 
 export async function recordAgentInteraction(agentId: string): Promise<void> {
+  // OAuth connections (`oauth:<client>`) have no row in agent_keys: there is nothing to read or update
+  if (agentId.startsWith('oauth:')) return;
+
   const db = getDb();
 
   const { data: current } = await db
