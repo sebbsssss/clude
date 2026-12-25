@@ -58,7 +58,8 @@ export function useBalance() {
     pollTimerRef.current = setTimeout(fastPoll, 5_000);
   }, []);
 
-  // Normal polling every 30s when authenticated
+  // Normal polling every 30s when authenticated. A hidden tab skips its checks
+  // and makes up for them with a single one as soon as it is visible again.
   useEffect(() => {
     if (!authenticated) {
       setBalance(null);
@@ -67,8 +68,23 @@ export function useBalance() {
 
     fetchBalance();
 
-    const interval = setInterval(fetchBalance, 30_000);
-    return () => clearInterval(interval);
+    let skipped = false;
+    const interval = setInterval(() => {
+      skipped = document.hidden;
+      if (!skipped) fetchBalance();
+    }, 30_000);
+
+    const onVisibilityChange = () => {
+      if (document.hidden || !skipped) return;
+      skipped = false;
+      fetchBalance();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [authenticated, fetchBalance]);
 
   // Instant update when useChat receives remaining_balance from SSE
