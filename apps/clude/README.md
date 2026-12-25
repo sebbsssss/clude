@@ -75,6 +75,7 @@ every setting. These are the ones a real server needs:
 | `STRIPE_TAX` | `automatic`: Stripe works out the taxes. `managed`: Stripe also pays them |
 | `COMPANY`, `SUPPORT_EMAIL` | Who runs this and how to reach them, for the privacy page and the terms |
 | `CRON_SECRET` | Only on Vercel, which calls the clean-up from outside. At least 16 characters |
+| `FREE_USD_PER_DAY` | What all free accounts together may cost on one day, 20 if nothing is set. After that they wait until the next day. Whoever pays goes on |
 
 In this order:
 
@@ -96,6 +97,10 @@ People who used the Clude before this one keep their account, their memories and
 `bring-over.sql` moves them from the old tables, which have to be in the same database. It explains
 itself. Their old API keys go on working, for everything here and for the calls of the old API that
 programs still use (`/api/cortex`, see `src/http/cortex.rs`).
+
+In this order: close the old site, run `bring-over.sql`, then `clude settle`, then open the new site.
+`clude settle` makes the memories searchable by meaning and looks through the old chats. The server would
+do the same by itself, but next to its other work that takes much longer.
 
 ## Test it
 

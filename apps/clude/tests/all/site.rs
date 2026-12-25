@@ -25,6 +25,8 @@ impl Pages {
         fs::create_dir_all(folder.join("assets")).unwrap();
         for (name, content) in [
             ("index.html", HOME),
+            ("index.html.br", "for another address, brotli"),
+            ("index.html.gz", "for another address, gzip"),
             ("app.html", "<!doctype html><title>App</title>"),
             ("docs.html", "<!doctype html><title>Docs</title>"),
             ("docs.html.br", "small, brotli"),
@@ -171,6 +173,17 @@ async fn nothing_is_sent_twice_or_bigger_than_needed() {
         let named = answer.lines().find_map(|line| line.strip_prefix("content-encoding: ")).unwrap_or_default();
         assert!(named == packed && answer.ends_with(&format!("\r\n\r\n{text}")), "{takes}: {answer}");
     }
+    // What was adapted to this server is made small here.
+    let home = world.call("GET", "/", &[plain], None).await;
+    assert!(home.header("content-encoding").is_empty() && home.header("vary") == "accept-encoding" && home.text.ends_with("End"));
+    let packed = world.http.get(format!("{}/", world.site)).header("accept-encoding", "gzip, br").send().await.unwrap();
+    assert_eq!(packed.headers()["content-encoding"], "br");
+    let (packed, mut whole) = (packed.bytes().await.unwrap(), Vec::new());
+    brotli::BrotliDecompress(&mut &packed[..], &mut whole).unwrap();
+    assert_eq!(String::from_utf8(whole).unwrap(), home.text);
+    assert!(untouched(&world, "/", "gzip").await.contains("content-encoding: gzip"));
+    assert_eq!(world.call("GET", "/", &[("accept-encoding", "gzip")], None).await.text, home.text);
+
     let script = world.call("GET", "/assets/app-ABC.js", &[], None).await;
     assert_eq!(script.header("cache-control"), "public, max-age=31536000, immutable");
     assert_eq!(world.call("GET", "/icon.svg", &[], None).await.header("cache-control"), "public, max-age=3600");

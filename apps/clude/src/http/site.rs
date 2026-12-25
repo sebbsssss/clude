@@ -1,6 +1,12 @@
 //! The pages: the website, and the app. `web/build.mjs` makes them, `build.rs` packs them in.
 
-use std::{collections::HashMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use axum::{
     body::Body,
@@ -14,7 +20,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use brotli::CompressorWriter;
 use bytes::Bytes;
+use flate2::{Compression, write::GzEncoder};
 use sha2::{Digest, Sha256};
 
 use super::Shared;
@@ -50,14 +58,38 @@ pub struct Site(HashMap<String, File>);
 
 struct File {
     content: Bytes,
-    /// The same, made small when the pages were built.
-    brotli: Option<Bytes>,
-    gzip: Option<Bytes>,
+    /// Missing where that does not help, as with pictures.
+    small: Option<Small>,
     kind: &'static str,
     /// A fingerprint. With it a browser asks whether its copy is still good.
     tag: String,
     /// What the page may load and run.
     policy: Option<HeaderValue>,
+}
+
+/// The same content made small. That was done when the pages were built. Where the text had to be adapted to
+/// this server, it is done once, for the first visitor.
+#[derive(Default)]
+struct Small {
+    brotli: OnceLock<Bytes>,
+    gzip: OnceLock<Bytes>,
+}
+
+impl Small {
+    fn brotli(&self, content: &[u8]) -> &Bytes {
+        self.brotli.get_or_init(|| {
+            let mut writer = CompressorWriter::new(Vec::new(), 4_096, 9, 22);
+            writer.write_all(content).expect("there is memory");
+            writer.into_inner().into()
+        })
+    }
+
+    fn gzip(&self, content: &[u8]) -> &Bytes {
+        self.gzip.get_or_init(|| {
+            let mut writer = GzEncoder::new(Vec::new(), Compression::best());
+            writer.write_all(content).and_then(|()| writer.finish()).expect("there is memory").into()
+        })
+    }
 }
 
 impl Site {
@@ -71,7 +103,8 @@ impl Site {
         let mut files = HashMap::new();
         for name in names {
             let Some(mut content) = found.remove(&name) else { continue };
-            let (mut brotli, mut gzip) = (found.remove(&format!("{name}.br")), found.remove(&format!("{name}.gz")));
+            let made = (found.remove(&format!("{name}.br")), found.remove(&format!("{name}.gz")));
+            let mut small = made.0.zip(made.1).map(|(brotli, gzip)| Small { brotli: brotli.into(), gzip: gzip.into() });
             let mut allowed = None;
             if [".html", ".md", ".txt", ".xml"].iter().any(|end| name.ends_with(end)) {
                 let before = String::from_utf8(content.to_vec()).map_err(|e| format!("{name}: {e}"))?;
@@ -80,11 +113,11 @@ impl Site {
                     allowed = Some(HeaderValue::try_from(policy(&name, &text, config)).map_err(|e| format!("{name}: {e}"))?);
                 }
                 if text != before {
-                    (content, brotli, gzip) = (text.into(), None, None);
+                    (content, small) = (text.into(), small.map(|_| Small::default()));
                 }
             }
             let tag = format!("\"{}\"", &crate::secrets::hex(&Sha256::digest(&content))[..20]);
-            files.insert(name.clone(), File { kind: kind(&name), policy: allowed, content, brotli, gzip, tag });
+            files.insert(name.clone(), File { kind: kind(&name), policy: allowed, content, small, tag });
         }
         Ok(Self(files))
     }
@@ -233,16 +266,16 @@ pub async fn page(State(app): State<Shared>, uri: Uri, headers: HeaderMap) -> Re
         let all = headers.get_all(ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(','));
         all.map(|part| part.split(';').map(str::trim)).any(|mut part| part.next() == Some(what) && part.next() != Some("q=0"))
     };
-    let (small, content) = match (&file.brotli, &file.gzip) {
-        (Some(content), _) if takes("br") => (Some("br"), content),
-        (_, Some(content)) if takes("gzip") => (Some("gzip"), content),
+    let (packed, content) = match &file.small {
+        Some(small) if takes("br") => (Some("br"), small.brotli(&file.content)),
+        Some(small) if takes("gzip") => (Some("gzip"), small.gzip(&file.content)),
         _ => (None, &file.content),
     };
-    if file.brotli.is_some() {
+    if file.small.is_some() {
         response = response.header(VARY, "accept-encoding");
     }
-    if let Some(small) = small {
-        response = response.header(CONTENT_ENCODING, small);
+    if let Some(packed) = packed {
+        response = response.header(CONTENT_ENCODING, packed);
     }
     finished(response.status(status).body(Body::from(content.clone())))
 }

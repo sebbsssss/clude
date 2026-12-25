@@ -49,7 +49,7 @@ When you connect an app such as ChatGPT or Cursor, it can read your notes, and a
 
 ## How long
 
-Notes, chats and your account stay until you delete them. What you delete leaves our database at once. The files of a deleted chat are deleted at Anthropic as well, usually within minutes. Copies in the backups of our database disappear when the backups expire. Stripe has to keep invoices for as long as the law says.
+Notes, chats and your account stay until you delete them. What you delete leaves our database at once, also where a chat has shown it. There is one exception: when you ask Clude in a chat to forget something, its words stay below that answer so that you can take it back, until you delete the chat. The files of a deleted chat are deleted at Anthropic as well, usually within minutes. Copies in the backups of our database disappear when the backups expire. Stripe has to keep invoices for as long as the law says.
 
 ## Who can see it
 

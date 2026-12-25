@@ -131,7 +131,7 @@ You can add after every reply, or once at the end of a conversation. One call wi
 
 ## Whose memory it is
 
-Every call says whose memory it is about, with at least one of these names. They are your own ids: up to 200 characters, and whole numbers are fine too.
+Every call says whose memory it is about, with at least one of these names. They are your own ids: up to 200 characters, or 600 bytes in alphabets that need more room. Whole numbers are fine too.
 
 | Name | Use it for |
 | --- | --- |
@@ -182,18 +182,20 @@ The answer lists what has changed:
 | `DELETE` | A memory is gone, because the person asked for it or because another memory now says the same |
 | `NONE` | The same text was already there |
 
-An empty list is normal. Most small talk holds nothing worth keeping.
+An empty list is normal. Most small talk holds nothing worth keeping. When your plan has no room for all new facts, Clude still corrects and forgets, and `left_out` next to `results` says how many it could not store.
 
 Good to know:
 
 - Only what the `user` and the `assistant` say is read. System messages, tool results and images are skipped. A message we cannot read, for example because of a mistyped field, is refused.
 - When Clude is not sure whether a new fact replaces an old one, it keeps both. It never writes over a text of more than 1,000 characters.
+- What was said later wins. An older conversation that you send afterwards with its `timestamp` adds what is missing, but changes nothing that is newer. A date without a time counts as the end of that day.
 - When a person wants something forgotten, one add goes through up to 400 memories. To be sure that nothing is left about a person, [delete them](#see-change-and-delete).
 - `event_date` is the day something happened or began, if the conversation says so.
 - Clude is told never to keep passwords, access codes, card numbers or bank account numbers. A model can make mistakes, so take them out yourself if you can. `infer: false` stores exactly what you send.
 - The facts are stored when the answer arrives, so a search right after it finds them.
-- Conversations of the same person are read one after another. When five are under way, the next one gets the error `busy`.
+- Conversations of the same person are read one after another. When five are under way, the next one gets the error `busy`. Of all people in your account together, 32 are read at the same time, and the next ones wait a moment.
 - Sending the same conversation twice does no harm, but counts twice.
+- If something goes wrong on the way, the error has `results` too when a part was stored before that.
 - When a fact is replaced, new metadata is added to the old.
 
 This is how you tell Clude what matters to you:
@@ -273,14 +275,15 @@ Deleted memories leave our database at once, together with their history, and ca
 Your plan sets how many conversations you can add and how many searches you can make in a month, and how many memories you can store. [See the plans](/pricing).
 
 - One add is one conversation, however many facts come out of it. It also counts when there was nothing to remember, because the model has read it.
+- An add pays for about 8,000 characters of English on average over the month. Only if your conversations are longer than that on the whole do they use up more adds than you made.
 - Changing the text of a memory counts as an add, and listing by `metadata` as a search. Reading, listing without it, deleting and changing metadata cost nothing.
-- Keys that begin with `clk_` and the earlier calls under `/api/cortex` keep working. New programs should use the calls on this page.
+- Keys that begin with `clk_` keep working, and so do the earlier calls under `/api/cortex` for storing and recalling. New programs should use the calls on this page.
 - What connected apps look up and add counts too. The chat in Clude has its own allowance.
 - A call that fails on our side does not count.
 - Adds and searches tell you where you stand: `clude-monthly-limit`, `clude-monthly-remaining` and `clude-monthly-reset` are headers of the answer.
 - When the month is used up, calls answer with `402`. Nothing is deleted, and you never pay more than the price of your plan. You can choose a bigger one at any time.
 
-There is also a limit of 600 calls a minute for each key and 1,200 for each internet address.
+Besides, we may refuse more than 600 calls a minute with one key, and more than 1,200 from one internet address.
 
 ## Errors
 
@@ -300,8 +303,10 @@ Every error has a text for people and a `code` for programs. The code never chan
 | 409 | `duplicate` | Another memory of this person already says exactly this |
 | 413 | `too_large` | Send the conversation in parts, oldest first |
 | 422 | `declined` | The model would not read this conversation. Sending it again does not help. |
+| 422 | `unreadable` | The model could not read this conversation. Sending it again does not help. |
 | 422 | `too_long` | There is more in it than one add can take in. Send it in smaller parts. |
 | 429 | `busy`, `too_many_requests` | Wait as long as `Retry-After` says |
+| 429 | `free_used_up` | All free accounts together have reached what they can use in one day. It goes on at midnight UTC, or right away with a paid plan. |
 | 503 | `unavailable` | Try again in a moment |
 | 500 | `internal` | Our fault. <!--help-->Please [tell us](mailto:support@example.invalid) and add the `clude-request-id` of the answer.<!--/help--> |
 
