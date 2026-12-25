@@ -16,8 +16,9 @@
 <!-- Fonts (Funnel Sans + Inconsolata) via the design-system @font-face declarations -->
 <link rel="stylesheet" href="/colors_and_type.css">
 
-<!-- Three.js powers the <memory-net> particle sphere; memory-net.js defines the element -->
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<!-- Three.js powers the <memory-net> particle sphere; memory-net.js defines the element and waits for THREE.
+     async, not defer: the browser finishes the page (and jumps to a #section) only after every deferred script. -->
+<script async src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script defer src="/memory-net.js"></script>
 
 <style>
