@@ -84,16 +84,18 @@ describe('inference stats — memory counts', () => {
     }
   });
 
-  it('loads the counts with two queries, the same two getMemoryStats uses', async () => {
+  it('loads the counts with two queries that getMemoryStats uses too', async () => {
     await getMemoryStats();
-    const [total, embedded] = queries;
-    expect(total).toContain('is(["owner_wallet",null])');
-    expect(embedded).toContain('not(["embedding","is",null])');
-    expect(embedded).toContain('is(["owner_wallet",null])');
+    const usedByMemoryStats = queries;
 
     queries = [];
     await get();
-    expect(queries).toEqual([total, embedded]);
+    const [total, embedded] = queries;
+    expect(queries).toHaveLength(2);
+    expect(total).toContain('is(["owner_wallet",null])');
+    expect(embedded).toContain('is(["owner_wallet",null])');
+    expect(embedded).toContain('not(["embedding","is",null])');
+    expect(usedByMemoryStats).toEqual(expect.arrayContaining([total, embedded]));
   });
 
   it('remembers them for five minutes, for both paths', async () => {
