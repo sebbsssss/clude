@@ -409,6 +409,7 @@ async function gatherSelectionMemories(
       .eq('owner_wallet', owner);
     const filtered = applySelectionFilter(base, selection)
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true }) // without it, equal rows can move between pages
       .range(offset, offset + SELECTION_PAGE_SIZE - 1);
     const { data, error } = await filtered;
     if (error) throw error;
