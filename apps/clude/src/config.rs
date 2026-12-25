@@ -7,7 +7,8 @@ pub struct Config {
     pub port: u16,
     /// `CLUDE_SITE`: where people find us, for example `https://clude.io`. No slash at the end.
     pub site: String,
-    /// `DATABASE_URL`: use the address with the pooler in "transaction" mode.
+    /// `DATABASE_URL`: use the address with the pooler in "transaction" mode. `POSTGRES_URL` does as well:
+    /// that is what Vercel calls it when a Supabase database is connected to the project there.
     pub database_url: String,
     /// `DATABASE_CA`: a further certificate (PEM) the database may show. Supabase's is built in.
     pub database_ca: Option<String>,
@@ -39,8 +40,11 @@ pub struct Config {
     /// example `x-real-ip`. Only name one that callers cannot set themselves.
     pub address_header: Option<String>,
     /// `VERCEL`, set by the host itself: it stops the program between requests, so nothing can be done in
-    /// the background, and it does not let large files through.
+    /// the background.
     pub on_vercel: bool,
+    /// In bytes, for attachments in the chat. Vercel lets no more than 4.5 MB through, unless the project
+    /// asks for 20 MiB with `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`.
+    pub largest_file: usize,
     /// `CLUDE_WEB_DIR`: read the pages from this folder instead of those built in. For development.
     pub web_dir: Option<String>,
 }
@@ -116,7 +120,9 @@ impl Config {
         Ok(Self {
             port,
             site: site(port)?,
-            database_url: text("DATABASE_URL").ok_or_else(|| ConfigError("DATABASE_URL is missing".into()))?,
+            database_url: text("DATABASE_URL")
+                .or_else(|| text("POSTGRES_URL"))
+                .ok_or_else(|| ConfigError("DATABASE_URL is missing".into()))?,
             // In a single line, as some hosts store settings, "\n" stands for the end of a line.
             database_ca: text("DATABASE_CA").map(|pem| pem.replace("\\n", "\n")),
             database_connections: parsed("DATABASE_CONNECTIONS", 10)?,
@@ -144,13 +150,12 @@ impl Config {
             cron_secret: text("CRON_SECRET"),
             address_header: text("CLIENT_ADDRESS_HEADER").or_else(|| text("VERCEL").map(|_| "x-real-ip".into())),
             on_vercel: text("VERCEL").is_some(),
+            largest_file: match (text("VERCEL"), text("VERCEL_SUPPORT_LARGE_REQUEST_BODY").as_deref()) {
+                (Some(_), other) if other != Some("1") => 4_000_000,
+                _ => 20_000_000,
+            },
             web_dir: text("CLUDE_WEB_DIR"),
         })
-    }
-
-    /// In bytes, for attachments in the chat.
-    pub fn largest_file(&self) -> usize {
-        if self.on_vercel { 4_000_000 } else { 20_000_000 }
     }
 }
 

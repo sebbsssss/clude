@@ -68,7 +68,7 @@ async fn welcome(app: &Shared, session: Option<&Session>, cookie: Option<&str>) 
         "support": app.config.support_email,
         "sign_in": app.config.privy.as_ref().map(|p| json!({ "app_id": p.app_id, "client_id": p.client_id, "url": p.url })),
         "chat": app.chat.is_some(),
-        "largest_file": app.config.largest_file(),
+        "largest_file": app.config.largest_file,
         "payments": app.billing.is_some(),
         "models": models::CHAT.iter().map(|m| json!({ "id": m.id, "name": m.name, "about": m.about })).collect::<Vec<_>>(),
         "me": null,

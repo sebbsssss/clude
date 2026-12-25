@@ -576,7 +576,7 @@ async fn files_are_read_shown_and_deleted_with_the_chat() {
 
 #[tokio::test]
 async fn files_that_cannot_be_used_are_refused() {
-    let world = World::with(|config| config.on_vercel = true).await;
+    let world = World::with(|config| config.largest_file = 4_000_000).await;
     let mo = world.customer().await;
     assert_eq!(world.upload(&mo, "a.zip", &b"PK\x03\x04\0\0"[..]).await.refused(415), "unsupported_file");
     assert_eq!(world.upload(&mo, "a.pdf", "%PDF-broken").await.refused(422), "unreadable_file");

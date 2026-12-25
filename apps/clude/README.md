@@ -58,7 +58,12 @@ cargo run --example stand-ins
 ## Put it online
 
 It is one program without files of its own, so it runs wherever a program can run. `vercel.json` and
-`Dockerfile` are for the two usual ways. On Vercel, the root directory of the project is this folder.
+`Dockerfile` are for the two usual ways.
+
+On Vercel, the root directory of the project is this folder. Three things have to be set in the project,
+because `vercel.json` cannot: the longest time a function may run (800 seconds, for long answers in the
+chat), "Performance" as its memory, and `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` among its variables.
+Without the last two, files for the chat may not be larger than 4 MB. With them it is 20 MB.
 
 What is missing switches a part off, and the program says so when it starts. `src/config.rs` explains
 every setting. These are the ones a real server needs:
@@ -66,7 +71,7 @@ every setting. These are the ones a real server needs:
 | Setting | What for |
 |---|---|
 | `CLUDE_SITE` | The address people type, for example `https://clude.io` |
-| `DATABASE_URL` | Postgres. With Supabase, the address of the pooler in "transaction" mode |
+| `DATABASE_URL` | Postgres. With Supabase, the address of the pooler in "transaction" mode. Vercel sets it by itself, as `POSTGRES_URL`, when a Supabase database is connected to the project there |
 | `ANTHROPIC_API_KEY` | The chat, and learning from conversations |
 | `EMBEDDING_API_KEY` | Finding memories by meaning, through Voyage AI unless `EMBEDDING_PROVIDER` says otherwise |
 | `PRIVY_APP_ID`, `PRIVY_CLIENT_ID` | Signing in. The address of the site has to be allowed at Privy |

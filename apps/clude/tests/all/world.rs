@@ -153,6 +153,7 @@ impl World {
             cron_secret: None,
             address_header: None,
             on_vercel: false,
+            largest_file: 20_000_000,
             web_dir: None,
         };
         change(&mut config);

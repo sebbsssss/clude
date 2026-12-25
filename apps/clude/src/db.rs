@@ -144,10 +144,20 @@ macro_rules! params {
     ($($value:expr),* $(,)?) => { &[$($crate::db::param(&$value)),*] };
 }
 
+/// The address without the extras that only other programs know. Vercel, for example, ends it with
+/// `?sslmode=require&supa=base-pooler.x`.
+fn without_strangers(url: &str) -> String {
+    let host = url.rfind('@').unwrap_or(0); // a password may contain a question mark
+    let Some(end) = url[host..].find('?').map(|at| host + at) else { return url.into() };
+    let known = |extra: &&str| format!("postgres://a@b/c?{extra}").parse::<tokio_postgres::Config>().is_ok();
+    let extras: Vec<&str> = url[end + 1..].split('&').filter(known).collect();
+    format!("{}?{}", &url[..end], extras.join("&"))
+}
+
 impl Db {
     /// Does not connect yet. That happens with the first query.
     pub fn new(url: &str, ca: Option<&str>, connections: usize) -> Result<Self, String> {
-        let mut config: tokio_postgres::Config = url.parse().map_err(|e| format!("DATABASE_URL: {e}"))?;
+        let mut config: tokio_postgres::Config = without_strangers(url).parse().map_err(|e| format!("DATABASE_URL: {e}"))?;
         let local = config.get_hosts().iter().all(|host| match host {
             Host::Tcp(name) => matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1"),
             Host::Unix(_) => true,
@@ -285,4 +295,22 @@ fn tls(ca: Option<&str>) -> Result<rustls::ClientConfig, String> {
         .map_err(|e| e.to_string())?
         .with_root_certificates(roots)
         .with_no_client_auth())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_the_database_may_have_foreign_extras() {
+        let read = |url: &str| without_strangers(url).parse::<tokio_postgres::Config>().unwrap();
+        let address =
+            read("postgres://postgres.abc:se?cr%40et@pooler.example.com:6543/postgres?supa=base-pooler.x&sslmode=require&pgbouncer=true");
+        assert_eq!((address.get_user(), address.get_password()), (Some("postgres.abc"), Some(&b"se?cr@et"[..])));
+        assert_eq!((address.get_dbname(), address.get_ports()), (Some("postgres"), &[6543][..]));
+        assert_eq!(address.get_ssl_mode(), SslMode::Require);
+        assert_eq!(read("postgres://a@localhost/b").get_dbname(), Some("b"));
+        assert_eq!(read("postgres://a@localhost/b?supa=x").get_dbname(), Some("b"));
+        assert_eq!(read("host=localhost user=a").get_user(), Some("a"));
+    }
 }
