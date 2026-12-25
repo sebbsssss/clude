@@ -2,7 +2,7 @@
 
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { said } from './api';
 import { Icon, type IconName, Waiting } from './icons';
 
@@ -208,18 +208,31 @@ export interface Choice {
   danger?: boolean;
 }
 
+/** Below the button where there is room, otherwise above. Lists that scroll don't cut it off. */
+function beside(button: HTMLElement, list: HTMLElement): void {
+  const at = button.getBoundingClientRect();
+  const [wide, high] = [list.offsetWidth, list.offsetHeight];
+  const below = at.bottom + 6 + high < innerHeight - 8;
+  const left = at.left < innerWidth / 2 ? at.left : at.right - wide;
+  list.style.top = `${below ? at.bottom + 6 : Math.max(8, at.top - 6 - high)}px`;
+  list.style.left = `${Math.max(8, Math.min(left, innerWidth - 8 - wide))}px`;
+}
+
 export function Menu({ label, choices, children, class: look = '' }: { label: string; choices: Choice[]; children?: ComponentChildren; class?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
-    box.current?.querySelector<HTMLElement>('[aria-checked=true], [role^=menuitem]')?.focus();
+    const [button, list] = box.current!.children as unknown as HTMLElement[];
+    beside(button!, list!);
+    list!.querySelector<HTMLElement>('[aria-checked=true], [role^=menuitem]')?.focus({ preventScroll: true });
     const outside = (event: Event) => !box.current?.contains(event.target as Node) && setOpen(false);
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('focusin', outside);
+    const events = ['pointerdown', 'focusin', 'scroll'];
+    for (const it of events) document.addEventListener(it, outside, true);
+    window.addEventListener('resize', outside);
     return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('focusin', outside);
+      for (const it of events) document.removeEventListener(it, outside, true);
+      window.removeEventListener('resize', outside);
     };
   }, [open]);
   const keys = (event: KeyboardEvent) => {

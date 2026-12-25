@@ -56,6 +56,11 @@ export function SignIn() {
     });
 
   const allowing = path.value === '/app/allow';
+  const trouble = problem && (
+    <p class="refused" role="alert">
+      {problem}.
+    </p>
+  );
   return (
     <main class="sign-in">
       <a class="logo" href="/" aria-label="Clude, to the website" dangerouslySetInnerHTML={{ __html: logo }} />
@@ -112,7 +117,7 @@ export function SignIn() {
                 autocomplete="one-time-code"
                 maxLength={6}
                 value={code}
-                disabled={busy === 'code'}
+                readOnly={busy === 'code'}
                 onInput={(event) => {
                   const digits = event.currentTarget.value.replace(/\D/g, '').slice(0, 6);
                   event.currentTarget.value = digits;
@@ -121,6 +126,7 @@ export function SignIn() {
                 }}
               />
             </label>
+            {trouble}
             <p class="hint">
               Nothing there? Look into the spam folder, or{' '}
               <button type="button" class="plain" disabled={!!busy} onClick={() => void send()}>
@@ -145,11 +151,7 @@ export function SignIn() {
           </div>
         )}
         <div ref={human} />
-        {problem && (
-          <p class="refused" role="alert">
-            {problem}.
-          </p>
-        )}
+        {!sent && trouble}
       </div>
       <p class="hint">
         By going on you accept the <a href="/terms">terms</a> and the <a href="/privacy">privacy policy</a>.

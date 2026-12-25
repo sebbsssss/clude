@@ -19,7 +19,9 @@ export const from = (source: string): string => SOURCES[source] ?? `from ${sourc
 /** Keeps the numbers at the side right without asking the server again. */
 export function counted(difference: number): void {
   const now = usage.value;
-  if (now) put({ usage: { ...now, memories: { ...now.memories, used: Math.max(0, now.memories.used + difference) } } });
+  if (!now) return;
+  const { used, own, limit } = now.memories;
+  put({ usage: { ...now, memories: { used: Math.max(0, used + difference), own: Math.max(0, own + difference), limit } } });
 }
 
 /** Written by hand, so it is kept word for word. */

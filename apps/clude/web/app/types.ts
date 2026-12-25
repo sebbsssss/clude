@@ -27,7 +27,10 @@ export interface Usage {
   plan: string;
   adds: Used;
   searches: Used;
-  memories: Used;
+  memories: Used & {
+    /** Notes about the person, without those about the users of an app they have built. */
+    own: number;
+  };
   /** From 0 to 1. */
   chat: number;
   resets_at: string;

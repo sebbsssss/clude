@@ -1,5 +1,5 @@
 import { signal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import logo from '../images/logo.svg';
 import { call, said } from './api';
 import { forgetChats, list, listed, loadList, older, remove, rename, wanted } from './chats';
@@ -29,7 +29,7 @@ export function Sidebar() {
   useEffect(() => {
     drawer.value = false;
   }, [path.value]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!drawer.value) return;
     box.current?.querySelector<HTMLElement>('a')?.focus();
     const leave = (event: KeyboardEvent) => event.key === 'Escape' && (drawer.value = false);
@@ -39,18 +39,24 @@ export function Sidebar() {
   return (
     <>
       {drawer.value && <div class="behind" onClick={() => (drawer.value = false)} />}
-      <nav class={`side ${drawer.value ? 'open' : ''}`} ref={box} aria-label="Clude">
+      <nav
+        class={`side ${drawer.value ? 'open' : ''}`}
+        ref={box}
+        aria-label="Clude"
+        // Also when the link leads to the page that is shown already.
+        onClick={(event) => event.target instanceof Element && event.target.closest('a') && (drawer.value = false)}
+      >
         <a class="logo" href="/" aria-label="Clude, to the website" dangerouslySetInnerHTML={{ __html: logo }} />
         <ul class="places">
           {has && <Place to="/app" icon="add" name="New chat" />}
-          <Place to="/app/memory" icon="memory" name="Memory" more={usage.value ? count(usage.value.memories.used) : ''} />
+          <Place to="/app/memory" icon="memory" name="Memory" more={usage.value ? count(usage.value.memories.own) : ''} />
           <Place to="/app/connect" icon="connect" name="Connect apps" />
           <Place to="/app/developers" icon="code" name="Developers" />
         </ul>
         {has ? <Chats /> : <div class="chats" />}
         <UsedUp />
         <Menu
-          class="up account"
+          class="account"
           label="Your account"
           choices={[
             { icon: 'settings', label: 'Settings and plan', run: () => go('/app/settings') },

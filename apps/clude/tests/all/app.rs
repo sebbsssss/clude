@@ -153,6 +153,8 @@ async fn developers_see_what_is_known_about_the_people_in_their_app() {
     let people = world.app(&dev, "GET", "/people", None).await.ok();
     let names: Vec<_> = people["results"].as_array().unwrap().iter().map(|p| (&p["user_id"], &p["memories"])).collect();
     assert_eq!(names, [(&json!("ben"), &json!(2)), (&json!("mia"), &json!(1))]);
+    let usage = world.app(&dev, "GET", "/usage", None).await.ok();
+    assert_eq!((&usage["memories"]["used"], &usage["memories"]["own"]), (&json!(4), &json!(1)));
 
     let mias = world.app(&dev, "GET", "/memories?user_id=mia", None).await.ok();
     let id = mias["results"][0]["id"].as_str().unwrap().to_owned();

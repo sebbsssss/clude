@@ -147,7 +147,7 @@ impl Billing {
     }
 
     async fn portal_of(&self, customer: &str) -> Result<String> {
-        let mut form: Form = vec![("customer", customer.to_owned()), ("return_url", format!("{}?paid", self.settings_page))];
+        let mut form: Form = vec![("customer", customer.to_owned()), ("return_url", format!("{}?changed", self.settings_page))];
         if let Some(ours) = self.portal_settings().await? {
             form.push(("configuration", ours));
         }

@@ -23,7 +23,6 @@ function Talk({ chat }: { chat: Conversation }) {
   const [away, setAway] = useState(false);
   // Whether the end is in view. Then it stays there while an answer grows.
   const atEnd = useRef(true);
-  const height = useRef(0);
   const dropping = useSignal(false);
   const messages = chat.messages.value;
   const state = chat.state.value;
@@ -36,15 +35,15 @@ function Talk({ chat }: { chat: Conversation }) {
     const it = box.current;
     if (!it) return;
     if (atEnd.current) it.scrollTop = it.scrollHeight;
-    height.current = it.scrollHeight;
+    scrolled();
   }, [messages]);
 
   const toEnd = () => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: 'smooth' });
   const scrolled = () => {
     const it = box.current!;
-    const end = it.scrollHeight - it.scrollTop - it.clientHeight < 60;
-    atEnd.current = end;
-    setAway(!end && it.scrollHeight - it.scrollTop - it.clientHeight > 400);
+    const below = it.scrollHeight - it.scrollTop - it.clientHeight;
+    atEnd.current = below < 60;
+    setAway(below > 400);
   };
   /** Older messages come in above. What is being read stays where it is. */
   const loadEarlier = async () => {
@@ -138,7 +137,7 @@ function Talk({ chat }: { chat: Conversation }) {
 const BEGINNINGS = ['My name is ', "I'm working on ", 'Please never forget that '];
 
 function Welcome({ chat }: { chat: Conversation }) {
-  const known = usage.value?.memories.used ?? 0;
+  const known = usage.value?.memories.own ?? 0;
   if (!chat.memory.value) {
     return (
       <div class="welcome">
@@ -303,7 +302,7 @@ function Based({ notes }: { notes: Message['recalled'] }) {
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
   return (
-    <details class="based">
+    <details class="based" onToggle={({ currentTarget: it }) => it.open && it.scrollIntoView({ block: 'nearest', behavior: 'smooth' })}>
       <summary>Based on {some(notes.length, 'note')}</summary>
       <ul>
         {notes.map(({ id, memory }) => {
@@ -483,7 +482,6 @@ function Composer({ chat, add, send }: { chat: Conversation; add: (files: Iterab
           }}
         />
         <Menu
-          class="up"
           label="Who answers"
           choices={models.map((it) => ({ label: it.name, about: it.about, chosen: it.id === chat.model.value, run: () => chat.choose(it.id) }))}
         >

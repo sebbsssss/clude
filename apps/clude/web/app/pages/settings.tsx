@@ -42,21 +42,20 @@ function Plan() {
   const now = usage.value;
   const query = new URLSearchParams(location.search);
   const [wished] = useState(query.get('plan'));
-  const [paid] = useState(query.has('paid'));
+  const [back] = useState(['paid', 'changed'].find((it) => query.has(it)));
   const [news, setNews] = useState('');
   useEffect(() => {
     if (location.search) go('/app/settings', true);
-    if (!paid) {
-      call<Usage>('GET', '/usage').then((it) => put({ usage: it }), () => {});
-      return;
-    }
-    // Somebody comes back from paying or from changing their plan.
-    const before = usage.value?.plan;
-    call<Usage>('POST', '/usage/refresh', {}).then((it) => {
-      put({ usage: it });
-      const plan = plans.find((one) => one.id === it.plan);
-      if (it.plan !== before && plan?.monthly_usd) setNews(`Thank you. ${plan.name} is active now.`);
-    }, (error) => tell(said(error)));
+    // Who comes back from the payment service wants to see at once what has changed there.
+    call<Usage>(back ? 'POST' : 'GET', back ? '/usage/refresh' : '/usage', back && {}).then(
+      (it) => {
+        put({ usage: it });
+        const plan = plans.find((one) => one.id === it.plan);
+        if (back !== 'paid') return;
+        setNews(plan?.monthly_usd ? `Thank you. ${plan.name} is active now.` : 'Thank you. Your new plan begins as soon as the payment has arrived.');
+      },
+      (error) => back && tell(said(error)),
+    );
   }, []);
   if (!now) return null;
   const mine = plans.find((it) => it.id === now.plan) ?? plans[0]!;
@@ -80,9 +79,9 @@ function Plan() {
         </p>
       )}
       <Meter name="Chat" used={now.chat} limit={1} text={`${Math.floor(now.chat * 100)}% used`} />
-      <Meter name="Memory" {...now.memories} />
-      <Meter name="Additions by apps" {...now.adds} />
-      <Meter name="Searches by apps" {...now.searches} />
+      <Meter name="Memory" used={now.memories.used} limit={now.memories.limit} />
+      <Meter name="Additions outside the chat" {...now.adds} />
+      <Meter name="Searches outside the chat" {...now.searches} />
       <p class="hint">Everything but the memory starts again on {date(now.resets_at)}. You never pay more than the price of your plan.</p>
       {start.value!.payments && (
         <div class="offers">
@@ -92,10 +91,13 @@ function Plan() {
               <p>
                 <b>${it.monthly_usd}</b> {it.monthly_usd ? 'a month' : ''}
               </p>
-              <p>
-                {it.monthly_usd > 0 && `${it.chat_times} times the chat of Free, `}
-                {count(it.memories)} notes, {count(it.adds)} additions and {count(it.searches)} searches by apps
-              </p>
+              <ul>
+                {it.monthly_usd > 0 && <li>{it.chat_times} times the chat of Free</li>}
+                <li>{count(it.memories)} notes</li>
+                <li>
+                  {count(it.adds)} additions and {count(it.searches)} searches outside the chat
+                </li>
+              </ul>
               {it.id === now.plan ? (
                 <span class="now">Your plan</span>
               ) : now.subscription ? (

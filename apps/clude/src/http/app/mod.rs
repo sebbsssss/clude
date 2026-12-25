@@ -123,7 +123,7 @@ fn shown(s: &Standing) -> Value {
         "plan": s.plan,
         "adds": used(s.adds),
         "searches": used(s.searches),
-        "memories": used(s.memories),
+        "memories": { "used": s.memories.0, "limit": s.memories.1, "own": s.own_memories },
         // From 0 to 1. What it is in money is nobody's concern but ours.
         "chat": if s.chat.1 > 0 { (s.chat.0 as f64 / s.chat.1 as f64).clamp(0.0, 1.0) } else { 1.0 },
         "resets_at": s.resets_at,

@@ -7,6 +7,8 @@ import { start, usage } from '../state';
 import type { Key, Memory, Page, Person, Used } from '../types';
 import { CopyLine, count, day, Dialog, Doing, More, some, sure, tell } from '../ui';
 
+const activate = (field: HTMLElement | null) => field?.focus();
+
 export function DevelopersPage() {
   const [keys, setKeys] = useState<Key[] | null>(null);
   const [fresh, setFresh] = useState<string | null>(null);
@@ -91,7 +93,7 @@ export function DevelopersPage() {
           >
             <label class="field">
               <span>What is it for?</span>
-              <input autofocus maxLength={60} placeholder="My app" value={name} onInput={(event) => setName(event.currentTarget.value)} />
+              <input ref={activate} maxLength={60} placeholder="My app" value={name} onInput={(event) => setName(event.currentTarget.value)} />
             </label>
             <button class="button">Make the key</button>
           </form>
@@ -219,7 +221,7 @@ function Numbers() {
       <h2>This month</h2>
       <Meter name="Additions" {...now.adds} />
       <Meter name="Searches" {...now.searches} />
-      <Meter name="Notes kept" {...now.memories} />
+      <Meter name="Notes kept" used={now.memories.used} limit={now.memories.limit} />
       <p class="hint">
         Additions and searches start again on {new Date(now.resets_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}.{' '}
         <a href="/app/settings">Your plan</a>

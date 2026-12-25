@@ -102,6 +102,8 @@ pub struct Standing {
     pub adds: (i32, i32),
     pub searches: (i32, i32),
     pub memories: (i32, i32),
+    /// Those about the account holder. The others are about the users of an app they have built.
+    pub own_memories: i64,
     /// Millionths of a dollar: used, and the budget.
     pub chat: (i64, i64),
     pub period_start: Timestamp,
@@ -177,7 +179,8 @@ impl Accounts {
                 "SELECT a.plan, coalesce(u.adds, 0), a.adds_per_month, coalesce(u.searches, 0), a.searches_per_month,
                         a.memories_stored, a.max_memories, coalesce(u.chat_cost, 0), a.chat_budget,
                         p.start, clude.period_end(a.usage_anchor, now()), a.stripe_customer_id IS NOT NULL,
-                        a.stripe_subscription_id IS NOT NULL, a.subscription_status, a.subscription_ends_at, a.instructions
+                        a.stripe_subscription_id IS NOT NULL, a.subscription_status, a.subscription_ends_at, a.instructions,
+                        (SELECT count(*) FROM clude.memories m WHERE m.account_id = a.id AND m.user_id = ' me')
                    FROM clude.accounts a
                   CROSS JOIN LATERAL (SELECT clude.period_start(a.usage_anchor, now()) AS start) p
                    LEFT JOIN clude.usage u ON u.account_id = a.id AND u.period_start = p.start
@@ -197,6 +200,7 @@ impl Accounts {
             customer: row.get(11),
             subscription: row.get::<_, bool>(12).then(|| Subscription { status: row.get(13), ends_at: row.get(14) }),
             instructions: row.get(15),
+            own_memories: row.get(16),
         })
     }
 

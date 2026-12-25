@@ -269,10 +269,8 @@ textarea:focus {
   position: relative;
 }
 .menu [role='menu'] {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 4px);
-  right: 0;
+  position: fixed;
+  z-index: 40;
   display: grid;
   min-width: 210px;
   padding: 6px;
@@ -280,12 +278,6 @@ textarea:focus {
   border-radius: 12px;
   background: var(--raised);
   box-shadow: var(--shadow);
-}
-.menu.up [role='menu'] {
-  top: auto;
-  right: auto;
-  bottom: calc(100% + 8px);
-  left: 0;
 }
 .menu [role^='menuitem'] {
   display: flex;
@@ -989,6 +981,9 @@ dialog::backdrop {
   padding: 0;
   overflow: hidden;
 }
+.question .files {
+  justify-content: flex-end;
+}
 .question .file.picture {
   width: auto;
   height: 160px;
@@ -1235,7 +1230,7 @@ dialog::backdrop {
 
 .meter {
   display: grid;
-  grid-template-columns: 11em 1fr 11em;
+  grid-template-columns: 13em 1fr 11em;
   gap: 16px;
   align-items: center;
 }
@@ -1298,6 +1293,12 @@ progress::-moz-progress-bar {
   font-weight: 500;
   letter-spacing: -0.03em;
   color: var(--ink);
+}
+.offers ul {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+  list-style: none;
 }
 .offers > div > :last-child {
   margin-top: auto;
@@ -1421,8 +1422,13 @@ progress::-moz-progress-bar {
   }
   .side.open {
     visibility: visible;
-    translate: 0;
+    translate: none;
     box-shadow: var(--shadow);
+  }
+  /* Not on top of the field one writes into. */
+  .told {
+    top: 70px;
+    bottom: auto;
   }
   .behind {
     position: fixed;

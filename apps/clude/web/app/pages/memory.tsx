@@ -6,7 +6,7 @@ import { pieces } from '../pieces';
 import { go } from '../router';
 import { usage } from '../state';
 import type { Change, Memory, Page } from '../types';
-import { civil, count, day, Copy, Dialog, Menu, More, some, sure, tell } from '../ui';
+import { civil, day, Copy, Dialog, Menu, More, some, sure, tell } from '../ui';
 
 export function MemoryPage() {
   const [notes, setNotes] = useState<Memory[] | null>(null);
@@ -17,7 +17,7 @@ export function MemoryPage() {
   const [searching, setSearching] = useState(false);
   const [writing, setWriting] = useState(false);
   const [importing, setImporting] = useState(new URLSearchParams(location.search).has('import'));
-  const known = usage.value?.memories;
+  const own = usage.value?.memories.own ?? 0;
 
   const load = async () => {
     setFailed(false);
@@ -72,7 +72,7 @@ export function MemoryPage() {
     if (!yes) return;
     try {
       await call('DELETE', '/memories');
-      counted(-(known?.used ?? 0));
+      counted(-own);
       setNotes([]);
       setNext(null);
       setFound(null);
@@ -89,8 +89,8 @@ export function MemoryPage() {
       <header>
         <h1>What Clude knows about you</h1>
         <p>
-          {known && known.used > 0
-            ? `${some(known.used, 'note')}${known.used > known.limit * 0.5 ? ` of ${count(known.limit)} your plan has room for` : ''}. Your chats and every app you connect use them.`
+          {own > 0
+            ? `${some(own, 'note')}. Your chats and every app you connect use them.`
             : 'Notes in plain sentences, from your chats and from the apps you connect.'}
         </p>
       </header>
