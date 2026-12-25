@@ -17,10 +17,18 @@
 // NOTES=50              so many notes go to the model that answers
 // MODEL=claude-opus-5-6 the model that answers
 // JUDGE=sonnet          judges by the rules and with the model of our run of May 2026 instead
+// TRY=fresh,varied      something Clude does not do yet, to see what it would bring:
+//                         fresh     newer notes come first when two fit about equally well
+//                         varied    of notes that say nearly the same, only the best one
+//                         rewritten a small model first turns the question into searches
+//                         passages  five passages of the conversations, found by their words, go along
+// RULES=<file>          extra rules for what to keep, sent as "instructions" with every conversation
+// HALF=1                one half of the questions: try things out with 1, confirm them with 2
 // ONLY=20               only the first 20 questions of every kind, or ONLY=<id>,<id>
 // NAME=a                a new name plays everything again, for new people
 // MOST_USD=60           stops when the key has spent so much since the folder was made
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -33,6 +41,9 @@ const {
   NOTES = '50',
   MODEL = 'claude-opus-5-6',
   JUDGE = 'gpt-4o',
+  TRY = '',
+  RULES,
+  HALF,
   ONLY,
   NAME = 'a',
   AT_ONCE = '24',
@@ -55,7 +66,10 @@ const KINDS = [
   ['temporal-reasoning', 'time'],
   ['knowledge-update', 'facts that changed'],
 ];
-const all = JSON.parse(readFileSync(file, 'utf8'));
+const rules = RULES && readFileSync(RULES, 'utf8').trim();
+/** Which half a question belongs to does not depend on its kind, its place or the data file. */
+const half = (it) => 1 + (createHash('sha256').update(it.question_id).digest()[0] % 2);
+const all = JSON.parse(readFileSync(file, 'utf8')).filter((it) => !HALF || half(it) === Number(HALF));
 const chosen = !ONLY
   ? all
   : /^\d+$/.test(ONLY)
@@ -150,7 +164,8 @@ async function learn() {
       // One that is too long for one go is read in halves.
       const read = async (some) => {
         try {
-          return (await clude('/memories', { user_id: person(it), messages: some, timestamp: when })).results;
+          const body = { user_id: person(it), messages: some, timestamp: when, ...(rules && { instructions: rules }) };
+          return (await clude('/memories', body)).results;
         } catch (error) {
           if (!/ too_long:/.test(error.message) || some.length < 2) throw error;
           const middle = some.length >> 1;
@@ -171,16 +186,92 @@ async function learn() {
   });
 }
 
+/** Notes for one search, best first. */
+const search = async (it, query, limit) => (await clude('/memories/search', { user_id: person(it), query, limit })).results;
+
 async function find() {
   const done = by(lines('found.jsonl'));
   const open = chosen.filter((it) => !done.has(it.question_id));
   await each('questions', open, async (it) => {
     const begun = performance.now();
-    const { results } = await clude('/memories/search', { user_id: person(it), query: it.question, limit: Number(NOTES) });
+    const notes = await notesFor(it);
     const ms = Math.round(performance.now() - begun);
-    const notes = results.map(({ memory, event_date, said_at }) => ({ memory, event_date, said_at }));
-    add('found.jsonl', { question_id: it.question_id, ms, notes });
+    add('found.jsonl', {
+      question_id: it.question_id,
+      ms,
+      notes: notes.map(({ memory, event_date, said_at }) => ({ memory, event_date, said_at })),
+      ...(trials.includes('passages') && { passages: passages(it) }),
+    });
   });
+}
+
+// ── Things to try ───────────────────────────────────────────────────────────────────────────────
+
+const trials = TRY.split(',').filter(Boolean);
+const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+async function notesFor(it) {
+  if (!trials.some((name) => name !== 'passages')) return search(it, it.question, Number(NOTES));
+  const queries = [it.question, ...(trials.includes('rewritten') ? await searches(it) : [])];
+  const best = new Map();
+  for (const query of queries) {
+    for (const note of await search(it, query, 100)) if (!(best.get(note.id)?.score >= note.score)) best.set(note.id, note);
+  }
+  let notes = [...best.values()];
+  if (trials.includes('fresh')) {
+    // A note from today gets a twentieth more than one of the same score that is very old.
+    const days = (note) => Math.max(0, Date.parse(moment(it.question_date)) - Date.parse(note.said_at)) / 86_400_000;
+    notes = notes.map((note) => ({ ...note, score: note.score + 0.05 * 0.5 ** (days(note) / 90) }));
+  }
+  notes.sort((a, b) => b.score - a.score);
+  if (trials.includes('varied')) {
+    const taken = [];
+    for (const note of notes) {
+      const own = new Set(words(note.memory));
+      const alike = (other) => {
+        const same = [...own].filter((word) => other.has(word)).length;
+        return same / (own.size + other.size - same) > 0.7;
+      };
+      if (!taken.some(({ own: other }) => alike(other))) taken.push({ note, own });
+    }
+    notes = taken.map(({ note }) => note);
+  }
+  return notes.slice(0, Number(NOTES));
+}
+
+const REWRITE = `Somebody asks their assistant a question. The answer lies in short notes about this person from earlier conversations. Write up to three short searches that find these notes: one for every thing the question is about, in the words a note would use. Return only the searches, one per line.`;
+async function searches(it) {
+  const { text } = await ask('claude-haiku-5-5', REWRITE, `Today: ${it.question_date}\nQuestion: ${it.question}`, 2000, {
+    output_config: { effort: 'low' },
+  });
+  return text.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 3);
+}
+
+/** What somebody said together with the answer to it, ranked by the words they share with the question (BM25). */
+function passages(it) {
+  const all = conversations(it).flatMap(({ messages, when }) =>
+    messages.flatMap((message, n) => {
+      if (message.role !== 'user' && n > 0) return [];
+      const reply = message.role === 'user' && messages[n + 1]?.role === 'assistant' ? messages[n + 1] : undefined;
+      const text = [message, reply].filter(Boolean).map(({ role, content }) => `${role}: ${content}`).join('\n');
+      return [{ when, text, words: words(text) }];
+    }),
+  );
+  const length = all.reduce((sum, { words }) => sum + words.length, 0) / all.length;
+  const asked = [...new Set(words(it.question))].map((word) => {
+    const there = all.filter(({ words }) => words.includes(word)).length;
+    return { word, weight: Math.log(1 + (all.length - there + 0.5) / (there + 0.5)) };
+  });
+  const score = ({ words }) =>
+    asked.reduce((sum, { word, weight }) => {
+      const often = words.filter((it) => it === word).length;
+      return sum + (weight * often * 2.2) / (often + 1.2 * (0.25 + (0.75 * words.length) / length));
+    }, 0);
+  return all
+    .map((passage) => ({ ...passage, score: score(passage) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5)
+    .map(({ when, text }) => ({ said_at: when, text }));
 }
 
 // ── The models ──────────────────────────────────────────────────────────────────────────────────
@@ -250,18 +341,22 @@ const question = (notes, date, text) =>
   `I will give you several facts extracted from history chats between you and a user. Please answer the question based on the relevant facts. Answer the question step by step: first extract all the relevant information, and then reason over the information to get the answer.\n\n\nHistory Chats:\n\n${notes}\n\nCurrent Date: ${date}\nQuestion: ${text}\nAnswer (step by step):`;
 
 /** Oldest first, as the authors do it. */
-function listed(notes) {
-  const sorted = notes.toSorted((a, b) => a.said_at.localeCompare(b.said_at));
-  return sorted
-    .map(({ memory, event_date, said_at }) => `- [${said_at.slice(0, 10)}] ${memory}${event_date ? ` (date: ${event_date})` : ''}`)
-    .join('\n');
+function listed(notes, passages = []) {
+  const sorted = (list) => list.toSorted((a, b) => a.said_at.localeCompare(b.said_at));
+  return [
+    ...sorted(notes).map(
+      ({ memory, event_date, said_at }) => `- [${said_at.slice(0, 10)}] ${memory}${event_date ? ` (date: ${event_date})` : ''}`,
+    ),
+    ...sorted(passages).map(({ said_at, text }) => `\n### Passage of a conversation on ${said_at.slice(0, 10)}\n${text}`),
+  ].join('\n');
 }
 
 async function answer() {
   const [found, done] = [by(lines('found.jsonl')), by(lines('answers.jsonl'))];
   const open = chosen.filter((it) => found.has(it.question_id) && !done.has(it.question_id));
   await each('answers', open, async (it) => {
-    const content = question(listed(found.get(it.question_id).notes), it.question_date, it.question);
+    const { notes, passages } = found.get(it.question_id);
+    const content = question(listed(notes, passages), it.question_date, it.question);
     const { text, stop, used } = await ask(MODEL, '', content, 8000, { output_config: { effort: 'medium' } });
     if (!text) throw new Error(`${it.question_id}: no answer, ${stop}`);
     // The names the script of the authors expects.
@@ -364,8 +459,9 @@ function report() {
 }
 
 const STEPS = { learn, find, answer, judge, report };
+for (const it of trials) if (!['fresh', 'varied', 'rewritten', 'passages'].includes(it)) throw new Error(`Nothing to try is called "${it}"`);
 for (const step of steps) if (!STEPS[step]) throw new Error(`There is no step "${step}"`);
 if (!existsSync(join(folder, 'begun.jsonl')) && steps.some((step) => step !== 'report' && step !== 'find')) {
-  writeFileSync(join(folder, 'begun.jsonl'), `${JSON.stringify({ at: new Date(), usd: await spent(), site, file, NOTES, MODEL, NAME })}\n`);
+  writeFileSync(join(folder, 'begun.jsonl'), `${JSON.stringify({ at: new Date(), usd: await spent(), site, file, NOTES, MODEL, TRY, RULES, HALF, NAME })}\n`);
 }
 for (const step of steps) await STEPS[step]();
