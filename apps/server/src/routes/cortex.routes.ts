@@ -610,6 +610,7 @@ export function cortexRoutes(): Router {
             .select('id, memory_type, content, summary, tags, concepts, importance, decay_factor, emotional_valence, access_count, source, created_at')
             .eq('owner_wallet', cortexReq.ownerWallet!)
             .order('importance', { ascending: false })
+            .order('id', { ascending: true }) // without it, equal rows can move between pages
             .range(offset, offset + PAGE - 1);
 
           if (types && types.length > 0) {
@@ -740,6 +741,7 @@ export function cortexRoutes(): Router {
           .select('memory_type, summary, content, importance, tags, created_at')
           .eq('owner_wallet', cortexReq.ownerWallet!)
           .order('importance', { ascending: false })
+          .order('id', { ascending: false }) // unique, so equal rows stay on their page; newest first for the summary
           .range(offset, offset + PAGE - 1);
         if (dbErr || !data || data.length === 0) break;
         allMemories = allMemories.concat(data);
