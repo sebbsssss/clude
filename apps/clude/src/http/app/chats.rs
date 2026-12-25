@@ -160,6 +160,10 @@ async fn answer(app: Shared, ask: Ask, now: ZonedDateTime) -> Result<Response> {
             let _ = listener.send(Event::Usage { usage: shown(&standing) });
         }
         let _ = listener.send(Event::End);
+        // The browser does not wait for this. But the line stays open for as long as it takes: some hosts stop
+        // the program between two requests.
+        chat.keep_now(&turn).await;
+        drop(listener);
     };
     tokio::spawn(work.in_current_span());
     let lines = UnboundedReceiverStream::new(events).map(|event| Line::default().json_data(event));

@@ -259,12 +259,14 @@ export class Conversation {
             put({ usage: event.usage });
             break;
           case 'end':
+            // The line stays open a little longer, for work that nobody has to wait for.
             ended = true;
+            this.following = false;
         }
       }
     } catch (error) {
-      this.following = false;
       if (!begun) {
+        this.following = false;
         batch(() => {
           refused();
           this.problem.value = error instanceof Problem ? error : new Problem(0, '', said(error));
@@ -274,9 +276,10 @@ export class Conversation {
       }
     }
     show();
-    this.following = false;
+    if (ended) return;
     // The connection broke off. The server writes on, so look there.
-    if (!ended && me.value) void this.watch();
+    this.following = false;
+    if (me.value) void this.watch();
   }
 
   /** The server has taken the message. */

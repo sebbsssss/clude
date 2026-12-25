@@ -94,6 +94,13 @@ enum End {
 async fn do_it(app: &Shared, job: &Job) -> Result<End, DbError> {
     let (done, tries) = match (&*job.kind, &app.chat, &app.privy, job.about.parse()) {
         ("learn", Some(chat), _, Ok(answer)) => (chat.catch_up(answer, job.attempts >= LEARN_TRIES).await?, LEARN_TRIES),
+        ("passages", Some(chat), _, Ok(answer)) => {
+            let kept = chat.keep(answer).await;
+            if let Err(error) = &kept {
+                tracing::warn!(%error, "an answer is not among the passages yet");
+            }
+            (kept.unwrap_or(false), LEARN_TRIES)
+        }
         ("delete_file", Some(chat), ..) => (chat.delete_file(&job.about).await, OTHER_TRIES),
         // Unless they came back in the meantime.
         ("delete_login", _, Some(privy), _) => {

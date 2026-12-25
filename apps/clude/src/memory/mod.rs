@@ -40,6 +40,10 @@ const KNOWN_LENGTH: usize = 16_000;
 const CLOSEST: i32 = 16;
 const BASICS: i32 = 8;
 const RECALLED_LENGTH: usize = 10_000;
+/// So many passages of earlier chats it gets besides, if they fit this well. That is where every passage
+/// was found that people meant when they asked to have something forgotten, see `forget_topics`.
+const SAID: i32 = 3;
+const SAID_MIN_SCORE: f64 = 0.35;
 /// The basics are what fits this best. They help with almost anything, but the question does not ask for
 /// them: a letter is signed with a name, a recipe leaves out what somebody is allergic to.
 const ABOUT: &str = "The person's name, home, family, work, languages, health and allergies, and how they want to be answered";
@@ -231,6 +235,8 @@ pub struct Report {
     pub left_out: usize,
     /// So many passages of the conversation are kept.
     pub passages: usize,
+    /// It held a password or the like, or the wish to have something forgotten.
+    pub private: bool,
     /// What the model used.
     pub spent: Spent,
 }
@@ -293,6 +299,14 @@ pub struct Search<'a> {
 pub struct Found {
     pub memories: Vec<(Memory, f64)>,
     pub passages: Vec<(Passage, f64)>,
+}
+
+/// What our own chat gets to see of the memory before it answers.
+#[derive(Debug, Default)]
+pub struct Recalled {
+    pub notes: Vec<Memory>,
+    /// From earlier chats, word for word.
+    pub said: Vec<Passage>,
 }
 
 /// Which memories are wanted. What is not given does not matter.
@@ -451,6 +465,7 @@ impl Engine {
             } else {
                 private.lines = proposal.secret_lines.iter().filter_map(|n| usize::try_from(*n).ok()?.checked_sub(1)).collect();
                 private.wish = proposal.changes.iter().any(|p| p.action == Action::Forget);
+                report.private = private.wish || !private.lines.is_empty();
             }
             let mut topics = check::topics(&proposal.changes);
             topics.retain(|topic| !forgotten.contains(topic));
@@ -596,9 +611,34 @@ impl Engine {
         Ok(Found { memories, passages })
     }
 
+    /// Keeps a question to our own chat and the answer to it word for word, after what there was to learn from
+    /// it. `taught` are the memories that came of that.
+    pub async fn keep_answer(
+        &self,
+        account: Uuid,
+        answer: Uuid,
+        said: Vec<Message>,
+        taught: Vec<Uuid>,
+        at: Timestamp,
+    ) -> Result<usize, MemoryError> {
+        let passages = passages(&said, &[]);
+        let vectors = self.passage_vectors(&passages.texts).await?;
+        let lesson = Lesson {
+            names: Names::me(),
+            conversation: said,
+            how: How::Keep { event_date: None },
+            metadata: json!({}),
+            source: "chat".into(),
+            since: at,
+            said: at,
+        };
+        self.store.keep_passages(account, &lesson, Some(answer), passages, vectors, taught, None).await
+    }
+
     /// What to keep in mind while answering the account holder: what is closest to the question, then the
-    /// basics about them. Without a question only those.
-    pub async fn recall(&self, account: Uuid, question: &str) -> Result<Vec<Memory>, MemoryError> {
+    /// basics about them. Without a question only those. And what was said in earlier chats that fits, except
+    /// in these answers.
+    pub async fn recall(&self, account: Uuid, question: &str, except: Vec<Uuid>) -> Result<Recalled, MemoryError> {
         let me = Names::me();
         let find = async |query: &str, vector: Option<Vec<f32>>, limit: i32| {
             let filter = Filter { about_me: true, ..Filter::default() };
@@ -606,13 +646,15 @@ impl Engine {
         };
         let closest = async {
             if question.trim().is_empty() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), Vec::new()));
             }
             let vector = match &self.vectors {
                 Some(vectors) => Some(vectors.of_question(question).await?),
                 None => None,
             };
-            find(question, vector, CLOSEST).await
+            let said = Search { names: &me, query: question, filter: Filter::default(), limit: 0, min_score: SAID_MIN_SCORE };
+            let said = self.store.search_passages(account, &said, SAID, except, vector.clone());
+            tokio::try_join!(find(question, vector, CLOSEST), said)
         };
         let basics = async {
             let vector = match &self.vectors {
@@ -621,7 +663,7 @@ impl Engine {
             };
             find(ABOUT, vector, BASICS).await
         };
-        let (closest, basics) = tokio::try_join!(closest, basics)?;
+        let ((closest, said), basics) = tokio::try_join!(closest, basics)?;
         let mut found: Vec<Memory> = Vec::new();
         let mut room = RECALLED_LENGTH;
         for (memory, _) in closest.into_iter().chain(basics) {
@@ -631,7 +673,7 @@ impl Engine {
                 found.push(memory);
             }
         }
-        Ok(found)
+        Ok(Recalled { notes: found, said: said.into_iter().map(|(passage, _)| passage).collect() })
     }
 
     /// Undo one change to the account holder's memory. false when the memory says something else by now,

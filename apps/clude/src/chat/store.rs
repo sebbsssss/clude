@@ -99,6 +99,18 @@ pub struct Overdue {
     pub day: Date,
 }
 
+/// A question and the answer to it.
+pub struct Exchange {
+    /// Neither the answer nor learning from the question is still under way.
+    pub ended: bool,
+    pub account: Uuid,
+    pub question: String,
+    pub text: String,
+    /// The memories it has changed.
+    pub taught: Vec<Uuid>,
+    pub at: Timestamp,
+}
+
 /// What somebody has said in a chat that was brought over.
 pub struct Unread {
     pub id: i64,
@@ -211,9 +223,18 @@ impl Store {
 
     /// Note down what a lesson has brought and how it went. Unless that is `Later`, it will not be repeated.
     /// Returns all that was learned from the question.
-    pub async fn note_lesson(&self, account: Uuid, answer: Uuid, new: &[Learned], outcome: Outcome) -> Result<Vec<Learned>, DbError> {
+    /// `private`: it was about something that is not to be kept word for word.
+    pub async fn note_lesson(
+        &self,
+        account: Uuid,
+        answer: Uuid,
+        new: &[Learned],
+        outcome: Outcome,
+        private: bool,
+    ) -> Result<Vec<Learned>, DbError> {
         let new = Value::Array(new.iter().map(Learned::to_store).collect());
-        let row = self.db.one("SELECT clude.note_lesson($1, $2, $3, $4)", params![account, answer, new, outcome.name()]).await?;
+        let row =
+            self.db.one("SELECT clude.note_lesson($1, $2, $3, $4, $5)", params![account, answer, new, outcome.name(), private]).await?;
         row.get::<_, Option<Value>>(0).map_or(Ok(Vec::new()), read)
     }
 
@@ -269,6 +290,37 @@ impl Store {
             asked_at: row.get(4),
             day: row.get(5),
         }))
+    }
+
+    /// None when it is not to be kept word for word.
+    pub async fn exchange(&self, answer: Uuid) -> Result<Option<Exchange>, DbError> {
+        let row = self
+            .db
+            .row(
+                "SELECT a.state <> 'writing' AND a.lesson <> 'later', c.account_id, q.content, a.content,
+                        ARRAY(SELECT (e->>'id')::uuid FROM jsonb_array_elements(a.learned) e
+                               WHERE e->>'event' <> 'DELETE' AND e->'undone' IS NULL), a.created_at
+                   FROM clude.messages a
+                   JOIN clude.chats c ON c.id = a.chat_id
+                   JOIN clude.messages q ON q.chat_id = a.chat_id AND q.position = a.position - 1 AND q.role = 'user'
+                  WHERE a.id = $1 AND c.uses_memory AND q.content <> ''
+                    AND NOT a.private AND a.lesson <> 'failed' AND a.state NOT IN ('declined', 'failed')",
+                params![answer],
+            )
+            .await?;
+        Ok(row.map(|row| Exchange {
+            ended: row.get(0),
+            account: row.get(1),
+            question: row.get(2),
+            text: row.get(3),
+            taught: row.get(4),
+            at: row.get(5),
+        }))
+    }
+
+    pub async fn kept(&self, answer: Uuid) -> Result<(), DbError> {
+        self.db.rows("DELETE FROM clude.jobs WHERE kind = 'passages' AND about = $1::uuid::text", params![answer]).await?;
+        Ok(())
     }
 
     // ── Looking at chats ─────────────────────────────────────────────────────────────────────────

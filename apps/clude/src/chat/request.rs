@@ -6,15 +6,15 @@ use anthropic::types::beta::messages::{
     BetaCacheControl, BetaContentBlockParam, BetaFallbacksParam, BetaImageBlockParam, BetaMessageParam, BetaOutputConfig,
     BetaRequestDocumentBlock, BetaTextBlockParam, MessageCreateParams,
 };
-use jiff::ZonedDateTime;
-use serde_json::json;
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
+use serde_json::{Value, json};
 
 use super::{
     File, FileKind, Turn,
     rules::{own_instructions, rules},
 };
 use crate::{
-    memory::{Memory, Role},
+    memory::{Recalled, Role},
     models::Model,
 };
 
@@ -23,7 +23,7 @@ const LONGEST: i64 = 16_000;
 
 /// `now` is the time where the person is. Without `with_files` the attachments are only mentioned: the
 /// provider may have lost one.
-pub fn request(turn: &Turn, model: &Model, now: &ZonedDateTime, notes: &[Memory], with_files: bool) -> MessageCreateParams {
+pub fn request(turn: &Turn, model: &Model, now: &ZonedDateTime, memory: &Recalled, with_files: bool) -> MessageCreateParams {
     let mut messages = history(turn, with_files);
 
     let mut newest = attached(&turn.files, with_files);
@@ -33,7 +33,7 @@ pub fn request(turn: &Turn, model: &Model, now: &ZonedDateTime, notes: &[Memory]
     if turn.earlier && messages.is_empty() {
         newest.push(text(EARLIER));
     }
-    newest.push(text(&context(now, notes)));
+    newest.push(text(&context(now, memory)));
     if !turn.text.is_empty() {
         newest.push(text(&turn.text));
     }
@@ -115,33 +115,49 @@ fn attached(files: &[File], readable: bool) -> Vec<BetaContentBlockParam> {
 }
 
 /// As JSON, so that no note can pass itself off as another, or as the end of the block.
-fn context(now: &ZonedDateTime, notes: &[Memory]) -> String {
+fn context(now: &ZonedDateTime, memory: &Recalled) -> String {
     let now = now.strftime("%A, %-d %B %Y, %H:%M (%Q)");
     let mut lines = format!("<context>\nDate and time where the person is: {now}\n");
-    if !notes.is_empty() {
+    if !memory.notes.is_empty() {
         lines.push_str("Notes that may fit:\n");
     }
-    for (i, note) in notes.iter().enumerate() {
+    for (i, note) in memory.notes.iter().enumerate() {
         let mut line = json!({ "note": i + 1, "text": note.memory });
         if let Some(date) = note.event_date {
             line["date"] = json!(date);
         }
-        line["noted"] = json!(note.said_at.to_string().get(..10));
-        lines.push_str(&line.to_string().replace('<', "\\u003c"));
-        lines.push('\n');
+        line["noted"] = json!(day_of(note.said_at));
+        add(&mut lines, &line);
+    }
+    if !memory.said.is_empty() {
+        lines.push_str("From earlier chats, word for word:\n");
+    }
+    for passage in &memory.said {
+        add(&mut lines, &json!({ "said": day_of(passage.said_at), "text": passage.text }));
     }
     lines.push_str("</context>");
     lines
 }
 
+fn add(lines: &mut String, line: &Value) {
+    lines.push_str(&line.to_string().replace('<', "\\u003c"));
+    lines.push('\n');
+}
+
+fn day_of(moment: Timestamp) -> Date {
+    moment.to_zoned_datetime(TimeZone::UTC).date()
+}
+
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
-    use serde_json::Value;
     use uuid::Uuid;
 
     use super::*;
-    use crate::{chat::Said, models};
+    use crate::{
+        chat::Said,
+        memory::{Memory, Passage},
+        models,
+    };
 
     fn turn() -> Turn {
         serde_json::from_value(json!({
@@ -155,7 +171,7 @@ mod tests {
     }
 
     fn said(role: Role, content: &str) -> Said {
-        Said { role, content: content.into(), files: vec![], with_files: true }
+        Said { id: Uuid::nil(), role, content: content.into(), files: vec![], with_files: true }
     }
 
     fn file(kind: FileKind) -> File {
@@ -179,9 +195,38 @@ mod tests {
         }
     }
 
+    fn passage(text: &str) -> Passage {
+        Passage {
+            id: Uuid::nil(),
+            text: text.into(),
+            user_id: None,
+            agent_id: None,
+            app_id: None,
+            run_id: None,
+            metadata: json!({}),
+            message: None,
+            said_at: "2026-12-03T10:00:00Z".parse().unwrap(),
+            created_at: Timestamp::UNIX_EPOCH,
+        }
+    }
+
     fn sent(turn: &Turn, notes: &[Memory], with_files: bool) -> Value {
+        ask(turn, &Recalled { notes: notes.to_vec(), said: vec![] }, with_files)
+    }
+
+    fn ask(turn: &Turn, memory: &Recalled, with_files: bool) -> Value {
         let now = "2026-12-25T14:05[Asia/Singapore]".parse().unwrap();
-        serde_json::to_value(request(turn, &models::CHAT[0], &now, notes, with_files)).unwrap()
+        serde_json::to_value(request(turn, &models::CHAT[0], &now, memory, with_files)).unwrap()
+    }
+
+    #[test]
+    fn earlier_chats_come_after_the_notes() {
+        let memory = Recalled { notes: vec![note("Has a dog")], said: vec![passage("user: Hi\nassistant: <b>")] };
+        let request = ask(&turn(), &memory, true);
+        let context = request["messages"][0]["content"][0]["text"].as_str().unwrap();
+        let end =
+            "\nFrom earlier chats, word for word:\n{\"said\":\"2026-12-03\",\"text\":\"user: Hi\\nassistant: \\u003cb>\"}\n</context>";
+        assert!(context.ends_with(end), "{context}");
     }
 
     #[test]

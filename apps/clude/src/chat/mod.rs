@@ -22,7 +22,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use self::store::{Overdue, Store};
+use self::store::{Exchange, Overdue, Store};
 use crate::{
     db::DbError,
     error::{ApiError, Result},
@@ -120,6 +120,7 @@ pub struct File {
 /// A message of the conversation so far.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Said {
+    pub id: Uuid,
     pub role: Role,
     pub content: String,
     pub files: Vec<File>,
@@ -294,7 +295,7 @@ impl Chat {
     ) -> (Vec<Learned>, Outcome) {
         let mut report = Report::default();
         let result = self.engine.learn(account, lesson, &mut report).await;
-        let Report { applied, left_out, spent, .. } = report;
+        let Report { applied, left_out, private, spent, .. } = report;
         let changed = applied.into_iter().filter(|change| change.event != Change::None);
         let new: Vec<Learned> = changed.map(|change| Learned { change, undone: false }).collect();
         let outcome = match result {
@@ -308,7 +309,7 @@ impl Chat {
         {
             tracing::error!(%error, "what a lesson used could not be counted");
         }
-        match self.store.note_lesson(account, answer, &new, outcome).await {
+        match self.store.note_lesson(account, answer, &new, outcome, private).await {
             Ok(all) => (all, outcome),
             // Then it is repeated, which does no harm.
             Err(error) => {
@@ -326,6 +327,30 @@ impl Chat {
         let otherwise = if last_try { Outcome::Failed } else { Outcome::Later };
         let (_, outcome) = self.learn_from(account, period, answer, &lesson(&before, &question, day, asked_at), otherwise).await;
         Ok(outcome != Outcome::Later)
+    }
+
+    /// Keep a question and the answer to it word for word, so that later chats can find them. Not before both
+    /// the answer and the lesson have ended: false when that has to be waited for.
+    pub async fn keep(&self, answer: Uuid) -> Result<bool, MemoryError> {
+        // Otherwise it is not to be kept, or it is gone.
+        let Some(Exchange { ended, account, question, text, taught, at }) = self.store.exchange(answer).await? else { return Ok(true) };
+        if !ended {
+            return Ok(false);
+        }
+        let said = vec![Message::user(&question), Message::assistant(&text)];
+        self.engine.keep_answer(account, answer, said, taught, at).await?;
+        Ok(true)
+    }
+
+    /// The same right after an answer. When it does not work now, there is a job for it.
+    pub async fn keep_now(&self, turn: &Turn) {
+        if !turn.uses_memory || turn.text.is_empty() {
+            return;
+        }
+        let kept = async { if self.keep(turn.answer).await? { Ok(self.store.kept(turn.answer).await?) } else { Ok::<_, MemoryError>(()) } };
+        if let Err(error) = kept.await {
+            tracing::warn!(%error, "an answer is not among the passages yet");
+        }
     }
 
     // ── Accounts that were brought over ──────────────────────────────────────────────────────────

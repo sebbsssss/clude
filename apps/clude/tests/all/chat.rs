@@ -302,7 +302,9 @@ async fn a_lesson_says_how_it_has_ended() {
     assert_eq!(stored, ["full", "done", "failed", "later"]);
     let left = "SELECT count(*) FROM clude.jobs j JOIN clude.messages m ON m.id::text = j.about
                   JOIN clude.chats c ON c.id = m.chat_id WHERE c.account_id = $1";
-    assert_eq!(world.number(&gil, left).await, 1);
+    // The last one is still to be learned from, and to be kept word for word after that. Of the first two
+    // there is only room for the newer one.
+    assert_eq!((world.number(&gil, left).await, world.number(&gil, PASSAGES).await), (2, 1));
 }
 
 #[tokio::test]
@@ -425,6 +427,119 @@ async fn an_edited_wish_to_forget_gives_the_note_back_also_without_vectors() {
     world.app.db.rows("UPDATE clude.jobs SET run_at = now()", &[]).await.unwrap();
     upkeep::round(&world.app).await.unwrap();
     assert_eq!((world.number(&eli, bare).await, world.known(&eli).await.len()), (0, 1));
+}
+
+/// The passages of earlier chats that came with the question Claude was asked last.
+fn from_earlier(world: &World) -> Vec<String> {
+    let asked = world.outside.seen("chat");
+    let newest = asked.last().unwrap()["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap().clone();
+    let context = newest.iter().filter_map(|block| block["text"].as_str()).find(|text| text.starts_with("<context>")).unwrap();
+    let Some((_, said)) = context.split_once("From earlier chats, word for word:\n") else { return Vec::new() };
+    let lines = said.lines().take_while(|line| line.starts_with('{'));
+    lines.map(|line| serde_json::from_str::<Value>(line).unwrap()["text"].as_str().unwrap().to_owned()).collect()
+}
+
+const PASSAGES: &str = "SELECT count(*) FROM clude.passages WHERE account_id = $1";
+
+#[tokio::test]
+async fn what_was_said_in_an_earlier_chat_is_found() {
+    let world = World::new().await;
+    let ana = world.customer().await;
+    let first = world.ask(&ana, "/chats", json!({ "text": "Which telescope shows the rings of Saturn?" })).await;
+    assert!(from_earlier(&world).is_empty());
+    let kept = |answer: &Reading, question: &str| format!("user: {question}\nassistant: {}", answer.text());
+    let saturn = kept(&first, "Which telescope shows the rings of Saturn?");
+
+    let second = world.ask(&ana, "/chats", json!({ "text": "What telescope was it that shows Saturn?" })).await;
+    assert_eq!(from_earlier(&world), [&*saturn]);
+    let again = kept(&second, "What telescope was it that shows Saturn?");
+    world.ask(&ana, "/chats", json!({ "text": "How do I whistle?" })).await;
+    assert!(from_earlier(&world).is_empty(), "only what fits");
+
+    // What stands in the chat itself does not come twice.
+    world.ask(&ana, &first.chat(), json!({ "text": "And does the telescope show rings of Saturn in winter?" })).await;
+    assert_eq!(from_earlier(&world), [&*again]);
+
+    // Another answer takes the place of the first one, and what came after that is gone.
+    let retry = json!({ "question": first.id("question") });
+    let other = world.ask(&ana, &format!("{}/retry", first.chat()), retry).await;
+    assert_eq!((from_earlier(&world), world.number(&ana, PASSAGES).await), (vec![again.clone()], 3));
+    // Nobody else gets to see it, and it is not on the page with the notes.
+    let ben = world.customer().await;
+    world.ask(&ben, "/chats", json!({ "text": "Which telescope shows the rings of Saturn?" })).await;
+    assert!(from_earlier(&world).is_empty());
+    assert!(world.known(&ana).await.is_empty());
+
+    // It goes with its chat.
+    world.app(&ana, "DELETE", &first.chat(), None).await;
+    world.ask(&ana, "/chats", json!({ "text": "Which telescope shows the rings of Saturn?" })).await;
+    assert_eq!(from_earlier(&world), [again]);
+    assert_eq!(other.state(), "done");
+    let counted = "SELECT passages_stored - (SELECT count(*) FROM clude.passages WHERE account_id = $1) FROM clude.accounts WHERE id = $1";
+    assert_eq!((world.number(&ana, PASSAGES).await, world.number(&ana, counted).await), (3, 0));
+}
+
+#[tokio::test]
+async fn what_is_private_is_not_kept_word_for_word() {
+    let world = World::new().await;
+    let dora = world.customer().await;
+    let secret = world.ask(&dora, "/chats", json!({ "text": "My telescope password is hunter2." })).await;
+    assert_eq!(world.number(&dora, PASSAGES).await, 0);
+    // Not with another answer either, for which nothing is read again.
+    let retry = format!("{}/retry", secret.chat());
+    let second = world.ask(&dora, &retry, json!({ "question": secret.id("question") })).await;
+    assert_eq!((second.state(), world.number(&dora, PASSAGES).await), ("done", 0));
+    world.ask(&dora, &retry, json!({ "question": secret.id("question"), "text": "My telescope is red." })).await;
+    assert_eq!(world.number(&dora, PASSAGES).await, 1);
+
+    // What somebody wants to have forgotten goes, and so does the wish.
+    world.ask(&dora, "/chats", json!({ "text": "How do I whistle?" })).await;
+    world.ask(&dora, "/chats", json!({ "text": "Forget my red telescope." })).await;
+    world.ask(&dora, "/chats", json!({ "text": "Which telescope is red? And how do I whistle?" })).await;
+    let found = from_earlier(&world);
+    assert!(found.len() == 1 && found[0].starts_with("user: How do I whistle?"), "{found:?}");
+
+    // Nothing of a chat without memory.
+    let before = world.number(&dora, PASSAGES).await;
+    world.ask(&dora, "/chats", json!({ "text": "My bicycle is green.", "memory": false })).await;
+    let left = "SELECT count(*) FROM clude.jobs j JOIN clude.messages m ON m.id::text = j.about
+                  JOIN clude.chats c ON c.id = m.chat_id WHERE c.account_id = $1";
+    assert_eq!((world.number(&dora, PASSAGES).await, world.number(&dora, left).await), (before, 0));
+}
+
+#[tokio::test]
+async fn a_deleted_note_takes_what_was_said_about_it_along() {
+    let world = World::new().await;
+    let finn = world.customer().await;
+    world.ask(&finn, "/chats", json!({ "text": "I have a dog. Which leash is best for long walks?" })).await;
+    world.ask(&finn, "/chats", json!({ "text": "How do I whistle?" })).await;
+    assert_eq!((world.known(&finn).await, world.number(&finn, PASSAGES).await), (vec!["Has a dog".to_owned()], 2));
+    let id = world.app(&finn, "GET", "/memories", None).await.ok()["results"][0]["id"].as_str().unwrap().to_owned();
+    world.app(&finn, "DELETE", &format!("/memories/{id}"), None).await;
+    assert_eq!(world.number(&finn, PASSAGES).await, 1);
+}
+
+#[tokio::test]
+async fn what_could_not_be_kept_at_once_is_kept_later() {
+    let world = World::alone().await;
+    let gus = world.customer().await;
+    // Not before it is known what there was to learn: it might be a password.
+    world.outside.plan(Planned::failed(400));
+    let answer = world.ask(&gus, "/chats", json!({ "text": "I live in Turin." })).await;
+    assert_eq!((answer.lesson(), world.number(&gus, PASSAGES).await), ("later", 0));
+    for _ in 0..2 {
+        world.app.db.rows("UPDATE clude.jobs SET run_at = now()", &[]).await.unwrap();
+        upkeep::round(&world.app).await.unwrap();
+    }
+    assert_eq!((world.known(&gus).await, world.number(&gus, PASSAGES).await), (vec!["Lives in Turin".to_owned()], 1));
+    let taught = "SELECT count(*) FROM clude.passages p JOIN clude.memories m ON p.taught = ARRAY[m.id] WHERE p.account_id = $1";
+    let left = "SELECT count(*) FROM clude.jobs WHERE $1::uuid IS NOT NULL";
+    assert_eq!((world.number(&gus, taught).await, world.number(&gus, left).await), (1, 0));
+
+    // An answer that broke off is not worth keeping.
+    world.outside.say([Step::Say("Turin has".into()), Step::Break("overloaded_error")]);
+    let broken = world.ask(&gus, "/chats", json!({ "text": "Tell me about bicycles." })).await;
+    assert_eq!((broken.state(), world.number(&gus, PASSAGES).await, world.number(&gus, left).await), ("failed", 1, 0));
 }
 
 /// A lesson that got something done and then failed is given once more, now.

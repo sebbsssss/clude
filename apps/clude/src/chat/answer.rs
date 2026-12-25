@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::{Chat, Event, Listener, OFTEN, State, Turn, kind_of, marks::Marks, request::request};
 use crate::{
-    memory::{Memory, Role, text},
+    memory::{Memory, Recalled, Role, text},
     models::{Model, Spent},
 };
 
@@ -137,11 +137,13 @@ impl Chat {
     }
 
     async fn compose(&self, turn: &Turn, model: &Model, now: &ZonedDateTime, draft: &Mutex<Draft>, listener: &Listener) -> Written {
-        let mut notes = Vec::new();
+        let mut memory = Recalled::default();
         let mut without_memory = false;
         if turn.uses_memory {
-            match self.engine.recall(turn.account, &looked_for(turn)).await {
-                Ok(found) => notes = found,
+            // What stands in the chat itself does not have to be found.
+            let shown = turn.history.iter().map(|said| said.id).collect();
+            match self.engine.recall(turn.account, &looked_for(turn), shown).await {
+                Ok(found) => memory = found,
                 // An answer without the memory is better than none.
                 Err(error) => {
                     tracing::warn!(%error, "an answer is written without the memory");
@@ -154,11 +156,11 @@ impl Chat {
         let (mut with_files, mut tries) = (has_files, 0);
         loop {
             tries += 1;
-            let params = request(turn, model, now, &notes, with_files);
+            let params = request(turn, model, now, &memory, with_files);
             let problem = match self.listen_to_claude(&params, model, draft, listener).await {
                 Ok((answer, used)) => {
                     let mut written = judge(&answer, model, draft);
-                    written.recalled = used.iter().filter_map(|number| shown(notes.get(number.checked_sub(1)?)?)).collect();
+                    written.recalled = used.iter().filter_map(|number| shown(memory.notes.get(number.checked_sub(1)?)?)).collect();
                     written.without_memory = without_memory;
                     return written;
                 }

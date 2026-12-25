@@ -337,9 +337,9 @@ CREATE INDEX unread_account ON unread (account_id, id);
 CREATE INDEX unread_chat ON unread (chat_id);
 
 -- Work that must not get lost when a server stops: 'learn' from the question before an answer,
--- 'delete_file' at the provider, 'delete_login' at the sign-in service, and give memories their 'vectors'
--- that came back or were brought over without them. For accounts that were brought over also: 'read' their
--- old chats, and 'find_old' ones that belong to a login.
+-- keep both word for word as 'passages' after that, 'delete_file' at the provider, 'delete_login' at the
+-- sign-in service, and give memories their 'vectors' that came back or were brought over without them. For
+-- accounts that were brought over also: 'read' their old chats, and 'find_old' ones that belong to a login.
 -- `about` is the id of the answer, the file, the login or the account. Whoever takes a job puts it off for
 -- a while; when they do not finish it, its time comes again.
 CREATE TABLE jobs (
@@ -1532,6 +1532,7 @@ DECLARE
   v_edited   boolean := false;
   v_first    text;
   v_asked    timestamptz;
+  v_private  boolean;
   v_mended   boolean := false;
   v_overdue  boolean := false;
   v_learned  jsonb := '[]';
@@ -1569,7 +1570,7 @@ BEGIN
     END IF;
     v_edited := p_question IS NOT NULL AND p_question <> q.content;
     v_first := q.content;
-    SELECT learned, lesson, created_at INTO v_learned, v_lesson, v_asked FROM messages
+    SELECT learned, lesson, private, created_at INTO v_learned, v_lesson, v_private, v_asked FROM messages
      WHERE chat_id = c.id AND position = q.position + 1 AND role = 'assistant';
     v_learned := coalesce(v_learned, '[]');
     v_lesson := coalesce(v_lesson, 'done');
@@ -1603,8 +1604,8 @@ BEGIN
     ), told AS (
       SELECT kept.*, sum(heavy) OVER (ORDER BY position DESC) <= 150000 AS with_files FROM kept
     )
-    SELECT coalesce(jsonb_agg(jsonb_build_object('role', role, 'content', content, 'files', files_of(told.id), 'with_files', with_files)
-                              ORDER BY position), '[]'),
+    SELECT coalesce(jsonb_agg(jsonb_build_object('id', told.id, 'role', role, 'content', content, 'files', files_of(told.id),
+                                                 'with_files', with_files) ORDER BY position), '[]'),
            (SELECT at > 0 FROM cut),
            coalesce(sum(size + CASE WHEN with_files THEN heavy ELSE 0 END), 0)
       INTO v_history, v_earlier, v_tokens
@@ -1613,8 +1614,8 @@ BEGIN
 
   -- Most of what was said before comes from the cache, for a small part of the price. Unless that is
   -- empty: it is kept for five minutes, and every model has its own. Then it has to be filled again.
-  -- 2,000 are our own rules and what is taken from the memory, 800 an answer of common length.
-  v_new := tokens_of(q.content) + 2000 + (
+  -- 2,000 are our own rules, 1,000 what is taken from the memory, 800 an answer of common length.
+  v_new := tokens_of(q.content) + CASE WHEN c.uses_memory THEN 3000 ELSE 2000 END + (
     SELECT coalesce(sum(tokens), 0) FROM files
      WHERE CASE WHEN p_again IS NULL THEN id = ANY (p_files) ELSE message_id = q.id END);
   v_asking := ceil(p_input * (v_new + v_tokens * CASE WHEN c.updated_at > now() - interval '5 minutes' AND c.model = p_model
@@ -1652,6 +1653,7 @@ BEGIN
       RETURNING CASE WHEN v_edited THEN v_said ELSE j.said_at END, CASE WHEN v_edited THEN v_day ELSE j.day END INTO v_said, v_day;
     v_overdue := FOUND;
     IF NOT v_overdue THEN v_said := now(); v_day := p_day; END IF;
+    DELETE FROM jobs j USING messages m WHERE j.kind = 'passages' AND m.id::text = j.about AND m.chat_id = c.id AND m.position > q.position;
     DELETE FROM messages WHERE chat_id = c.id AND position > q.position;
     UPDATE messages SET content = q.content WHERE id = q.id;
     IF v_edited THEN
@@ -1666,13 +1668,17 @@ BEGIN
   -- the job is for the case that the server stops before that.
   v_learns := c.uses_memory AND q.content <> '' AND (p_again IS NULL OR v_edited OR v_overdue);
   v_lesson := CASE WHEN v_learns THEN 'later' WHEN v_edited THEN 'done' ELSE v_lesson END;
-  INSERT INTO messages (chat_id, position, role, state, alive_at, model, learned, lesson)
-    VALUES (c.id, q.position + 1, 'assistant', 'writing', now(), p_model, CASE WHEN v_edited THEN '[]' ELSE v_learned END, v_lesson)
+  INSERT INTO messages (chat_id, position, role, state, alive_at, model, learned, lesson, private)
+    VALUES (c.id, q.position + 1, 'assistant', 'writing', now(), p_model, CASE WHEN v_edited THEN '[]' ELSE v_learned END, v_lesson,
+            coalesce(v_private AND NOT v_edited, false))
     RETURNING id INTO v_answer;
   INSERT INTO held (answer_id, account_id, period_start, amount) VALUES (v_answer, p_account, v_start, v_reserved);
   IF v_learns THEN
     INSERT INTO jobs (kind, about, run_at, busy_until, said_at, day)
       VALUES ('learn', v_answer::text, now() + interval '5 minutes', now() + interval '1 minute', v_said, v_day);
+  END IF;
+  IF c.uses_memory AND q.content <> '' THEN
+    INSERT INTO jobs (kind, about, run_at) VALUES ('passages', v_answer::text, now() + interval '10 minutes');
   END IF;
 
   RETURN jsonb_build_object(
@@ -1742,16 +1748,17 @@ BEGIN
 END
 $$;
 
--- What was learned from a question, which is added to what is there, and how the lesson has ended, see
--- `messages`. Unless it is tried again later, that was it. Returns all that was learned from it, or
--- nothing when the chat is gone.
-CREATE FUNCTION note_lesson(p_account uuid, p_answer uuid, p_learned jsonb, p_lesson text) RETURNS jsonb
+-- What was learned from a question, which is added to what is there, how the lesson has ended, and whether
+-- it was about something private, see `messages`. Unless it is tried again later, that was it. Returns all
+-- that was learned from it, or nothing when the chat is gone.
+CREATE FUNCTION note_lesson(p_account uuid, p_answer uuid, p_learned jsonb, p_lesson text, p_private boolean) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
   v_learned jsonb;
 BEGIN
   PERFORM 1 FROM accounts WHERE id = p_account FOR SHARE;
-  UPDATE messages SET learned = learned || still_there(p_learned), lesson = p_lesson WHERE id = p_answer RETURNING learned INTO v_learned;
+  UPDATE messages SET learned = learned || still_there(p_learned), lesson = p_lesson, private = private OR p_private
+   WHERE id = p_answer RETURNING learned INTO v_learned;
   IF FOUND AND p_lesson = 'later' THEN
     UPDATE jobs SET busy_until = NULL WHERE kind = 'learn' AND about = p_answer::text;
   ELSE

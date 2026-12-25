@@ -64,7 +64,7 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
             }
             let mut report = Report::default();
             let learned = app.engine.learn(account, &lesson, &mut report).await;
-            let Report { applied, left_out, passages, spent } = report;
+            let Report { applied, left_out, passages, spent, .. } = report;
             let read = spent != Spent::default();
             let result = match learned {
                 Ok(()) if applied.is_empty() && left_out > 0 => Err(if read { storage_full().counted() } else { storage_full() }),
