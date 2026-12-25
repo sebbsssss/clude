@@ -21,7 +21,7 @@ vi.mock('@clude/brain/features/agent-tier', () => ({
   authenticateAgent: async (apiKey: string) => ({ id: 1, agent_id: `agent of ${apiKey}`, owner_wallet: 'owner-a' }),
   recordAgentInteraction: (agentId: string) => mockCount(agentId),
 }));
-vi.mock('@clude/brain/memory', () => memory);
+vi.mock('@clude/brain/memory', () => ({ ...memory, scopeToOwner: <T>(query: T) => query }));
 vi.mock('@clude/brain/memory/clinamen', () => ({ findClinamen: async () => [] }));
 vi.mock('@clude/brain/memory/owner-graph', () => ({ getOwnerEntity: vi.fn(), listOwnerEntities: vi.fn() }));
 vi.mock('@clude/shared/utils/rate-limit', () => ({ checkRateLimit: async () => true }));

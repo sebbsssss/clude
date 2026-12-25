@@ -29,6 +29,7 @@ import { findClinamen } from '@clude/brain/memory/clinamen';
 import type { EntityType } from '@clude/brain/memory/graph';
 import { getOwnerEntity, listOwnerEntities } from '@clude/brain/memory/owner-graph';
 import { entityDetailResponse } from '../lib/entity-response';
+import { countOwnerMemories } from '../lib/memory-count';
 import type { MemoryLinkType } from '@clude/shared/utils/constants';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 import { getDb } from '@clude/shared/core/database';
@@ -402,10 +403,10 @@ export function cortexRoutes(): Router {
       const cortexReq = req as CortexRequest;
       const limit = Math.min(parseInt(req.query.limit as string) || 300, 500);
 
-      const [memories, stats] = await withOwnerWallet(cortexReq.ownerWallet!, async () => {
+      const [memories, total] = await withOwnerWallet(cortexReq.ownerWallet!, async () => {
         return Promise.all([
           getRecentMemories(8760, undefined, limit),
-          getMemoryStats(),
+          countOwnerMemories(),
         ]);
       });
 
@@ -426,7 +427,7 @@ export function cortexRoutes(): Router {
           createdAt: m.created_at,
           lastAccessed: m.last_accessed,
         })),
-        total: stats.total,
+        total,
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
