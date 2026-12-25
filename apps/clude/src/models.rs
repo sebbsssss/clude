@@ -1,6 +1,9 @@
 //! The models of Claude this program uses, and what they cost us.
 
-use anthropic::types::messages::Usage;
+use anthropic::types::{
+    beta::messages::{BetaEffortLevel, BetaMessage},
+    messages::Usage,
+};
 
 /// Dollars per million tokens, which is the same as millionths of a dollar per token.
 struct Price {
@@ -21,15 +24,44 @@ pub struct Model {
     pub about: &'static str,
     /// Another model may answer when this one declines. Haiku has no such stand-in.
     pub stand_in: bool,
-    /// How much of a conversation is sent along, in characters. Keeps long chats affordable.
-    pub history: usize,
+    /// How much it thinks before it answers.
+    pub effort: BetaEffortLevel,
+    /// How much of a conversation is sent along, in tokens. Keeps long chats affordable.
+    pub history: i32,
+    /// The part of the monthly budget it may use up. The last fifth is for the fast model, so that nobody
+    /// ends up without any chat in the middle of a month.
+    pub share: f64,
 }
 
 /// The first one is where every new chat starts.
 pub const CHAT: &[Model] = &[
-    Model { id: "claude-opus-5-6", name: "Opus 5.6", about: "Best answers", stand_in: true, history: 120_000 },
-    Model { id: "claude-sonnet-5-6", name: "Sonnet 5.6", about: "Strong, for half the budget", stand_in: true, history: 160_000 },
-    Model { id: "claude-haiku-5-5", name: "Haiku 5.5", about: "Fastest, hardly uses your budget", stand_in: false, history: 240_000 },
+    Model {
+        id: "claude-opus-5-6",
+        name: "Opus 5.6",
+        about: "Best answers",
+        stand_in: true,
+        effort: BetaEffortLevel::Medium,
+        history: 40_000,
+        share: 0.8,
+    },
+    Model {
+        id: "claude-sonnet-5-6",
+        name: "Sonnet 5.6",
+        about: "Strong, for half the budget",
+        stand_in: true,
+        effort: BetaEffortLevel::Medium,
+        history: 60_000,
+        share: 0.8,
+    },
+    Model {
+        id: "claude-haiku-5-5",
+        name: "Haiku 5.5",
+        about: "Fastest, hardly uses your budget",
+        stand_in: false,
+        effort: BetaEffortLevel::Low,
+        history: 80_000,
+        share: 1.0,
+    },
 ];
 
 /// Reads conversations for the memory, and names chats.
@@ -37,6 +69,14 @@ pub const HELPER: &str = "claude-haiku-5-5";
 
 pub fn chat(id: &str) -> Option<&'static Model> {
     CHAT.iter().find(|m| m.id == id)
+}
+
+impl Model {
+    /// What a token costs, read and written, in millionths of a dollar. For estimates beforehand.
+    pub fn prices(&self) -> (f64, f64) {
+        let price = price(self.id, 0);
+        (price.input, price.output)
+    }
 }
 
 fn price(model: &str, request: i64) -> Price {
@@ -74,6 +114,29 @@ impl Spent {
             usage.cache_read_input_tokens.unwrap_or(0),
             usage.output_tokens,
         )
+    }
+
+    /// An answer of the chat. When one model declined and another stood in, each has its own price.
+    pub fn by_all(asked: &str, answer: &BetaMessage) -> Self {
+        let mut spent = Self::default();
+        for tried in answer.usage.iterations.iter().flatten() {
+            spent.add(Self::of(
+                tried.model().as_deref().map_or(asked, |model| model.as_ref()),
+                tried.input_tokens().unwrap_or(0),
+                tried.cache_creation_input_tokens().unwrap_or(0),
+                tried.cache_read_input_tokens().unwrap_or(0),
+                tried.output_tokens().unwrap_or(0),
+            ));
+        }
+        let usage = &answer.usage;
+        let whole = Self::of(
+            answer.model.as_ref(),
+            usage.input_tokens,
+            usage.cache_creation_input_tokens.unwrap_or(0),
+            usage.cache_read_input_tokens.unwrap_or(0),
+            usage.output_tokens,
+        );
+        if spent.cost < whole.cost { whole } else { spent }
     }
 
     pub fn of(model: &str, fresh: i64, cache_write: i64, cache_read: i64, output: i64) -> Self {

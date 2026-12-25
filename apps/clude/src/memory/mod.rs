@@ -31,9 +31,11 @@ use crate::{db::Db, models::Spent};
 /// How many known facts are shown to the model next to a new conversation, and how long they are together.
 const KNOWN_MAX: i32 = 40;
 const KNOWN_LENGTH: usize = 16_000;
-/// How many facts the chat looks up for one answer: those closest to the question, and the basics.
+/// How many facts the chat looks up for one answer: those closest to the question, and the basics. And
+/// how long they are together, because every one of them costs something with every answer.
 const CLOSEST: i32 = 16;
 const BASICS: i32 = 8;
+const RECALLED_LENGTH: usize = 10_000;
 /// The basics are what fits this best. They help with almost anything, but the question does not ask for
 /// them: a letter is signed with a name, a recipe leaves out what somebody is allergic to.
 const ABOUT: &str = "The person's name, home, family, work, languages, health and allergies, and how they want to be answered";
@@ -395,13 +397,16 @@ impl Engine {
     }
 
     /// What to keep in mind while answering the account holder: what is closest to the question, then the
-    /// basics about them.
+    /// basics about them. Without a question only those.
     pub async fn recall(&self, account: Uuid, question: &str) -> Result<Vec<Memory>, MemoryError> {
         let me = Names::me();
         let find = async |query: &str, vector: Option<Vec<f32>>, limit: i32| {
             self.store.search(account, &me, query, vector, None, limit, 0.0).await
         };
         let closest = async {
+            if question.trim().is_empty() {
+                return Ok(Vec::new());
+            }
             let vector = match &self.vectors {
                 Some(vectors) => Some(vectors.of_question(question).await?),
                 None => None,
@@ -417,8 +422,11 @@ impl Engine {
         };
         let (closest, basics) = tokio::try_join!(closest, basics)?;
         let mut found: Vec<Memory> = Vec::new();
+        let mut room = RECALLED_LENGTH;
         for (memory, _) in closest.into_iter().chain(basics) {
-            if found.iter().all(|m| m.id != memory.id) {
+            let length = text::length(&memory.memory);
+            if length <= room && found.iter().all(|m| m.id != memory.id) {
+                room -= length;
                 found.push(memory);
             }
         }

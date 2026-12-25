@@ -3,6 +3,7 @@
 mod app;
 mod calls;
 mod conversation;
+mod cron;
 mod fields;
 mod guard;
 mod mcp;
@@ -28,6 +29,7 @@ use uuid::Uuid;
 use crate::{
     accounts::Accounts,
     apps::Apps,
+    chat::{Chat, store::Store},
     config::Config,
     db::Db,
     error::ApiError,
@@ -42,7 +44,9 @@ pub struct App {
     pub db: Db,
     pub accounts: Accounts,
     pub apps: Apps,
-    pub engine: Engine,
+    pub engine: Arc<Engine>,
+    /// Not without a key for Claude.
+    pub chat: Option<Arc<Chat>>,
     pub privy: Option<Privy>,
     pub limits: guard::Limits,
 }
@@ -54,10 +58,13 @@ impl App {
         let db = Db::new(&config.database_url, config.database_ca.as_deref(), config.database_connections)?;
         let http =
             reqwest::Client::builder().user_agent("clude").connect_timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
-        let reader = claude(&config)?.map(|client| Reader { client, model: models::HELPER.into() });
+        let claude = claude(&config)?;
+        let reader = claude.clone().map(|client| Reader { client, model: models::HELPER.into() });
         let vectors = config.embedding.clone().map(|settings| Vectors::new(http.clone(), settings));
+        let engine = Arc::new(Engine::new(db.clone(), reader, vectors));
         Ok(Arc::new(Self {
-            engine: Engine::new(db.clone(), reader, vectors),
+            chat: claude.map(|claude| Arc::new(Chat { store: Store { db: db.clone() }, claude, engine: engine.clone() })),
+            engine,
             privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
             accounts: Accounts { db: db.clone() },
             apps: Apps::new(db.clone(), !config.site.starts_with("https://"))?,
@@ -88,6 +95,7 @@ pub fn router(app: Shared) -> Router {
         Router::new().merge(oauth::routes()).merge(mcp::routes()).layer(from_fn_with_state(app.clone(), guard::per_address::<12_000>));
     Router::new()
         .route("/health", get(health))
+        .route("/internal/cron", get(cron::round))
         .merge(api.merge(for_apps).layer(from_fn(no_store)))
         .fallback(|| async { ApiError::not_found("There is nothing at this address") })
         .layer(CatchPanicLayer::custom(panicked))

@@ -8,12 +8,15 @@
 #[path = "../tests/all/stand_ins/mod.rs"]
 mod stand_ins;
 
+use std::time::Duration;
+
 use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let port = std::env::var("PORT").unwrap_or_else(|_| "4010".into());
     let own = stand_ins::StandIns::on(TcpListener::bind(format!("127.0.0.1:{port}")).await?).await;
+    own.type_slowly(Duration::from_millis(12));
     let (url, app) = (&own.url, stand_ins::privy::APP);
     println!("ANTHROPIC_API_KEY=test\nANTHROPIC_BASE_URL={url}/claude");
     println!("EMBEDDING_API_KEY=test\nEMBEDDING_URL={url}/vectors");

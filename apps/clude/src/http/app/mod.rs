@@ -1,7 +1,9 @@
 //! The calls of the app itself: `/api/app`. The caller is a signed-in browser with our cookie, so
 //! every call that changes something has to come from one of our own pages.
 
+mod chats;
 mod consent;
+mod files;
 mod memories;
 
 use axum::{
@@ -38,6 +40,8 @@ pub fn routes() -> Router<Shared> {
         .route("/connections/{id}", delete(disconnect))
         .route("/consent", get(consent::question).post(consent::decide))
         .merge(memories::routes())
+        .merge(chats::routes())
+        .merge(files::routes())
         .fallback(|| async { ApiError::not_found("There is nothing at this address") })
         .layer(from_fn(guard::own_pages_only))
 }
@@ -57,7 +61,8 @@ async fn welcome(app: &Shared, session: Option<&Session>, cookie: Option<&str>) 
         "site": app.config.site,
         "support": app.config.support_email,
         "sign_in": app.config.privy.as_ref().map(|p| json!({ "app_id": p.app_id, "client_id": p.client_id, "url": p.url })),
-        "chat": app.config.anthropic_key.is_some(),
+        "chat": app.chat.is_some(),
+        "largest_file": app.config.largest_file(),
         "payments": app.config.stripe.is_some(),
         "models": models::CHAT.iter().map(|m| json!({ "id": m.id, "name": m.name, "about": m.about })).collect::<Vec<_>>(),
         "me": null,

@@ -6,19 +6,21 @@ pub mod privy;
 mod vectors;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+
+pub use self::claude::Step;
 
 #[derive(Clone)]
 pub struct StandIns {
@@ -33,9 +35,14 @@ struct Memory {
     published: HashMap<String, Value>,
     seen: Vec<(&'static str, Value)>,
     planned: VecDeque<Planned>,
+    speeches: VecDeque<Vec<Step>>,
+    /// The pause between two pieces of an answer in the chat.
+    typing: Duration,
+    files: HashSet<String>,
+    files_ever: usize,
 }
 
-/// What Claude says next, instead of what it would think of itself.
+/// What Claude finds in the next conversation, instead of what it would find by itself.
 pub struct Planned {
     pub wait: Duration,
     pub status: u16,
@@ -79,11 +86,15 @@ impl StandIns {
         let own = Self { url, privy: Arc::default(), memory: Arc::default() };
         let router = Router::new()
             .route("/claude/v1/messages", post(claude::answer))
+            .route("/claude/v1/messages/count_tokens", post(claude::count))
+            .route("/claude/v1/files", post(claude::keep_file))
+            .route("/claude/v1/files/{id}", delete(claude::drop_file))
             .route("/vectors", post(vectors::answer))
             .route("/privy/api/v1/apps/{app}", get(privy::about))
             .route("/privy/api/v1/apps/{app}/jwks.json", get(privy::keys))
             .nest("/privy/api/v1", privy::routes())
             .route("/apps/{name}", get(published))
+            .layer(DefaultBodyLimit::max(40_000_000))
             .with_state(own.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
         own
@@ -95,6 +106,44 @@ impl StandIns {
 
     fn planned(&self) -> Option<Planned> {
         self.memory.lock().unwrap().planned.pop_front()
+    }
+
+    /// How Claude answers the next message in the chat.
+    pub fn say(&self, steps: impl IntoIterator<Item = Step>) {
+        self.memory.lock().unwrap().speeches.push_back(steps.into_iter().collect());
+    }
+
+    fn next_speech(&self) -> Option<Vec<Step>> {
+        self.memory.lock().unwrap().speeches.pop_front()
+    }
+
+    #[allow(dead_code, reason = "for looking at it with a browser, see examples/stand-ins.rs")]
+    pub fn type_slowly(&self, pause: Duration) {
+        self.memory.lock().unwrap().typing = pause;
+    }
+
+    fn typing(&self) -> Duration {
+        self.memory.lock().unwrap().typing
+    }
+
+    fn add_file(&self) -> String {
+        let mut memory = self.memory.lock().unwrap();
+        memory.files_ever += 1;
+        let id = format!("file_{}", memory.files_ever);
+        memory.files.insert(id.clone());
+        id
+    }
+
+    pub fn remove_file(&self, id: &str) -> bool {
+        self.memory.lock().unwrap().files.remove(id)
+    }
+
+    fn has_file(&self, id: &str) -> bool {
+        self.memory.lock().unwrap().files.contains(id)
+    }
+
+    pub fn files(&self) -> usize {
+        self.memory.lock().unwrap().files.len()
     }
 
     /// What a service was sent so far.

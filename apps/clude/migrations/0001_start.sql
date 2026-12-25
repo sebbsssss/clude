@@ -104,7 +104,8 @@ CREATE TABLE memories (
   embedding  halfvec(1024),
   -- For finding exact words. Of a long text only the start, because every search reads all of them.
   words      tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(memory, 1000))) STORED,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  -- Not now(), so that what was learned from one conversation stays in its order.
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (user_id <> '' OR agent_id <> '' OR app_id <> '' OR run_id <> '')
 ) WITH (toast_tuple_target = 4080);
@@ -173,9 +174,11 @@ CREATE TABLE messages (
   -- declined: the model did not want to answer. failed: something broke.
   state         text NOT NULL DEFAULT 'done'
                 CHECK (state IN ('done', 'writing', 'stopped', 'cut', 'declined', 'failed')),
+  -- While an answer is written, its server says every second or two that it is still at it.
+  alive_at      timestamptz,
   -- How many characters the person had seen when they stopped it.
   stopped_after integer,
-  -- What was looked up for this answer and what was learned from the question, as it was at that moment.
+  -- What this answer took from the memory and what was learned from the question, as it was at that moment.
   recalled      jsonb NOT NULL DEFAULT '[]',
   learned       jsonb NOT NULL DEFAULT '[]',
   model         text NOT NULL DEFAULT '',
@@ -199,6 +202,8 @@ CREATE TABLE files (
   tokens      integer NOT NULL,
   -- A small picture of it.
   preview     bytea,
+  -- Its place among the files of a message.
+  place       integer NOT NULL DEFAULT 0,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX files_message ON files (message_id);
@@ -206,12 +211,14 @@ CREATE INDEX files_account ON files (account_id, created_at);
 
 -- Work that must not get lost when a server stops: 'learn' from the question before an answer,
 -- 'delete_file' at the provider. `about` is the id of the answer or the file. Whoever takes a job puts
--- it off for a while; when nobody finishes it, its time comes again.
+-- it off for a while; when they do not finish it, its time comes again.
 CREATE TABLE jobs (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind       text NOT NULL,
   about      text NOT NULL,
   run_at     timestamptz NOT NULL DEFAULT now(),
+  -- Somebody is working on it, until then at the latest.
+  busy_until timestamptz,
   attempts   integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (kind, about)
@@ -822,9 +829,13 @@ LANGUAGE sql STABLE SET search_path = clude AS $$
   SELECT coalesce(jsonb_agg(jsonb_build_object(
            'id', f.id, 'provider_id', f.provider_id, 'name', f.name, 'kind', f.kind, 'tokens', f.tokens,
            'preview', f.preview IS NOT NULL
-         ) ORDER BY f.created_at, f.id), '[]')
+         ) ORDER BY f.place, f.id), '[]')
     FROM files f WHERE f.message_id = p_message
 $$;
+
+-- Whether somebody is still writing this answer. When its server is gone, nobody tells us.
+CREATE FUNCTION being_written(m messages) RETURNS boolean
+LANGUAGE sql STABLE AS $$ SELECT m.state = 'writing' AND m.alive_at > now() - interval '1 minute' $$;
 
 -- Roughly how many tokens a text has. Counted in bytes, that holds for all alphabets.
 CREATE FUNCTION tokens_of(p_text text) RETURNS integer
@@ -833,7 +844,8 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT octet_length(p_text) / 3 + 4 $$;
 -- Somebody has sent a message. In one step: see that they may, put down the question and an empty
 -- answer, set aside what the answer will roughly cost, and hand out all it takes to write it.
 --
---   p_chat null       a new chat with the title p_title, which looks into the memory or does not
+--   p_chat null       a new chat, which looks into the memory or does not. With the title p_title, or
+--                     when that is empty with the name of the first file
 --   p_again           do not ask anew, but answer this question again. All that came after it is
 --                     dropped. With p_question it is put differently this time.
 --   p_input, p_output what a token costs, in millionths of a dollar
@@ -854,6 +866,7 @@ DECLARE
   v_used     bigint;
   v_reserved bigint;
   v_edited   boolean := false;
+  v_overdue  boolean := false;
   v_learned  jsonb := '[]';
   v_history  jsonb := '[]';
   v_earlier  boolean := false;
@@ -869,21 +882,23 @@ BEGIN
   IF p_chat IS NOT NULL THEN
     SELECT * INTO c FROM chats WHERE id = p_chat AND account_id = p_account;
     IF NOT FOUND THEN RETURN '{"problem": "gone"}'; END IF;
-    -- No answer takes this long. The server that wrote it is gone.
-    UPDATE messages SET state = 'failed'
-     WHERE chat_id = c.id AND state = 'writing' AND created_at < now() - interval '15 minutes';
-    IF EXISTS (SELECT 1 FROM messages WHERE chat_id = c.id AND state = 'writing') THEN
+    IF EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND being_written(m)) THEN
       RETURN '{"problem": "writing"}';
     END IF;
   END IF;
   IF (SELECT count(*) FROM messages m JOIN chats ON chats.id = m.chat_id
-       WHERE m.state = 'writing' AND m.created_at > now() - interval '15 minutes' AND chats.account_id = p_account) >= 3 THEN
+       WHERE being_written(m) AND chats.account_id = p_account) >= 3 THEN
     RETURN '{"problem": "busy"}';
   END IF;
 
   IF p_again IS NOT NULL THEN
     SELECT * INTO q FROM messages WHERE id = p_again AND chat_id = c.id AND role = 'user';
     IF NOT FOUND THEN RETURN '{"problem": "gone"}'; END IF;
+    -- What the old answer's question teaches is still being learned. In a moment it can be taken back.
+    IF EXISTS (SELECT 1 FROM jobs j JOIN messages m ON m.id::text = j.about
+                WHERE j.kind = 'learn' AND j.busy_until > now() AND m.chat_id = c.id AND m.position > q.position) THEN
+      RETURN '{"problem": "writing"}';
+    END IF;
     v_edited := p_question IS NOT NULL AND p_question <> q.content;
     SELECT learned INTO v_learned FROM messages WHERE chat_id = c.id AND position = q.position + 1 AND role = 'assistant';
     v_learned := coalesce(v_learned, '[]');
@@ -901,6 +916,7 @@ BEGIN
 
   -- What was said before. When a chat gets too long, its beginning is left out, a good piece at a time:
   -- what stays begins at the same place for many messages, so the provider can take it from its cache.
+  -- Of the attachments only the newest are read again with every message, `with_files` says which.
   IF p_chat IS NOT NULL THEN
     WITH before AS (
       SELECT m.*, tokens_of(m.content) AS size, sum(tokens_of(m.content)) OVER (ORDER BY m.position) AS upto,
@@ -910,15 +926,18 @@ BEGIN
     ), cut AS (
       SELECT ceil(GREATEST(0, coalesce(max(upto), 0) - p_history) / (p_history * 0.4)) * (p_history * 0.4) AS at FROM before
     ), kept AS (
-      SELECT before.*, files_of(before.id) AS files FROM before, cut
+      SELECT before.*, (SELECT coalesce(sum(f.tokens), 0) FROM files f WHERE f.message_id = before.id) AS heavy FROM before, cut
        WHERE before.upto - before.size >= cut.at AND before.state <> 'declined'
          AND NOT (before.role = 'user' AND before.next_state IS NOT DISTINCT FROM 'declined')
+    ), told AS (
+      SELECT kept.*, sum(heavy) OVER (ORDER BY position DESC) <= 150000 AS with_files FROM kept
     )
-    SELECT coalesce(jsonb_agg(jsonb_build_object('role', role, 'content', content, 'files', files) ORDER BY position), '[]'),
+    SELECT coalesce(jsonb_agg(jsonb_build_object('role', role, 'content', content, 'files', files_of(told.id), 'with_files', with_files)
+                              ORDER BY position), '[]'),
            (SELECT at > 0 FROM cut),
-           coalesce(sum(size + coalesce((SELECT sum((f->>'tokens')::bigint) FROM jsonb_array_elements(files) f), 0)), 0)
+           coalesce(sum(size + CASE WHEN with_files THEN heavy ELSE 0 END), 0)
       INTO v_history, v_earlier, v_tokens
-      FROM kept;
+      FROM told;
   END IF;
 
   -- Most of what was said before comes from the cache, for a small part of the price. 2,000 are our own
@@ -935,43 +954,49 @@ BEGIN
   END IF;
 
   -- From here on it is certain. Nothing has been changed before.
+  UPDATE messages SET state = 'failed' WHERE chat_id = c.id AND state = 'writing';
   INSERT INTO usage AS u (account_id, period_start, chat_messages, chat_cost) VALUES (p_account, v_start, 1, v_reserved)
   ON CONFLICT ON CONSTRAINT usage_pkey
   DO UPDATE SET chat_messages = u.chat_messages + 1, chat_cost = u.chat_cost + v_reserved;
 
   IF p_chat IS NULL THEN
-    INSERT INTO chats (account_id, title, uses_memory, model) VALUES (p_account, p_title, p_uses_memory, p_model) RETURNING * INTO c;
+    INSERT INTO chats (account_id, title, uses_memory, model)
+      VALUES (p_account, coalesce(nullif(p_title, ''), (SELECT f.name FROM files f WHERE f.id = p_files[1]), ''), p_uses_memory, p_model)
+      RETURNING * INTO c;
   ELSE
     UPDATE chats SET updated_at = now(), model = p_model WHERE id = c.id;
   END IF;
   IF p_again IS NULL THEN
     INSERT INTO messages (id, chat_id, position, role, content) VALUES (q.id, c.id, q.position, 'user', q.content);
-    UPDATE files SET message_id = q.id WHERE id = ANY (p_files);
+    UPDATE files SET message_id = q.id, place = array_position(p_files, id) WHERE id = ANY (p_files);
   ELSE
     PERFORM drop_files(ARRAY(
       SELECT f.id FROM files f JOIN messages m ON m.id = f.message_id WHERE m.chat_id = c.id AND m.position > q.position));
+    -- Nobody got to learning from it the first time.
+    DELETE FROM jobs j USING messages m WHERE j.kind = 'learn' AND m.id::text = j.about AND m.chat_id = c.id AND m.position = q.position + 1;
+    v_overdue := FOUND;
     DELETE FROM messages WHERE chat_id = c.id AND position > q.position;
     UPDATE messages SET content = q.content WHERE id = q.id;
   END IF;
-  INSERT INTO messages (chat_id, position, role, state, model, learned)
-    VALUES (c.id, q.position + 1, 'assistant', 'writing', p_model, CASE WHEN v_edited THEN '[]' ELSE v_learned END)
+  INSERT INTO messages (chat_id, position, role, state, alive_at, model, learned)
+    VALUES (c.id, q.position + 1, 'assistant', 'writing', now(), p_model, CASE WHEN v_edited THEN '[]' ELSE v_learned END)
     RETURNING id INTO v_answer;
 
   -- The same question again teaches nothing new. Normally this is done while the answer is written, and
   -- the job is for the case that the server stops before that.
-  v_learns := c.uses_memory AND q.content <> '' AND (p_again IS NULL OR v_edited);
+  v_learns := c.uses_memory AND q.content <> '' AND (p_again IS NULL OR v_edited OR v_overdue);
   IF v_learns THEN
-    INSERT INTO jobs (kind, about, run_at) VALUES ('learn', v_answer::text, now() + interval '15 minutes');
+    INSERT INTO jobs (kind, about, run_at, busy_until)
+      VALUES ('learn', v_answer::text, now() + interval '5 minutes', now() + interval '1 minute');
   END IF;
 
   RETURN jsonb_build_object(
-    'account', p_account, 'chat', c.id, 'title', c.title, 'uses_memory', c.uses_memory,
+    'account', p_account, 'chat', c.id, 'new', p_chat IS NULL, 'title', c.title, 'uses_memory', c.uses_memory,
     'question', q.id, 'text', q.content, 'asked_at', q.created_at, 'files', files_of(q.id), 'answer', v_answer,
     'history', v_history, 'earlier', v_earlier, 'instructions', a.instructions,
     'learns', v_learns, 'learned', CASE WHEN v_edited THEN '[]' ELSE v_learned END,
     'taken_back', CASE WHEN v_edited THEN v_learned ELSE '[]' END,
-    'storage_full', a.memories_stored >= a.max_memories,
-    'reserved', v_reserved, 'left', GREATEST(0, floor(a.chat_budget * p_share) - v_used - v_reserved),
+    'reserved', v_reserved, 'left', GREATEST(0, floor(a.chat_budget * p_share)::bigint - v_used - v_reserved),
     'period', v_start, 'opened_at', now());
 END
 $$;
@@ -980,7 +1005,8 @@ $$;
 -- chat was deleted in the meantime.
 CREATE FUNCTION save_answer(p_answer uuid, p_content text) RETURNS text
 LANGUAGE sql SET search_path = clude AS $$
-  UPDATE messages SET content = CASE WHEN state = 'stopped' THEN left(p_content, stopped_after) ELSE p_content END
+  UPDATE messages SET alive_at = now(),
+         content = CASE WHEN state = 'stopped' THEN left(p_content, stopped_after) ELSE p_content END
    WHERE id = p_answer AND state IN ('writing', 'stopped') RETURNING state
 $$;
 
@@ -999,8 +1025,12 @@ CREATE FUNCTION finish_answer(
 ) RETURNS text
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
-  v_state text := save_answer(p_answer, p_content);
+  v_state text;
 BEGIN
+  -- Asked again because our first reply got lost.
+  SELECT state INTO v_state FROM messages WHERE id = p_answer AND state NOT IN ('writing', 'stopped');
+  IF FOUND THEN RETURN v_state; END IF;
+  v_state := save_answer(p_answer, p_content);
   UPDATE messages SET state = CASE WHEN v_state = 'stopped' THEN 'stopped' ELSE p_state END, model = p_model, recalled = p_recalled
    WHERE id = p_answer AND v_state IS NOT NULL RETURNING state INTO v_state;
   PERFORM charge_chat(p_account, p_period, p_answer, p_cost, p_reserved);
@@ -1009,10 +1039,10 @@ END
 $$;
 
 -- The person does not want to read on.
-CREATE FUNCTION stop_answer(p_account uuid, p_answer uuid, p_seen integer) RETURNS void
+CREATE FUNCTION stop_answer(p_account uuid, p_chat uuid, p_answer uuid, p_seen integer) RETURNS void
 LANGUAGE sql SET search_path = clude AS $$
   UPDATE messages m SET state = 'stopped', stopped_after = p_seen, content = left(m.content, p_seen)
-    FROM chats c WHERE c.id = m.chat_id AND c.account_id = p_account AND m.id = p_answer AND m.state = 'writing'
+    FROM chats c WHERE c.id = p_chat AND c.account_id = p_account AND m.chat_id = c.id AND m.id = p_answer AND m.state = 'writing'
 $$;
 
 -- Delete one chat, or all with p_chat null. Returns how many went.
@@ -1037,12 +1067,34 @@ LANGUAGE sql SET search_path = clude AS $$
   DELETE FROM accounts WHERE id = p_account;
 $$;
 
--- The next job whose time has come. It comes back in ten minutes unless it is deleted before.
+-- The next job whose time has come. Unless it is deleted before, it comes again: first in ten minutes,
+-- then after ever longer pauses, at most a day.
 CREATE FUNCTION take_job() RETURNS TABLE (id bigint, kind text, about text, attempts integer)
 LANGUAGE sql SET search_path = clude AS $$
-  UPDATE jobs j SET run_at = now() + interval '10 minutes', attempts = j.attempts + 1
+  UPDATE jobs j SET run_at = now() + LEAST(interval '10 minutes' * power(2, LEAST(j.attempts, 10)), interval '1 day'),
+         busy_until = now() + interval '1 minute', attempts = j.attempts + 1
    WHERE j.id = (SELECT due.id FROM jobs due WHERE due.run_at <= now() ORDER BY due.run_at LIMIT 1 FOR UPDATE SKIP LOCKED)
   RETURNING j.id, j.kind, j.about, j.attempts
+$$;
+
+-- Remove what nobody needs any more. Called every few minutes.
+CREATE FUNCTION clean() RETURNS void
+LANGUAGE sql SET search_path = clude AS $$
+  DELETE FROM sessions WHERE expires_at < now();
+  DELETE FROM oauth_codes WHERE expires_at < now();
+  DELETE FROM oauth_tokens WHERE expires_at < now();
+  DELETE FROM connections c WHERE created_at < now() - interval '1 day'
+    AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.connection_id = c.id)
+    AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.connection_id = c.id);
+  -- Apps that introduced themselves and then never got to see anybody.
+  DELETE FROM oauth_clients o WHERE created_at < now() - interval '90 days'
+    AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.client_id = o.id);
+  DELETE FROM turns WHERE until < now() - interval '1 hour';
+  DELETE FROM wipes WHERE at < now() - interval '1 day';
+  -- Attached, but the message was never sent.
+  SELECT drop_files(ARRAY(SELECT id FROM files WHERE message_id IS NULL AND created_at < now() - interval '1 day'));
+  -- The server that wrote these is gone.
+  UPDATE messages m SET state = 'failed' WHERE m.state = 'writing' AND NOT being_written(m);
 $$;
 
 -- ── Who may touch this ──────────────────────────────────────────────────────────────────────────

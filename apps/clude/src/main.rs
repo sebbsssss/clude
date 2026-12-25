@@ -10,6 +10,7 @@ use clude::{
     config::Config,
     db::Db,
     http::{self, App},
+    upkeep,
 };
 use tokio::{net::TcpListener, signal};
 use tracing_subscriber::EnvFilter;
@@ -46,6 +47,9 @@ async fn serve(config: Config) -> Result<(), String> {
     let app = App::new(config)?;
     if migrates {
         migrate(&app.db).await?;
+    }
+    if !app.config.on_vercel {
+        tokio::spawn(upkeep::forever(app.clone()));
     }
     let listener = listen(port).await.map_err(|e| format!("Port {port}: {e}"))?;
     tracing::info!(site = app.config.site, port, "Clude is running");

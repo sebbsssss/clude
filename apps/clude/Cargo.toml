@@ -16,7 +16,8 @@ form_urlencoded = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.13"
 http-body-util = "0.1"
-jiff = { version = "1", features = ["serde"] }
+# With the time zones built in, because not every host has them.
+jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "gzip", "form", "query"] }

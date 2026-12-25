@@ -32,6 +32,9 @@ pub struct Config {
     /// `CLIENT_ADDRESS_HEADER`: the header in which the host in front of us says who is calling, for
     /// example `x-real-ip`. Only name one that callers cannot set themselves.
     pub address_header: Option<String>,
+    /// `VERCEL`, set by the host itself: it stops the program between requests, so nothing can be done in
+    /// the background, and it does not let large files through.
+    pub on_vercel: bool,
     /// `CLUDE_WEB_DIR`: read the pages from this folder instead of those built in. For development.
     pub web_dir: Option<String>,
 }
@@ -115,8 +118,14 @@ impl Config {
             support_email: text("SUPPORT_EMAIL"),
             cron_secret: text("CRON_SECRET"),
             address_header: text("CLIENT_ADDRESS_HEADER").or_else(|| text("VERCEL").map(|_| "x-real-ip".into())),
+            on_vercel: text("VERCEL").is_some(),
             web_dir: text("CLUDE_WEB_DIR"),
         })
+    }
+
+    /// In bytes, for attachments in the chat.
+    pub fn largest_file(&self) -> usize {
+        if self.on_vercel { 4_000_000 } else { 20_000_000 }
     }
 }
 

@@ -1,10 +1,10 @@
 //! Reads what a caller sent. A field we do not know is refused, not ignored: a mistyped `user_id`
 //! must never turn into a search or a delete for somebody else.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use axum::{
-    body::to_bytes,
+    body::{Bytes, to_bytes},
     extract::{FromRequest, Request},
     http::StatusCode,
 };
@@ -27,20 +27,24 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, _: &S) -> Result<Self> {
-        let bytes = to_bytes(request.into_body(), MAX_BODY).await.map_err(|error| {
-            // The library wraps its own error, so ask for the reason in both places.
-            let too_large = std::error::Error::source(&error).is_some_and(|e| e.is::<http_body_util::LengthLimitError>());
-            if too_large {
-                ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "The request is larger than 1 MB. Send the conversation in parts")
-            } else {
-                ApiError::refused("The request could not be read")
-            }
-        })?;
+        let bytes = bytes_of(request, MAX_BODY, "The request is larger than 1 MB. Send the conversation in parts").await?;
         if bytes.is_empty() {
             return Ok(Self(Value::Null));
         }
         serde_json::from_slice(&bytes).map(Self).map_err(|_| ApiError::refused("The body is not valid JSON"))
     }
+}
+
+/// Everything that was sent, as long as it is not more than `max` bytes.
+pub async fn bytes_of(request: Request, max: usize, too_large: impl Into<Cow<'static, str>>) -> Result<Bytes> {
+    to_bytes(request.into_body(), max).await.map_err(|error| {
+        // The library wraps its own error.
+        if std::error::Error::source(&error).is_some_and(|e| e.is::<http_body_util::LengthLimitError>()) {
+            ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", too_large)
+        } else {
+            ApiError::refused("The request could not be read")
+        }
+    })
 }
 
 /// The fields of an object, taken out one by one. What is left at the end is not known to us.

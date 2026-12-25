@@ -1,8 +1,20 @@
 //! Small helpers for text. Lengths are counted in characters, as the database does.
 
+use std::borrow::Cow;
+
 /// The first `length` characters.
 pub fn cut(text: &str, length: usize) -> &str {
     text.char_indices().nth(length).map_or(text, |(end, _)| &text[..end])
+}
+
+/// The beginning and the end of a text that is longer than `max`.
+pub fn ends(text: &str, max: usize) -> Cow<'_, str> {
+    let long = length(text);
+    if long <= max {
+        return text.into();
+    }
+    let end = text.char_indices().nth(long - max / 2).map_or("", |(start, _)| &text[start..]);
+    format!("{} … {end}", cut(text, max / 2)).into()
 }
 
 pub fn length(text: &str) -> usize {
@@ -65,6 +77,12 @@ mod tests {
     fn cut_never_breaks_a_character() {
         assert_eq!(cut("a😀b", 2), "a😀");
         assert_eq!(cut("ab", 5), "ab");
+    }
+
+    #[test]
+    fn ends_leaves_out_the_middle() {
+        assert_eq!(ends("abcd", 4), "abcd");
+        assert_eq!(ends("😀b--------y😀", 4), "😀b … y😀");
     }
 
     #[test]

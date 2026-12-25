@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod apps;
+pub mod chat;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -11,3 +12,4 @@ pub mod models;
 pub mod plans;
 pub mod privy;
 pub mod secrets;
+pub mod upkeep;

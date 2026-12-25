@@ -272,7 +272,7 @@ impl Accounts {
 
     /// Everything of the account goes with it: memories, chats, keys, connections, sessions.
     pub async fn delete(&self, account: Uuid) -> Result<()> {
-        self.db.rows("DELETE FROM clude.accounts WHERE id = $1", params![account]).await?;
+        self.db.rows("SELECT clude.delete_account($1)", params![account]).await?;
         Ok(())
     }
 

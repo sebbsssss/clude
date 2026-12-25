@@ -1,0 +1,405 @@
+//! Chats, messages and attachments in the database. Every call names the account, or an answer that was
+//! opened for one. The rules are in the database functions, see `migrations`.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{File, FileKind, Learned, State, Turn};
+use crate::{
+    db::{Db, DbError},
+    memory::Role,
+    models::{Model, Spent},
+    params,
+};
+
+pub struct Store {
+    pub db: Db,
+}
+
+/// Somebody sends a message, or wants another answer to one.
+pub struct Ask {
+    pub account: Uuid,
+    /// None opens a new one.
+    pub chat: Option<Uuid>,
+    /// Only for a new chat.
+    pub uses_memory: bool,
+    pub title: String,
+    pub model: &'static Model,
+    /// None with `again`: the same words as before.
+    pub question: Option<String>,
+    pub files: Vec<Uuid>,
+    /// Answer this question once more. What came after it is dropped.
+    pub again: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Begun {
+    Refused(Problem),
+    Open(Box<Turn>),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "problem", rename_all = "lowercase")]
+pub enum Problem {
+    /// There is no such chat or question.
+    Gone,
+    /// The answer before is still being written in this chat.
+    Writing,
+    /// Too many answers at once.
+    Busy,
+    /// An attachment is not there, or belongs to another message already.
+    Files,
+    /// Millionths of a dollar.
+    Budget { used: i64, budget: i64, resets_at: Timestamp },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Head {
+    pub id: Uuid,
+    pub title: String,
+    /// Whether the memory is used in this chat.
+    pub memory: bool,
+    pub model: String,
+    pub updated_at: Timestamp,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    pub id: Uuid,
+    #[serde(skip)]
+    pub position: i32,
+    pub role: String,
+    pub content: String,
+    pub state: State,
+    pub files: Vec<File>,
+    pub recalled: Value,
+    pub learned: Value,
+    pub model: String,
+    pub created_at: Timestamp,
+}
+
+/// What is needed to learn from a question later.
+pub struct Overdue {
+    pub account: Uuid,
+    /// When this month of the account began.
+    pub period: Timestamp,
+    /// The answer before the question.
+    pub before: Option<String>,
+    pub question: String,
+    pub asked_at: Timestamp,
+}
+
+pub struct Job {
+    pub id: i64,
+    pub kind: String,
+    pub about: String,
+    pub attempts: i32,
+}
+
+/// What came back from a function that returns JSON. We wrote both sides, so a mismatch is a bug.
+fn read<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, DbError> {
+    serde_json::from_value(value).map_err(|e| DbError::Failed(format!("unexpected answer of a database function: {e}")))
+}
+
+fn state(name: &str) -> State {
+    read(name.into()).unwrap_or(State::Failed)
+}
+
+const HEAD: &str = "c.id, c.title, c.uses_memory, c.model, c.updated_at";
+
+fn head(row: &tokio_postgres::Row) -> Head {
+    Head { id: row.get(0), title: row.get(1), memory: row.get(2), model: row.get(3), updated_at: row.get(4) }
+}
+
+impl Store {
+    // ── Writing an answer ────────────────────────────────────────────────────────────────────────
+
+    pub async fn begin(&self, ask: &Ask) -> Result<Begun, DbError> {
+        let (input, output) = ask.model.prices();
+        let row = self
+            .db
+            .one(
+                "SELECT clude.begin_answer($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                params![
+                    ask.account,
+                    ask.chat,
+                    ask.uses_memory,
+                    ask.title,
+                    ask.model.id,
+                    ask.question,
+                    ask.files,
+                    ask.again,
+                    input,
+                    output,
+                    ask.model.share,
+                    ask.model.history
+                ],
+            )
+            .await?;
+        read(row.get(0))
+    }
+
+    /// Keep what is written so far. Says whether to go on: None when the chat is gone.
+    pub async fn save(&self, answer: Uuid, content: String) -> Result<Option<State>, DbError> {
+        let row = self.db.one("SELECT clude.save_answer($1, $2)", params![answer, content]).await?;
+        Ok(row.get::<_, Option<String>>(0).map(|name| state(&name)))
+    }
+
+    /// Returns how it really ended: it may have been stopped at the last moment.
+    pub async fn finish(
+        &self,
+        turn: &Turn,
+        ended: State,
+        content: &str,
+        model: &str,
+        recalled: &Value,
+        spent: Spent,
+    ) -> Result<State, DbError> {
+        let row = self
+            .db
+            .one(
+                "SELECT clude.finish_answer($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                params![turn.account, turn.period, turn.answer, ended.name(), content, model, *recalled, spent.cost, turn.reserved],
+            )
+            .await?;
+        Ok(row.get::<_, Option<String>>(0).map_or(ended, |name| state(&name)))
+    }
+
+    /// What the chat used apart from the answer itself.
+    pub async fn charge(&self, account: Uuid, period: Timestamp, answer: Uuid, spent: Spent) -> Result<(), DbError> {
+        self.db.rows("SELECT clude.charge_chat($1, $2, $3, $4, 0::bigint)", params![account, period, answer, spent.cost]).await?;
+        Ok(())
+    }
+
+    /// `seen` is how many characters the person had read by then.
+    pub async fn stop(&self, account: Uuid, chat: Uuid, answer: Uuid, seen: i32) -> Result<(), DbError> {
+        self.db.rows("SELECT clude.stop_answer($1, $2, $3, $4)", params![account, chat, answer, seen]).await?;
+        Ok(())
+    }
+
+    /// A better title. false when the person has chosen one in the meantime.
+    pub async fn name(&self, chat: Uuid, old: &str, new: &str) -> Result<bool, DbError> {
+        let sql = "UPDATE clude.chats SET title = $3 WHERE id = $1 AND title = $2 RETURNING 1";
+        Ok(self.db.changed(sql, params![chat, old, new]).await? > 0)
+    }
+
+    // ── What was learned ─────────────────────────────────────────────────────────────────────────
+
+    /// With this the lesson is done and will not be repeated.
+    pub async fn learned(&self, answer: Uuid, learned: &[Learned]) -> Result<(), DbError> {
+        self.db
+            .rows(
+                "WITH done AS (DELETE FROM clude.jobs WHERE kind = 'learn' AND about = $1::uuid::text)
+                 UPDATE clude.messages SET learned = $2 WHERE id = $1",
+                params![answer, json!(learned)],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// It did not work, but it can work later.
+    pub async fn learn_later(&self, answer: Uuid) -> Result<(), DbError> {
+        let sql = "UPDATE clude.jobs SET busy_until = NULL WHERE kind = 'learn' AND about = $1::uuid::text";
+        self.db.rows(sql, params![answer]).await?;
+        Ok(())
+    }
+
+    pub async fn learned_from(&self, account: Uuid, chat: Uuid, answer: Uuid) -> Result<Option<Vec<Learned>>, DbError> {
+        let row = self
+            .db
+            .row(
+                "SELECT m.learned FROM clude.messages m JOIN clude.chats c ON c.id = m.chat_id
+                  WHERE c.account_id = $1 AND c.id = $2 AND m.id = $3",
+                params![account, chat, answer],
+            )
+            .await?;
+        row.map(|row| read(row.get(0))).transpose()
+    }
+
+    /// Mark one of them as undone. Returns all of them as they are now.
+    pub async fn undone(&self, answer: Uuid, memory: Uuid) -> Result<Vec<Learned>, DbError> {
+        let row = self
+            .db
+            .one(
+                "UPDATE clude.messages SET learned = (
+                   SELECT jsonb_agg(CASE WHEN e->>'id' = $2::uuid::text THEN e || '{\"undone\": true}' ELSE e END ORDER BY n)
+                     FROM jsonb_array_elements(learned) WITH ORDINALITY AS t(e, n))
+                  WHERE id = $1 AND learned <> '[]' RETURNING learned",
+                params![answer, memory],
+            )
+            .await?;
+        read(row.get(0))
+    }
+
+    /// None when there is nothing to learn from any more.
+    pub async fn overdue(&self, answer: Uuid) -> Result<Option<Overdue>, DbError> {
+        let row = self
+            .db
+            .row(
+                "SELECT c.account_id, clude.period_start(o.usage_anchor, now()), before.content, q.content, a.created_at
+                   FROM clude.messages a
+                   JOIN clude.chats c ON c.id = a.chat_id
+                   JOIN clude.accounts o ON o.id = c.account_id
+                   JOIN clude.messages q ON q.chat_id = a.chat_id AND q.position = a.position - 1 AND q.role = 'user'
+                   LEFT JOIN clude.messages before ON before.chat_id = a.chat_id AND before.position = a.position - 2 AND before.role = 'assistant'
+                  WHERE a.id = $1",
+                params![answer],
+            )
+            .await?;
+        Ok(row.map(|row| Overdue {
+            account: row.get(0),
+            period: row.get(1),
+            before: row.get(2),
+            question: row.get(3),
+            asked_at: row.get(4),
+        }))
+    }
+
+    // ── Looking at chats ─────────────────────────────────────────────────────────────────────────
+
+    /// The latest first. `query` is looked for in titles and messages.
+    pub async fn chats(
+        &self,
+        account: Uuid,
+        query: Option<String>,
+        before: Option<(Timestamp, Uuid)>,
+        limit: i32,
+    ) -> Result<Vec<Head>, DbError> {
+        let sql = format!(
+            "SELECT {HEAD} FROM clude.chats c
+              WHERE c.account_id = $1
+                AND ($2 IS NULL OR strpos(lower(c.title), lower($2)) > 0 OR EXISTS (
+                      SELECT 1 FROM clude.messages m WHERE m.chat_id = c.id AND strpos(lower(m.content), lower($2)) > 0))
+                AND ($3 IS NULL OR (c.updated_at, c.id) < ($3, $4))
+              ORDER BY c.updated_at DESC, c.id DESC LIMIT $5"
+        );
+        let (at, id) = (before.map(|b| b.0), before.map(|b| b.1));
+        Ok(self.db.rows(&sql, params![account, query, at, id, limit]).await?.iter().map(head).collect())
+    }
+
+    pub async fn chat(&self, account: Uuid, chat: Uuid) -> Result<Option<Head>, DbError> {
+        let sql = format!("SELECT {HEAD} FROM clude.chats c WHERE c.account_id = $1 AND c.id = $2");
+        Ok(self.db.row(&sql, params![account, chat]).await?.as_ref().map(head))
+    }
+
+    /// The newest messages before this position, in the order they were said.
+    pub async fn messages(&self, account: Uuid, chat: Uuid, before: Option<i32>, limit: i32) -> Result<Vec<Entry>, DbError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT m.id, m.position, m.role, m.content,
+                        CASE WHEN m.state = 'writing' AND NOT clude.being_written(m) THEN 'failed' ELSE m.state END,
+                        clude.files_of(m.id), m.recalled, m.learned, m.model, m.created_at
+                   FROM clude.messages m JOIN clude.chats c ON c.id = m.chat_id
+                  WHERE c.account_id = $1 AND c.id = $2 AND ($3 IS NULL OR m.position < $3)
+                  ORDER BY m.position DESC LIMIT $4",
+                params![account, chat, before, limit],
+            )
+            .await?;
+        rows.iter()
+            .rev()
+            .map(|row| {
+                Ok(Entry {
+                    id: row.get(0),
+                    position: row.get(1),
+                    role: row.get(2),
+                    content: row.get(3),
+                    state: state(row.get(4)),
+                    files: read(row.get(5))?,
+                    recalled: row.get(6),
+                    learned: row.get(7),
+                    model: row.get(8),
+                    created_at: row.get(9),
+                })
+            })
+            .collect()
+    }
+
+    pub async fn rename(&self, account: Uuid, chat: Uuid, title: &str) -> Result<bool, DbError> {
+        let sql = "UPDATE clude.chats SET title = $3 WHERE account_id = $1 AND id = $2 RETURNING 1";
+        Ok(self.db.changed(sql, params![account, chat, title]).await? > 0)
+    }
+
+    /// One, or all of them.
+    pub async fn delete(&self, account: Uuid, chat: Option<Uuid>) -> Result<i32, DbError> {
+        Ok(self.db.one("SELECT clude.delete_chats($1, $2)", params![account, chat]).await?.get(0))
+    }
+
+    // ── Attachments ──────────────────────────────────────────────────────────────────────────────
+
+    /// How many files somebody has attached since yesterday.
+    pub async fn files_today(&self, account: Uuid) -> Result<i64, DbError> {
+        let sql = "SELECT count(*) FROM clude.files WHERE account_id = $1 AND created_at > now() - interval '1 day'";
+        Ok(self.db.one(sql, params![account]).await?.get(0))
+    }
+
+    pub async fn add_file(
+        &self,
+        account: Uuid,
+        provider_id: &str,
+        name: &str,
+        kind: FileKind,
+        size: i32,
+        tokens: i32,
+    ) -> Result<File, DbError> {
+        let row = self
+            .db
+            .one(
+                "INSERT INTO clude.files (account_id, provider_id, name, kind, bytes, tokens) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+                params![account, provider_id, name, kind.name(), size, tokens],
+            )
+            .await?;
+        Ok(File { id: row.get(0), provider_id: provider_id.into(), name: name.into(), kind, preview: false })
+    }
+
+    /// false when there is no such file.
+    pub async fn set_preview(&self, account: Uuid, file: Uuid, picture: Vec<u8>) -> Result<bool, DbError> {
+        let sql = "UPDATE clude.files SET preview = $3 WHERE account_id = $1 AND id = $2 AND preview IS NULL RETURNING 1";
+        Ok(self.db.changed(sql, params![account, file, picture]).await? > 0)
+    }
+
+    pub async fn preview(&self, account: Uuid, file: Uuid) -> Result<Option<Vec<u8>>, DbError> {
+        let sql = "SELECT preview FROM clude.files WHERE account_id = $1 AND id = $2";
+        Ok(self.db.row(sql, params![account, file]).await?.and_then(|row| row.get(0)))
+    }
+
+    /// Only one that has not been sent yet. The others go with their chat.
+    pub async fn drop_file(&self, account: Uuid, file: Uuid) -> Result<(), DbError> {
+        self.db
+            .rows(
+                "SELECT clude.drop_files(ARRAY(
+                   SELECT id FROM clude.files WHERE account_id = $1 AND id = $2 AND message_id IS NULL))",
+                params![account, file],
+            )
+            .await?;
+        Ok(())
+    }
+
+    // ── Work for later ───────────────────────────────────────────────────────────────────────────
+
+    /// Have a file deleted at the provider that never made it into our books.
+    pub async fn delete_later(&self, provider_id: &str) -> Result<(), DbError> {
+        let sql = "INSERT INTO clude.jobs (kind, about) VALUES ('delete_file', $1) ON CONFLICT DO NOTHING";
+        self.db.rows(sql, params![provider_id]).await?;
+        Ok(())
+    }
+
+    pub async fn take_job(&self) -> Result<Option<Job>, DbError> {
+        let row = self.db.row("SELECT id, kind, about, attempts FROM clude.take_job()", &[]).await?;
+        Ok(row.map(|row| Job { id: row.get(0), kind: row.get(1), about: row.get(2), attempts: row.get(3) }))
+    }
+
+    pub async fn job_done(&self, id: i64) -> Result<(), DbError> {
+        self.db.rows("DELETE FROM clude.jobs WHERE id = $1", params![id]).await?;
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for Role {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(if String::deserialize(deserializer)? == "assistant" { Self::Assistant } else { Self::User })
+    }
+}

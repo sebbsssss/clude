@@ -121,6 +121,7 @@ impl World {
             support_email: None,
             cron_secret: None,
             address_header: None,
+            on_vercel: false,
             web_dir: None,
         };
         change(&mut config);
@@ -171,6 +172,13 @@ impl World {
     pub async fn app(&self, who: &Customer, method: &str, path: &str, body: impl Into<Option<Value>>) -> Answer {
         let headers = [("cookie", &*self.cookie(who)), ("origin", &self.site)];
         self.call(method, &format!("/api/app{path}"), &headers, body.into().as_ref()).await
+    }
+
+    /// The same, with something else than JSON.
+    pub async fn raw(&self, who: &Customer, method: &str, path: &str, body: Vec<u8>) -> Answer {
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        let request = self.http.request(method, format!("{}/api/app{path}", self.site)).header("cookie", self.cookie(who));
+        answer(request.header("origin", &self.site).body(body)).await
     }
 
     /// Change something directly in the database. `$1` is the account.
