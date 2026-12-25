@@ -23,6 +23,7 @@ import { config } from '@clude/shared/config';
 import { detectTemporalConstraints, matchMemoriesTemporal } from '@clude/brain/experimental/temporal-bonds';
 import { generateQueryEmbedding, isEmbeddingEnabled } from '@clude/shared/core/embeddings';
 import { isOpenRouterEnabled, getOpenRouterConfig, OPENROUTER_MODELS } from '@clude/shared/core/openrouter-client';
+import { startModelCall, type ModelUsage } from '@clude/shared/core/model-usage';
 import {
   validateAttachmentPath,
   attachWithSignedUrls,
@@ -400,6 +401,8 @@ export function chatRoutes(): Router {
         modelControllers.forEach(c => c.abort());
       });
 
+      // One usage line per model: the winner with its tokens, the others as stopped.
+      const calls = guestModels.map((model, i) => startModelCall('guest_chat', model, modelControllers[i].signal));
       const attempts = guestModels.map((model, i) =>
         fetch('https://openrouter.ai/api/v1/chat/completions', {
           method: 'POST',
@@ -423,6 +426,9 @@ export function chatRoutes(): Router {
             throw new Error(`${model}: ${attempt.status}`);
           }
           return { response: attempt, model, idx: i };
+        }).catch(err => {
+          calls[i].failed();
+          throw err;
         })
       );
 
@@ -450,6 +456,7 @@ export function chatRoutes(): Router {
       const decoder = new TextDecoder();
       let buffer = '';
       let fullContent = '';
+      let usage: ModelUsage | undefined;
 
       try {
         while (true) {
@@ -465,6 +472,7 @@ export function chatRoutes(): Router {
             if (data === '[DONE]') continue;
             try {
               const parsed = JSON.parse(data);
+              if (parsed.usage) usage = parsed.usage;
               const delta = parsed.choices?.[0]?.delta?.content;
               if (delta) {
                 fullContent += delta;
@@ -473,8 +481,10 @@ export function chatRoutes(): Router {
             } catch {}
           }
         }
+        calls[winner.idx].finished(usage);
       } catch (err: any) {
         if (err.name === 'AbortError') return;
+        calls[winner.idx].failed();
         throw err;
       }
 
@@ -1158,6 +1168,7 @@ export function chatRoutes(): Router {
         }
       }
 
+      const call = startModelCall(isBYOK ? 'chat_own_key' : 'chat', llmModel.modelId);
       const result = streamText({
         model: llmModel,
         messages: aiMessages,
@@ -1165,6 +1176,11 @@ export function chatRoutes(): Router {
         temperature: 0.7,
         abortSignal: abortController.signal,
         experimental_transform: smoothStream({ chunking: 'word' }),
+        onFinish: ({ totalUsage }) => call.finished({
+          prompt_tokens: totalUsage.inputTokens,
+          completion_tokens: totalUsage.outputTokens,
+        }),
+        onAbort: () => call.stopped(),
       });
 
       result.pipeUIMessageStreamToResponse(res, {
@@ -1386,6 +1402,8 @@ async function autoGenerateTitle(conversationId: string, firstMessage: string, o
   if (conv?.title) return;
 
   try {
+    const model = OPENROUTER_MODELS['venice-medium'];
+    const call = startModelCall('chat_title', model);
     const titleRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -1395,7 +1413,7 @@ async function autoGenerateTitle(conversationId: string, firstMessage: string, o
         'X-Title': 'Clude Chat',
       },
       body: JSON.stringify({
-        model: OPENROUTER_MODELS['venice-medium'],
+        model,
         messages: [
           { role: 'system', content: 'Generate a short title (max 6 words) for this conversation. Return ONLY the title, no quotes, no punctuation at the end.' },
           { role: 'user', content: firstMessage.slice(0, 500) },
@@ -1407,6 +1425,7 @@ async function autoGenerateTitle(conversationId: string, firstMessage: string, o
 
     if (titleRes.ok) {
       const titleData = await titleRes.json() as any;
+      call.finished(titleData.usage);
       const title = titleData.choices?.[0]?.message?.content?.trim();
       if (title && title.length > 0 && title.length <= 100) {
         await db

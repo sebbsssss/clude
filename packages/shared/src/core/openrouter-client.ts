@@ -1,5 +1,6 @@
 import { createChildLogger } from './logger';
 import { modelRejectsSamplingParams } from './model-capabilities';
+import { startModelCall } from './model-usage';
 
 const log = createChildLogger('openrouter');
 
@@ -123,8 +124,7 @@ export function getModelForFunction(fn: CognitiveFunction): string {
 }
 
 // Track OpenRouter usage stats for the dashboard
-// Stats are persisted to Supabase so they survive restarts
-// NOTE: still uses the venice_stats table for backward compatibility
+// Stats are persisted to Supabase (table inference_stats) so they survive restarts
 let _openrouterStats = {
   totalInferenceCalls: 0,
   totalTokensProcessed: 0,
@@ -163,6 +163,10 @@ async function loadPersistedStats() {
 // Debounce persistence to avoid hammering DB on every call
 let _persistTimer: ReturnType<typeof setTimeout> | null = null;
 
+// A database without the table refuses every save, so after the first the totals stay in memory
+let _statsTableMissing = false;
+let _refusalLogged = false;
+
 async function persistStats() {
   try {
     const supabaseUrl = process.env.SUPABASE_URL;
@@ -178,7 +182,7 @@ async function persistStats() {
       updated_at: new Date().toISOString(),
     };
 
-    await fetch(`${supabaseUrl}/rest/v1/inference_stats`, {
+    const res = await fetch(`${supabaseUrl}/rest/v1/inference_stats`, {
       method: 'POST',
       headers: {
         apikey: supabaseKey,
@@ -188,6 +192,12 @@ async function persistStats() {
       },
       body: JSON.stringify(body),
     });
+    if (res.ok) return;
+    if (res.status === 404) _statsTableMissing = true;
+    if (!_refusalLogged) {
+      _refusalLogged = true;
+      log.warn({ status: res.status }, 'Database refused to save inference stats');
+    }
   } catch (err) {
     log.warn({ err }, 'Failed to persist inference stats');
   }
@@ -203,6 +213,8 @@ function trackOpenRouterUsage(fn: CognitiveFunction | 'general', tokens: number)
   _openrouterStats.totalTokensProcessed += tokens;
   _openrouterStats.callsByFunction[fn] = (_openrouterStats.callsByFunction[fn] || 0) + 1;
   _openrouterStats.lastCallAt = new Date().toISOString();
+
+  if (_statsTableMissing) return;
 
   // Debounce: persist 5s after last update
   if (_persistTimer) clearTimeout(_persistTimer);
@@ -257,6 +269,7 @@ export async function generateOpenRouterResponse(opts: {
     ? getModelForFunction(opts.cognitiveFunction)
     : (opts.model || config.model || OPENROUTER_MODELS['llama-70b']);
   const maxTokens = opts.maxTokens || config.maxTokens || 2000;
+  const call = startModelCall(opts.cognitiveFunction || 'general', model);
 
   try {
     const response = await fetch(`${OPENROUTER_API_URL}/chat/completions`, {
@@ -284,19 +297,15 @@ export async function generateOpenRouterResponse(opts: {
 
     const data = (await response.json()) as OpenRouterResponse;
 
+    // Before the check below: an answer without text has used tokens as well
+    if (data.choices?.length) call.finished(data.usage);
+
     if (!data.choices?.[0]?.message?.content) {
       throw new Error('Invalid OpenRouter response format');
     }
 
     const totalTokens = (data.usage?.prompt_tokens || 0) + (data.usage?.completion_tokens || 0);
     trackOpenRouterUsage(opts.cognitiveFunction || 'general', totalTokens);
-
-    log.debug({
-      model,
-      cognitiveFunction: opts.cognitiveFunction || 'general',
-      promptTokens: data.usage?.prompt_tokens,
-      completionTokens: data.usage?.completion_tokens,
-    }, 'OpenRouter response generated');
 
     return data.choices[0].message.content;
   } catch (err) {

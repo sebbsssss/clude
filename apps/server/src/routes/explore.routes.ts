@@ -19,6 +19,7 @@ import {
   generateOpenRouterResponse,
   OPENROUTER_MODELS,
 } from "@clude/shared/core/openrouter-client";
+import { startModelCall, type ModelUsage } from "@clude/shared/core/model-usage";
 
 const log = createChildLogger("explore-agent");
 
@@ -205,6 +206,8 @@ export function exploreRoutes(): Router {
       );
 
       // Stream from OpenRouter
+      const model = OPENROUTER_MODELS["llama-70b"];
+      const call = startModelCall("explore", model, abortController.signal);
       const llmRes = await fetch(
         "https://openrouter.ai/api/v1/chat/completions",
         {
@@ -216,7 +219,7 @@ export function exploreRoutes(): Router {
             "X-Title": "Clude Explorer",
           },
           body: JSON.stringify({
-            model: OPENROUTER_MODELS["llama-70b"],
+            model,
             messages,
             max_tokens: 2048,
             temperature: 0.5,
@@ -227,6 +230,7 @@ export function exploreRoutes(): Router {
       );
 
       if (!llmRes.ok) {
+        call.failed();
         const errBody = await llmRes.text().catch(() => "");
         log.error(
           { status: llmRes.status, body: errBody },
@@ -251,6 +255,7 @@ export function exploreRoutes(): Router {
       const decoder = new TextDecoder();
       let buffer = "";
       let fullContent = "";
+      let usage: ModelUsage | undefined;
 
       const keepalive = setInterval(() => {
         if (!res.writableEnded) res.write(": keepalive\n\n");
@@ -273,6 +278,7 @@ export function exploreRoutes(): Router {
 
             try {
               const parsed = JSON.parse(data);
+              if (parsed.usage) usage = parsed.usage;
               const delta = parsed.choices?.[0]?.delta?.content;
               if (delta) {
                 fullContent += delta;
@@ -285,6 +291,7 @@ export function exploreRoutes(): Router {
             }
           }
         }
+        call.finished(usage);
       } catch (err: any) {
         if (err.name !== "AbortError") {
           log.error({ err }, "Explore stream error");

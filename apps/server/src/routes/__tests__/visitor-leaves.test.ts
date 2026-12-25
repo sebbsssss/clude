@@ -144,6 +144,10 @@ describe.each(['/api/explore', '/api/lotr/explore', '/api/chat/guest'])('%s', (p
 
     await vi.waitFor(() => expect(asked.every((question) => !question.open)).toBe(true));
     expect(mockError).not.toHaveBeenCalled();
+    // One line per question the model received. It never got to say how many tokens it used.
+    const lines = mockInfo.mock.calls.filter(([, message]) => message === 'Model call').map(([fields]) => fields);
+    expect(lines).toHaveLength(asked.length);
+    for (const line of lines) expect(line).toEqual({ fn: expect.any(String), model: expect.any(String), stopped: true, ms: expect.any(Number) });
   });
 
   it('delivers everything to a visitor on a slow line, long after the server is done writing', async () => {
@@ -183,6 +187,7 @@ describe.each(['/api/explore', '/api/lotr/explore'])('%s', (path) => {
     await pause(50);
 
     expect(asked).toEqual([]);
+    expect(mockInfo).not.toHaveBeenCalledWith(expect.anything(), 'Model call');
     expect(unhandled).not.toHaveBeenCalled();
     expect(mockError).not.toHaveBeenCalled();
     process.off('unhandledRejection', unhandled);

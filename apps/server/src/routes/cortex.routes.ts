@@ -34,6 +34,7 @@ import type { MemoryLinkType } from '@clude/shared/utils/constants';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 import { getDb } from '@clude/shared/core/database';
 import { createChildLogger } from '@clude/shared/core/logger';
+import { startModelCall } from '@clude/shared/core/model-usage';
 
 const log = createChildLogger('cortex-api');
 
@@ -827,6 +828,8 @@ Rules:
 Here are the memories:
 ${memoryDump}`;
 
+      const model = 'anthropic/claude-sonnet-4.6';
+      const call = startModelCall('smart_export', model);
       const llmRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -836,7 +839,7 @@ ${memoryDump}`;
           'X-Title': 'Clude Bot',
         },
         body: JSON.stringify({
-          model: 'anthropic/claude-sonnet-4.6',
+          model,
           messages: [
             { role: 'system', content: 'You are an expert at synthesizing information into structured context documents.' },
             { role: 'user', content: synthesisPrompt },
@@ -854,6 +857,7 @@ ${memoryDump}`;
       }
 
       const llmData = await llmRes.json() as any;
+      call.finished(llmData.usage);
       const synthesis = llmData.choices?.[0]?.message?.content;
 
       if (!synthesis) {
