@@ -1413,12 +1413,27 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
         if (entities.length > 0) {
           const resultIdSet = new Set(results.map((m: Memory) => m.id));
 
-          // Phase 5a: Direct entity memories
-          for (const entity of entities) {
-            const entityMemories = await decryptMemories(await getMemoriesByEntity(entity.id, {
+          // No lookup needs the memories another one found, so they run side by side in two waves and
+          // only the merge is in order. A lookup that fails counts as empty and does not cost the others.
+          const skipFailed = <T>(lookup: Promise<T[]>): Promise<T[]> => lookup.catch((err) => {
+            log.debug({ err }, 'Entity lookup skipped');
+            return [];
+          });
+          const directLookups = entities.map(async (entity) => {
+            return decryptMemories(await getMemoriesByEntity(entity.id, {
               limit: Math.ceil(limit / 2),
               memoryTypes: opts.memoryTypes,
             }));
+          });
+          const cooccurrenceLookups = entities.map((entity) =>
+            getEntityCooccurrences(entity.id, { minCooccurrence: 2, maxResults: 3 }));
+          const [directMemories, cooccurrencesByEntity] = await Promise.all([
+            Promise.all(directLookups.map(skipFailed)),
+            Promise.all(cooccurrenceLookups.map(skipFailed)),
+          ]);
+
+          // Phase 5a: Direct entity memories
+          for (const entityMemories of directMemories) {
             for (const mem of entityMemories) {
               addLinkPath(mem.id, 'entity');
               if (!resultIdSet.has(mem.id)) {
@@ -1434,37 +1449,35 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
           log.debug({ entities: entities.map(e => e.name) }, 'Entity-aware recall applied');
 
           // Phase 5b: Co-occurring entity memories
-          let cooccurrenceAdded = 0;
-          const cooccurrenceNames: string[] = [];
-          for (const entity of entities) {
-            const cooccurrences = await getEntityCooccurrences(entity.id, { minCooccurrence: 2, maxResults: 3 });
-            for (const cooc of cooccurrences) {
-              if (cooccurrenceAdded >= limit) break;
-              const coMems = await decryptMemories(await getMemoriesByEntity(cooc.related_entity_id, {
+          // May look up more than fits under the limit: one wave is faster than stopping in time.
+          const cooccurrences = cooccurrencesByEntity.flat();
+          const coMemories = await Promise.all(
+            cooccurrences.map(async (cooc) => {
+              return decryptMemories(await getMemoriesByEntity(cooc.related_entity_id, {
                 limit: 3,
                 memoryTypes: opts.memoryTypes,
               }));
-              for (const mem of coMems) {
-                if (cooccurrenceAdded >= limit) break;
-                addLinkPath(mem.id, 'entity');
-                if (!resultIdSet.has(mem.id)) {
-                  const normalizedStrength = Math.min(cooc.cooccurrence_count / 5, 1);
-                  results.push({
-                    ...mem,
-                    _score: scoreMemory(mem, scoredOpts) + RETRIEVAL_WEIGHT_GRAPH * RETRIEVAL_WEIGHT_COOCCURRENCE * normalizedStrength,
-                  } as Memory & { _score: number });
-                  resultIdSet.add(mem.id);
-                  cooccurrenceAdded++;
-                }
+            }).map(skipFailed),
+          );
+          let cooccurrenceAdded = 0;
+          for (const [i, cooc] of cooccurrences.entries()) {
+            for (const mem of coMemories[i]) {
+              if (cooccurrenceAdded >= limit) break;
+              addLinkPath(mem.id, 'entity');
+              if (!resultIdSet.has(mem.id)) {
+                const normalizedStrength = Math.min(cooc.cooccurrence_count / 5, 1);
+                results.push({
+                  ...mem,
+                  _score: scoreMemory(mem, scoredOpts) + RETRIEVAL_WEIGHT_GRAPH * RETRIEVAL_WEIGHT_COOCCURRENCE * normalizedStrength,
+                } as Memory & { _score: number });
+                resultIdSet.add(mem.id);
+                cooccurrenceAdded++;
               }
-            }
-            if (cooccurrences.length > 0) {
-              cooccurrenceNames.push(...cooccurrences.map(c => String(c.related_entity_id)));
             }
           }
 
           if (cooccurrenceAdded > 0) {
-            log.debug({ cooccurrenceAdded, cooccurrenceEntities: cooccurrenceNames.length }, 'Entity co-occurrence recall applied');
+            log.debug({ cooccurrenceAdded, cooccurrenceEntities: cooccurrences.length }, 'Entity co-occurrence recall applied');
           }
         }
       } catch (err) {
