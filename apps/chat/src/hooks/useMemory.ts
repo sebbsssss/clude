@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuthContext } from './AuthContext';
 import { api } from '../lib/api';
 import type { MemoryStats, MemorySummary } from '../lib/types';
@@ -9,32 +9,36 @@ export function useMemory() {
   const [recent, setRecent] = useState<MemorySummary[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Only the newest load may fill the state. One that started before memories
+  // were added can come back last and would hide them again.
+  const loadRef = useRef(0);
+  const refresh = useCallback(async () => {
+    const load = ++loadRef.current;
+    setLoading(true);
+    const [s, r] = await Promise.all([
+      api.getMemoryStats().catch(() => null),
+      api.getRecentMemories().catch(() => []),
+    ]);
+    if (loadRef.current !== load) return;
+    setStats(s);
+    setRecent(r);
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
     if (!authenticated) {
       setStats(null);
       setRecent([]);
       return;
     }
-    setLoading(true);
-    Promise.all([
-      api.getMemoryStats().catch(() => null),
-      api.getRecentMemories().catch(() => []),
-    ]).then(([s, r]) => {
-      setStats(s);
-      setRecent(r);
-    }).finally(() => setLoading(false));
-  }, [authenticated]);
+    refresh();
+  }, [authenticated, refresh]);
 
   const importPack = useCallback(async (pack: any): Promise<number> => {
     const result = await api.importMemoryPack(pack);
-    const [s, r] = await Promise.all([
-      api.getMemoryStats().catch(() => null),
-      api.getRecentMemories().catch(() => []),
-    ]);
-    setStats(s);
-    setRecent(r);
+    await refresh();
     return result.imported;
-  }, []);
+  }, [refresh]);
 
-  return { stats, recent, loading, importPack };
+  return { stats, recent, loading, refresh, importPack };
 }

@@ -175,11 +175,14 @@ function PostAuthRouter({
           try {
             localStorage.setItem(ONBOARDED_KEY, 'true');
           } catch {}
+          // The stats above are from before the introduction, which may have
+          // added the first memories.
+          memHook.refresh();
           setFlagged(true);
         }}
       />
     );
   }
 
-  return <CcChat theme={theme} setTheme={setTheme} />;
+  return <CcChat theme={theme} setTheme={setTheme} memHook={memHook} />;
 }

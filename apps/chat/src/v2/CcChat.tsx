@@ -4,7 +4,7 @@ import { useAuthContext } from '../hooks/AuthContext';
 import { useBalance } from '../hooks/useBalance';
 import { useChat } from '../hooks/use-chat';
 import { useConversations } from '../hooks/useConversations';
-import { useMemory } from '../hooks/useMemory';
+import type { useMemory } from '../hooks/useMemory';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { api } from '../lib/api';
 import type { SettledMessage } from '../hooks/use-chat';
@@ -98,9 +98,11 @@ function toV2Message(m: SettledMessage, recalledById: Map<number, V2Memory>): V2
 export function CcChat({
   theme,
   setTheme,
+  memHook,
 }: {
   theme: V2Theme;
   setTheme: (t: V2Theme) => void;
+  memHook: ReturnType<typeof useMemory>;
 }) {
   const auth = useAuthContext();
   // Pull the linked email straight from Privy — chat's AuthContext doesn't
@@ -121,7 +123,6 @@ export function CcChat({
     selectConversation,
     deleteConversation,
   } = useConversations();
-  const memHook = useMemory();
   const isMobile = useIsMobile();
   const { balance, pollUntilUpdated } = useBalance();
   const balanceUsdc = balance?.balance_usdc ?? null;
