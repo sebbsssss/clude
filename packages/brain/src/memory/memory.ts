@@ -628,7 +628,15 @@ export async function storeMemory(opts: StoreMemoryOptions): Promise<number | nu
     }, 'Memory stored');
 
     // Lexical index over plaintext content (keyword/BM25 recall; cleared on revoke — encryption §9).
-    await setContentTokens(db, data.id, plaintextContent);
+    const contentIndex = setContentTokens(db, data.id, plaintextContent);
+    // An encrypted memory waits: a late write could put its words back after a revoke. So does
+    // a store outside withOwnerWallet() (SDK, CLI, MCP over stdio), whose process may end right
+    // after it. A hosted request answers without waiting, like the enrichment below.
+    if (envelope !== null || legacyEncrypt || getContextOwnerWallet() === undefined) {
+      await contentIndex;
+    } else {
+      contentIndex.catch(err => log.warn({ err }, 'Content index write failed'));
+    }
 
     // Persist the wrapped DEKs (owner + provider). Must never be logged (§14).
     if (envelope) {
