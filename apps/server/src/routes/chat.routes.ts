@@ -288,6 +288,31 @@ function fitToTokenBudget(
   return { messagesArray, trimmedMemories };
 }
 
+/**
+ * Prior assistant turns = the transcript a memoryless agent would re-send each turn.
+ * Summed once per message (indexed by idx_chat_msg_conv) and reused for footer + persisted total
+ * (proof-features §7.1). Never rejects, so it can load next to the history without failing the answer.
+ */
+async function loadPriorTurnsTokens(conversationId: string): Promise<number> {
+  try {
+    const { data: priorRows, error } = await getDb()
+      .from('chat_messages')
+      .select('tokens_prompt, tokens_completion')
+      .eq('conversation_id', conversationId)
+      .eq('role', 'assistant');
+    if (error) throw error;
+    return (priorRows || []).reduce(
+      (s: number, r: { tokens_prompt: number | null; tokens_completion: number | null }) =>
+        s + (r.tokens_prompt || 0) + (r.tokens_completion || 0),
+      0,
+    );
+  } catch (err) {
+    // non-fatal: savings degrades to this-turn-only, but log so persistent failures are diagnosable
+    log.warn({ err }, 'priorTurnsTokens query failed; token savings degraded to this-turn-only');
+    return 0;
+  }
+}
+
 // buildSystemPrompt + renderMemoryLine live in ../lib/memory-prompt.ts — the read-side
 // hallucination defense (grounding rules, dated lines, most-recent-wins, honest empty-recall).
 
@@ -1026,13 +1051,14 @@ export function chatRoutes(): Router {
       }
 
       // 6. Load history IN PARALLEL with recall completion (recall was started earlier)
-      const [recalled, countResult, temporalResults, historyResult] = await Promise.all([
+      const [recalled, countResult, temporalResults, historyResult, priorTurnsTokens] = await Promise.all([
         recallPromise, countPromise, temporalPromise,
         db.from('chat_messages')
           .select('role, content')
           .eq('conversation_id', conversationId)
           .order('created_at', { ascending: true })
           .limit(50), // fetch more than needed; fitToTokenBudget trims to fit
+        loadPriorTurnsTokens(conversationId),
       ]);
 
       memories = recalled;
@@ -1077,25 +1103,6 @@ export function chatRoutes(): Router {
           sentMemories: trimmedMemories.length,
           budgetTokens: config.chat.maxContextTokens,
         }, 'Context trimmed to fit token budget');
-      }
-
-      // Prior assistant turns = the transcript a memoryless agent would re-send each turn.
-      // Summed once (indexed by idx_chat_msg_conv) and reused for footer + persisted total (proof-features §7.1).
-      let priorTurnsTokens = 0;
-      try {
-        const { data: priorRows } = await db
-          .from('chat_messages')
-          .select('tokens_prompt, tokens_completion')
-          .eq('conversation_id', conversationId)
-          .eq('role', 'assistant');
-        priorTurnsTokens = (priorRows || []).reduce(
-          (s: number, r: { tokens_prompt: number | null; tokens_completion: number | null }) =>
-            s + (r.tokens_prompt || 0) + (r.tokens_completion || 0),
-          0,
-        );
-      } catch (err) {
-        // non-fatal: savings degrades to this-turn-only, but log so persistent failures are diagnosable
-        log.warn({ err }, 'priorTurnsTokens query failed; token savings degraded to this-turn-only');
       }
 
       // 8. Resolve LLM model for streamText
