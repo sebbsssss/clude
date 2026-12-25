@@ -129,15 +129,18 @@ async fn store(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Res
 fn related(body: &Value) -> Result<Map<String, Value>> {
     let mut about = Map::new();
     for name in ["related_user", "related_wallet"] {
+        let refused = || ApiError::refused(format!("{name} must be a text"));
         let who = match &body[name] {
             Value::Null => continue,
-            Value::String(text) => text.trim().to_owned(),
+            Value::String(text) if text.trim().is_empty() => continue,
+            Value::String(text) => text::storable(text).trim().to_owned(),
             Value::Number(number) => number.to_string(),
-            _ => return Err(ApiError::refused(format!("{name} must be a text"))),
+            _ => return Err(refused()),
         };
-        if !who.is_empty() {
-            about.insert(name.into(), text::storable(text::cut(&who, 200)).into());
+        if who.is_empty() {
+            return Err(refused());
         }
+        about.insert(name.into(), text::cut(&who, 200).into());
     }
     Ok(about)
 }

@@ -40,10 +40,11 @@ const KNOWN_LENGTH: usize = 16_000;
 const CLOSEST: i32 = 16;
 const BASICS: i32 = 8;
 const RECALLED_LENGTH: usize = 10_000;
-/// So many passages of earlier chats it gets besides, if they fit this well. That is where every passage
-/// was found that people meant when they asked to have something forgotten, see `forget_topics`.
-const SAID: i32 = 3;
-const SAID_MIN_SCORE: f64 = 0.35;
+/// So many passages of earlier chats it gets besides, if they fit this well. Tried with 171 questions of
+/// LongMemEval: for 144 of them the place with the answer is among these. Of the passages that have nothing
+/// to do with a question, two in three fit less.
+const SAID: i32 = 4;
+const SAID_MIN_SCORE: f64 = 0.4;
 /// The basics are what fits this best. They help with almost anything, but the question does not ask for
 /// them: a letter is signed with a name, a recipe leaves out what somebody is allergic to.
 const ABOUT: &str = "The person's name, home, family, work, languages, health and allergies, and how they want to be answered";

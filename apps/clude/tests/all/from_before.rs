@@ -592,7 +592,8 @@ async fn what_is_about_different_people_stays_apart() {
         store("Lives in Berlin", json!({ "related_user": 42 })).await,
         store("Lives in Berlin", json!({ "related_user": "42" })).await
     );
-    for (path, about) in [("/store", json!({ "id": 7 })), ("/store", json!(["ana"])), ("/recall", json!(true))] {
+    for (path, about) in [("/store", json!({ "id": 7 })), ("/store", json!(["ana"])), ("/store", json!("\u{0}")), ("/recall", json!(true))]
+    {
         let body = json!({ "content": "Lives in Rome", "summary": "Rome", "query": "Rome", "related_user": about });
         assert_eq!(world.cortex(&who.key, "POST", path, body).await.refused(400), "invalid_request");
     }
