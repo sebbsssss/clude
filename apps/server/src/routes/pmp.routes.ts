@@ -195,7 +195,7 @@ export function pmpRoutes(): Router {
       // Without a proven owner: public memories only
       const owner = await ownerFromReq(req);
       const found = await withOwnerWallet(owner ?? SCOPE_BOT_OWN, async () =>
-        recallMemories({ query, tags, memoryTypes, limit: owner ? limit : MAX_RESULTS, trackAccess: false }),
+        recallMemories({ query, tags, memoryTypes, limit: owner ? limit : MAX_RESULTS, trackAccess: false, _includeAttestation: true }),
       );
       const memories = owner ? found : found.filter(isPublicMemory).slice(0, limit);
 

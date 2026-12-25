@@ -2,6 +2,7 @@ import { getDb } from '@clude/shared/core/database';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { generateEmbedding, isEmbeddingEnabled } from '@clude/shared/core/embeddings';
 import type { Memory, MemoryType } from './memory';
+import { recallColumns } from './recall-columns';
 
 const log = createChildLogger('memory-graph');
 
@@ -179,7 +180,7 @@ export async function createEntityMention(
  */
 export async function getMemoriesByEntity(
   entityId: number,
-  opts?: { limit?: number; memoryTypes?: MemoryType[] }
+  opts?: { limit?: number; memoryTypes?: MemoryType[]; columns?: string }
 ): Promise<Memory[]> {
   const db = getDb();
 
@@ -188,7 +189,7 @@ export async function getMemoriesByEntity(
     .select(`
       memory_id,
       salience,
-      memories (*)
+      memories (${opts?.columns ?? recallColumns()})
     `)
     .eq('entity_id', entityId)
     .order('salience', { ascending: false })
