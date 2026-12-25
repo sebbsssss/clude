@@ -488,6 +488,26 @@ async fn the_line_goes_on_when_a_server_has_died_in_it() {
 }
 
 #[tokio::test]
+async fn whoever_was_asleep_during_their_turn_writes_nothing() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let berlin = json!({ "action": "add", "number": null, "memory": "Lives in Berlin", "date": null });
+    world.outside.plan(Planned::changes(json!([berlin])).after(Duration::from_millis(800)));
+    let asleep = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        world.sql(&dev, "UPDATE clude.queue SET alive_until = now() - interval '1 second' WHERE account_id = $1").await;
+        let place = "SELECT clude.still_in_line(number) FROM clude.queue WHERE account_id = $1";
+        assert_eq!(world.app.db.one(place, clude::params![dev.account]).await.unwrap().get::<_, Option<bool>>(0), None);
+        // It is somebody else's turn.
+        events(&world.api(&dev, "POST", "/memories", say("I live in Porto")).await)
+    };
+    let (late, next) = tokio::join!(world.api(&dev, "POST", "/memories", say("I live in Berlin")), asleep);
+    assert_eq!((late.refused(429), next), ("busy".into(), vec!["ADD".to_owned()]));
+    let usage = world.api(&dev, "GET", "/usage", None).await.ok();
+    assert_eq!((&usage["memories"]["stored"], &usage["adds"]["used"]), (&json!(1), &json!(1)));
+}
+
+#[tokio::test]
 async fn ids_may_be_long_in_any_alphabet() {
     let world = World::new().await;
     let dev = world.customer().await;

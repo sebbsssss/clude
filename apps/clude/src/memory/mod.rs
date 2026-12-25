@@ -339,7 +339,7 @@ impl Engine {
                 first = self.store.still_in_line(number).await?.ok_or_else(late)?;
             }
             tokio::select! {
-                learned = self.learn_in_turn(account, lesson, reader, deadline, report) => learned,
+                learned = self.learn_in_turn(account, lesson, reader, number, deadline, report) => learned,
                 never = self.store.stay_in_line(number) => match never {},
             }
         };
@@ -355,6 +355,7 @@ impl Engine {
         account: Uuid,
         lesson: &Lesson,
         reader: &Reader,
+        turn: i64,
         deadline: Instant,
         report: &mut Report,
     ) -> Result<(), MemoryError> {
@@ -379,7 +380,7 @@ impl Engine {
                 changes.retain(|c| matches!(c, Change::Forget { .. }));
             }
             let forgets = changes.iter().any(|c| matches!(c, Change::Forget { .. }));
-            self.write(account, lesson, &changes, &known, report).await?;
+            self.write(account, lesson, Some(turn), &changes, &known, report).await?;
 
             // "Forget everything about my health" can also be about facts that were not shown yet.
             if !more || !forgets {
@@ -398,6 +399,7 @@ impl Engine {
         &self,
         account: Uuid,
         lesson: &Lesson,
+        turn: Option<i64>,
         changes: &[Change],
         known: &[Known],
         report: &mut Report,
@@ -429,7 +431,7 @@ impl Engine {
             })
             .collect();
         let when = Some((lesson.since, lesson.said));
-        let (applied, left_out) = self.store.apply(account, &lesson.names, written, vectors, &lesson.source, when).await?;
+        let (applied, left_out) = self.store.apply(account, &lesson.names, written, vectors, &lesson.source, when, turn).await?;
         report.applied.extend(applied);
         report.left_out += left_out;
         Ok(())
@@ -443,7 +445,7 @@ impl Engine {
             .filter(|text| !text.is_empty())
             .map(|text| Change::Add { memory: text.into(), date })
             .collect();
-        self.write(account, lesson, &changes, &[], report).await
+        self.write(account, lesson, None, &changes, &[], report).await
     }
 
     /// Everything known about the person when that is little, otherwise what is closest to the conversation.
@@ -545,7 +547,7 @@ impl Engine {
             }),
             _ => return Ok(false),
         };
-        let (applied, _) = self.store.apply(account, &Names::me(), vec![change], vectors, "you", None).await?;
+        let (applied, _) = self.store.apply(account, &Names::me(), vec![change], vectors, "you", None, None).await?;
         Ok(!applied.is_empty())
     }
 

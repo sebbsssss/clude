@@ -619,9 +619,10 @@ $$;
 -- taken for dead.
 CREATE FUNCTION still_in_line(p_number bigint) RETURNS boolean
 LANGUAGE sql SET search_path = clude AS $$
-  UPDATE queue SET alive_until = now() + interval '12 seconds' WHERE number = p_number AND alive_until < now() + interval '9 seconds';
+  UPDATE queue SET alive_until = now() + interval '12 seconds'
+   WHERE number = p_number AND alive_until BETWEEN now() AND now() + interval '9 seconds';
   SELECT NOT EXISTS (SELECT 1 FROM queue o WHERE o.account_id = q.account_id AND o.who = q.who AND o.number < q.number AND o.alive_until > now())
-    FROM queue q WHERE q.number = p_number
+    FROM queue q WHERE q.number = p_number AND q.alive_until > now()
 $$;
 
 -- What an add compares a new conversation with, and may change. With a person given that is everything
@@ -736,12 +737,14 @@ $$;
 -- because old chats are read or a service did not answer the first time.
 -- And what somebody has deleted since p_since, when the lesson began, does not come back. Without these
 -- two it is about something that is said and done right now.
+-- p_turn is the number in the line, for whoever has to stand there. A server can be put to sleep in the
+-- middle of its work, and when it wakes up it is somebody else's turn: then nothing is written.
 --
 -- What is returned says what has become of each change: ADD, UPDATE, DELETE (with `was` for
 -- `restore_memory`), NONE (it was there already) or FULL (there is no room for it).
 CREATE FUNCTION apply_changes(
   p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_changes jsonb, p_vectors real[],
-  p_source text, p_since timestamptz, p_said timestamptz
+  p_source text, p_since timestamptz, p_said timestamptz, p_turn bigint
 )
 RETURNS TABLE (event text, id uuid, memory text, previous_memory text, event_date date, previous_event_date date, was text)
 LANGUAGE plpgsql SET search_path = clude, public, extensions AS $$
@@ -770,6 +773,9 @@ BEGIN
   SELECT a.memories_stored, a.max_memories INTO v_stored, v_max
     FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'unknown account'; END IF;
+  IF p_turn IS NOT NULL AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.number = p_turn AND q.alive_until > clock_timestamp()) THEN
+    RAISE EXCEPTION 'too_late';
+  END IF;
 
   IF EXISTS (SELECT 1 FROM wipes w
               WHERE w.account_id = p_account AND w.at >= p_since AND w.user_id = p_user AND w.memory = ''

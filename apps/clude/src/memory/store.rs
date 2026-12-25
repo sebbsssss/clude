@@ -29,6 +29,7 @@ impl From<DbError> for MemoryError {
     fn from(error: DbError) -> Self {
         match error {
             DbError::Raised(text) if text == "storage_full" => Self::StorageFull,
+            DbError::Raised(text) if text == "too_late" => Self::Busy("This add took too long and lost its turn. Try again"),
             DbError::Duplicate => Self::Duplicate,
             other => {
                 tracing::error!(error = %other, "the database refused");
@@ -80,7 +81,9 @@ impl Store {
     }
 
     /// `changes` as described at `apply_changes` in the database script. `when` is since when the work is
-    /// under way and when it was said, None for now. The second value: how many had no room.
+    /// under way and when it was said, None for now. `turn` is our number in the line, when we had to stand
+    /// there. The second value: how many had no room.
+    #[allow(clippy::too_many_arguments)]
     pub async fn apply(
         &self,
         account: Uuid,
@@ -89,14 +92,15 @@ impl Store {
         vectors: Vec<f32>,
         source: &str,
         when: Option<(Timestamp, Timestamp)>,
+        turn: Option<i64>,
     ) -> Result<(Vec<Applied>, usize), MemoryError> {
         let (since, said) = when.unzip();
         let rows = self
             .db
             .rows(
                 "SELECT event, id, memory, previous_memory, event_date, previous_event_date, was
-                   FROM clude.apply_changes($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                params![account, names.user, names.agent, names.app, names.run, Value::Array(changes), vectors, source, since, said],
+                   FROM clude.apply_changes($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                params![account, names.user, names.agent, names.app, names.run, Value::Array(changes), vectors, source, since, said, turn],
             )
             .await?;
         let done = rows.iter().filter(|row| row.get::<_, &str>(0) != "FULL").map(|row| Applied {

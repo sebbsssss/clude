@@ -34,6 +34,8 @@ use crate::{
 const OFTEN: Duration = Duration::from_millis(1_200);
 /// Vectors are filled in for so long before other work gets its turn.
 const PIECE: Duration = Duration::from_secs(30);
+/// So long somebody may think about a title. Until then nobody can tell that everything is done.
+const TITLE: Duration = Duration::from_secs(20);
 /// An old question the model could not read so often is left alone.
 const TRIES: i32 = 3;
 
@@ -393,10 +395,11 @@ impl Chat {
         let params = MessageCreateParams::new(models::HELPER, [question], 1_000)
             .system(rules::TITLE)
             .output_config(OutputConfig::new().effort(EffortLevel::Low));
-        let answer = match self.claude.messages().create(&params).await {
-            Ok(answer) => answer,
+        let answer = match tokio::time::timeout(TITLE, self.claude.messages().create(&params)).await {
+            Ok(Ok(answer)) => answer,
             // The first line is good enough.
-            Err(error) => return tracing::warn!(%error, "no title was found"),
+            Ok(Err(error)) => return tracing::warn!(%error, "no title was found"),
+            Err(_) => return tracing::warn!("no title was found in time"),
         };
         let spent = Spent::by(models::HELPER, &answer.usage);
         let title = tidy_title(&answer.text());
