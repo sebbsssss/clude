@@ -175,7 +175,10 @@ export function lotrRoutes(): Router {
     }
 
     const abortController = new AbortController();
-    req.on("close", () => abortController.abort());
+    // Listen on the response: the request already closes once its body is read.
+    res.on("close", () => {
+      if (!res.writableEnded) abortController.abort();
+    });
     const timeout = setTimeout(() => abortController.abort(), 60000);
 
     try {
