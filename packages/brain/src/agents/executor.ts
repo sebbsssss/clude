@@ -17,6 +17,8 @@ const log = createChildLogger('task-executor');
 // ── Config ──
 
 const POLL_INTERVAL_MS = parseInt(process.env.EXECUTOR_POLL_MS || '15000', 10);
+/** Longest pause between polls while there is no task to claim. */
+const MAX_IDLE_POLL_MS = Math.max(POLL_INTERVAL_MS, 60_000);
 const MAX_CONCURRENT = parseInt(process.env.EXECUTOR_MAX_CONCURRENT || '2', 10);
 const DEFAULT_TIMEOUT_MS = parseInt(process.env.EXECUTOR_TIMEOUT_MS || '300000', 10);
 
@@ -34,7 +36,12 @@ function estimateCost(model: string, usage: { input_tokens: number; output_token
 
 // ── Singleton state ──
 
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+interface PollLoop {
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** The active loop. Every start makes a new one, so a poll that outlives stop cannot go on. */
+let pollLoop: PollLoop | null = null;
 const running = new Map<string, Promise<void>>();
 
 // ── Anthropic client (separate from bot's personality-injected client) ──
@@ -52,30 +59,46 @@ function getAnthropicClient(): Anthropic {
 // ── Start / Stop ──
 
 export function startTaskExecutor(): void {
-  if (pollTimer) return;
+  if (pollLoop) return;
+  const loop: PollLoop = {};
+  pollLoop = loop;
 
   // Check if any agent types exist that we can execute
   const knownTypes = Object.keys(AGENT_TYPE_CONFIGS);
-  log.info({ knownTypes, pollMs: POLL_INTERVAL_MS, maxConcurrent: MAX_CONCURRENT }, 'Task executor starting');
+  log.info({ knownTypes, pollMs: POLL_INTERVAL_MS, maxIdlePollMs: MAX_IDLE_POLL_MS, maxConcurrent: MAX_CONCURRENT }, 'Task executor starting');
 
-  poll().catch(err => log.error({ err }, 'Initial poll failed'));
-  pollTimer = setInterval(() => {
-    poll().catch(err => log.error({ err }, 'Poll cycle failed'));
-  }, POLL_INTERVAL_MS);
+  let pauseMs = POLL_INTERVAL_MS;
+  const tick = async (): Promise<void> => {
+    let claimed = false;
+    try {
+      claimed = await poll();
+    } catch (err) {
+      log.error({ err }, 'Poll cycle failed');
+    }
+    if (pollLoop !== loop) return; // stopped while polling
+
+    // Only a claimed task brings back the short pause: a pending task of an offline agent
+    // must not. With every slot taken the pause stays, so the next task starts soon after.
+    if (claimed) pauseMs = POLL_INTERVAL_MS;
+    else if (running.size < MAX_CONCURRENT) pauseMs = Math.min(pauseMs * 2, MAX_IDLE_POLL_MS);
+    loop.timer = setTimeout(tick, pauseMs);
+  };
+  void tick();
 }
 
 export function stopTaskExecutor(): void {
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
+  if (pollLoop) {
+    clearTimeout(pollLoop.timer);
+    pollLoop = null;
   }
   log.info({ inflight: running.size }, 'Task executor stopped');
 }
 
 // ── Poll for pending tasks ──
 
-async function poll(): Promise<void> {
-  if (running.size >= MAX_CONCURRENT) return;
+/** Claims what fits into the free slots; true if at least one task was claimed. */
+async function poll(): Promise<boolean> {
+  if (running.size >= MAX_CONCURRENT) return false;
 
   const db = getDb();
   const slots = MAX_CONCURRENT - running.size;
@@ -93,10 +116,11 @@ async function poll(): Promise<void> {
 
   if (error) {
     log.error({ error: error.message }, 'Failed to query pending tasks');
-    return;
+    return false;
   }
-  if (!tasks || tasks.length === 0) return;
+  if (!tasks || tasks.length === 0) return false;
 
+  let claimedAny = false;
   for (const task of tasks) {
     if (running.size >= MAX_CONCURRENT) break;
     if (running.has(task.id)) continue;
@@ -120,6 +144,7 @@ async function poll(): Promise<void> {
       .single();
 
     if (claimErr || !claimed) continue;
+    claimedAny = true;
 
     log.info({ taskId: task.id, agentName: agent.name, agentType: agent.type }, 'Claimed task');
 
@@ -137,6 +162,7 @@ async function poll(): Promise<void> {
 
     running.set(task.id, promise);
   }
+  return claimedAny;
 }
 
 // ── Execute a single task via Claude tool_use loop ──
