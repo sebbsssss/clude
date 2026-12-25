@@ -1,7 +1,8 @@
 //! The memory as developers use it.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::{
@@ -424,6 +425,39 @@ async fn what_was_said_later_stays_whatever_is_sent_afterwards() {
     assert_eq!(said("I moved to Oslo", "2126-01-01").await, ["UPDATE"]);
     assert_eq!(events(&world.api(&dev, "POST", "/memories", say("I moved to Kyiv")).await), ["UPDATE"]);
     assert_eq!(known().await, ["Has a dog", "Lives in Kyiv"]);
+}
+
+#[tokio::test]
+async fn every_memory_says_when_it_was_said() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let said = async |text: &str, at: &str, infer: bool| {
+        let body = json!({ "user_id": "mia", "messages": text, "timestamp": at, "infer": infer });
+        world.api(&dev, "POST", "/memories", body).await.ok()
+    };
+    let dates = async || {
+        let list = world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok();
+        let list = list["results"].as_array().unwrap().clone();
+        list.iter()
+            .map(|m| (m["memory"].as_str().unwrap().to_owned(), m["said_at"].as_str().unwrap().to_owned()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    said("I live in Porto", "2025-03-01T10:00:00Z", true).await;
+    said("Ran a marathon", "2025-04-02T08:30:00+02:00", false).await;
+    let known = dates().await;
+    assert_eq!(known["Lives in Porto"], "2025-03-01T10:00:00Z");
+    assert_eq!(known["Ran a marathon"], "2025-04-02T06:30:00Z");
+    // What is replaced takes over the date of what replaces it.
+    said("I moved to Rome", "2025-05-03T10:00:00Z", true).await;
+    assert_eq!(dates().await["Lives in Rome"], "2025-05-03T10:00:00Z");
+    // A search says it as well.
+    let found = world.api(&dev, "POST", "/memories/search", json!({ "user_id": "mia", "query": "Where does Mia live?" })).await.ok();
+    assert_eq!(found["results"][0]["said_at"], "2025-05-03T10:00:00Z", "{found}");
+    // Without a date it is now.
+    let before = Timestamp::now();
+    world.api(&dev, "POST", "/memories", say("I have a cat")).await.ok();
+    let now: Timestamp = dates().await["Has a cat"].parse().unwrap();
+    assert!(before.duration_until(now).as_secs().abs() < 60, "{now}");
 }
 
 #[tokio::test]

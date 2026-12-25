@@ -237,6 +237,7 @@ Each result is a memory with a `score`. Clude compares the meaning of your quest
       "run_id": null,
       "event_date": null,
       "metadata": {},
+      "said_at": "2026-05-09T09:12:38Z",
       "created_at": "2026-05-08T16:30:04.120512Z",
       "updated_at": "2026-05-09T09:12:41.007331Z"
     }
@@ -245,6 +246,8 @@ Each result is a memory with a `score`. Clude compares the meaning of your quest
 ```
 
 Scores depend on how a question is worded. Try a few real questions before you choose a `min_score`.
+
+`said_at` is when the conversation took place that the memory comes from. If your model gets questions about time, or about what is true now, give it this date and `event_date` along with each memory.
 
 Two limits for large collections: a search looks at the newest 20,000 memories of a person or an agent, and shared words count only in the first 1,000 characters of a memory. The meaning counts for the whole text.
 

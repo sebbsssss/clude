@@ -148,11 +148,10 @@ pub struct Memory {
     pub metadata: Value,
     #[serde(skip)]
     pub source: String,
+    /// When the person said it, which can be long before it was stored.
+    pub said_at: Timestamp,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    /// When the person said it, which can be long before it was stored.
-    #[serde(skip)]
-    pub said_at: Timestamp,
 }
 
 /// A fact already stored, as shown to the model that compares it with a new conversation.
