@@ -1,11 +1,16 @@
 import { Router, Request, Response } from 'express';
 import express from 'express';
 import path from 'path';
-export function staticRoutes(): Router {
-  const router = Router();
 
-  // __dirname is apps/backend/src/routes (dev) or apps/backend/dist/routes (prod)
-  const monorepoRoot = path.join(__dirname, '..', '..', '..', '..');
+// Vite puts a hash of the content into every file name in dist/assets, so a changed file has a new
+// URL. Files without a hash must not go there: browsers would keep the old one for a year.
+const HASHED_ASSETS = { maxAge: '1y', immutable: true };
+
+export function staticRoutes(
+  // __dirname is apps/server/src/routes (dev) or apps/server/dist/routes (prod)
+  monorepoRoot = path.join(__dirname, '..', '..', '..', '..'),
+): Router {
+  const router = Router();
   const webPublicDir = path.join(monorepoRoot, 'apps', 'web', 'public');
 
   // Landing page
@@ -89,6 +94,7 @@ export function staticRoutes(): Router {
 
   // Dashboard SPA at /dashboard
   const dashboardDir = path.join(monorepoRoot, 'apps', 'dashboard', 'dist');
+  router.use('/dashboard/assets', express.static(path.join(dashboardDir, 'assets'), HASHED_ASSETS));
   router.use('/dashboard', express.static(dashboardDir, { maxAge: '1h', setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate'); } }));
   router.get('/dashboard/*', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -125,6 +131,7 @@ export function staticRoutes(): Router {
   };
   router.get('/chat/', serveChatIndex);
   router.get('/chat', (_req: Request, res: Response) => { res.redirect('/chat/'); });
+  router.use('/chat/assets', express.static(path.join(chatDir, 'assets'), HASHED_ASSETS));
   router.use('/chat', express.static(chatDir, { maxAge: '7d' }));
   router.get('/chat/*', serveChatIndex);
 
@@ -141,6 +148,11 @@ export function staticRoutes(): Router {
   // Sample memory packs
   const samplesDir = path.join(webPublicDir, 'samples');
   router.use('/samples', express.static(samplesDir));
+
+  // Fonts and logos of the public site. Their names carry no hash, so a changed font needs a new
+  // file name (and a new url in the CSS); a changed logo reaches everyone within a day.
+  router.use('/fonts', express.static(path.join(webPublicDir, 'fonts'), { maxAge: '30d' }));
+  router.use('/logo', express.static(path.join(webPublicDir, 'logo'), { maxAge: '1d' }));
 
   // Serve static files from apps/web/public/. extensions:['html'] gives every
   // page a clean extensionless URL (e.g. /verify serves verify.html), while the
