@@ -87,8 +87,19 @@ function conversations(it) {
   return list.flatMap(({ said, when }) => {
     const parts = [[]];
     let size = 0;
-    for (const { role, content } of said) {
-      const text = content.trim();
+    // A few messages are longer than a whole conversation may be. These are cut at a line.
+    const pieces = said.flatMap(({ role, content }) => {
+      const cut = [];
+      let rest = content.trim();
+      while (rest.length > 30_000) {
+        const line = rest.lastIndexOf('\n', 30_000);
+        const end = line > 0 ? line : 30_000;
+        cut.push(rest.slice(0, end).trim());
+        rest = rest.slice(end).trim();
+      }
+      return [...cut, rest].map((text) => ({ role, text }));
+    });
+    for (const { role, text } of pieces) {
       if (!text) continue;
       if (size + text.length > 30_000 || parts.at(-1).length === 200) {
         parts.push([]);
