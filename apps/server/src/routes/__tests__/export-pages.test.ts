@@ -110,17 +110,19 @@ describe('an export of more than one page', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each<[string, object, (body: any) => unknown]>([
-    ['/api/cortex/packs/export', {}, (body) => contents(body.memories)],
-    ['/api/cortex/packs/smart-export', {}, (body) => body.content],
-    ['/api/memory-packs/export', {}, (body) => contents(body.memories)],
-    ['/api/memory-packs/smart-export', {}, (body) => body.content],
+  // The last column is the first memory: a summary takes the newest of equal ones, a file the oldest.
+  it.each<[string, object, (body: any) => unknown, number]>([
+    ['/api/cortex/packs/export', {}, (body) => contents(body.memories), 25],
+    ['/api/cortex/packs/smart-export', {}, (body) => body.content, 2500],
+    ['/api/memory-packs/export', {}, (body) => contents(body.memories), 25],
+    ['/api/memory-packs/smart-export', {}, (body) => body.content, 2500],
     [
       '/v1/pmp/export',
       { category: 'knowledge', encrypt: false, selection: { scope: 'all' } },
       () => contents(writeMemoryPack.mock.calls[0][1]),
+      25,
     ],
-  ])('%s contains every memory exactly once and keeps the sort order', async (path, body, read) => {
+  ])('%s contains every memory exactly once and keeps the sort order', async (path, body, read, first) => {
     const res = await request(app).post(path).set('Authorization', 'Bearer clk_test').send({ name: 'p', ...body });
 
     expect(res.status).toBeLessThan(300);
@@ -128,5 +130,6 @@ describe('an export of more than one page', () => {
     expect(ids).toHaveLength(2500);
     expect(new Set(ids).size).toBe(2500);
     expect(ids.slice(0, 100).every((id) => id % 25 === 0)).toBe(true);
+    expect(ids[0]).toBe(first);
   });
 });
