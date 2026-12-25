@@ -14,7 +14,7 @@ use std::time::Duration;
 use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::time::Instant;
+use tokio::{sync::OnceCell, time::Instant};
 use uuid::Uuid;
 
 pub use self::store::Before;
@@ -31,6 +31,12 @@ use crate::{db::Db, models::Spent};
 /// How many known facts are shown to the model next to a new conversation, and how long they are together.
 const KNOWN_MAX: i32 = 40;
 const KNOWN_LENGTH: usize = 16_000;
+/// How many facts the chat looks up for one answer: those closest to the question, and the basics.
+const CLOSEST: i32 = 16;
+const BASICS: i32 = 8;
+/// The basics are what fits this best. They help with almost anything, but the question does not ask for
+/// them: a letter is signed with a name, a recipe leaves out what somebody is allergic to.
+const ABOUT: &str = "The person's name, home, family, work, languages, health and allergies, and how they want to be answered";
 /// How often the model looks at further facts when somebody wants a lot forgotten.
 const ROUNDS_MAX: usize = 10;
 /// After this long the model has to be done. Callers wait a minute, then they would send the add again.
@@ -177,6 +183,9 @@ pub struct Applied {
     pub memory: Option<String>,
     pub previous_memory: Option<String>,
     pub event_date: Option<Date>,
+    /// The day of the text that was replaced or deleted, if it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_event_date: Option<Date>,
 }
 
 #[derive(Debug, Serialize)]
@@ -231,12 +240,14 @@ pub struct Engine {
     store: Store,
     reader: Option<Reader>,
     vectors: Option<Vectors>,
+    /// The vector of `ABOUT`, which is always the same.
+    about: OnceCell<Vec<f32>>,
     turns: Turns,
 }
 
 impl Engine {
     pub fn new(db: Db, reader: Option<Reader>, vectors: Option<Vectors>) -> Self {
-        Self { store: Store { db }, reader, vectors, turns: Turns::default() }
+        Self { store: Store { db }, reader, vectors, about: OnceCell::new(), turns: Turns::default() }
     }
 
     /// Whether there is a model that finds the facts in a conversation.
@@ -381,6 +392,66 @@ impl Engine {
             None => None,
         };
         self.store.search(account, search.names, search.query, vector, search.metadata, search.limit, search.min_score).await
+    }
+
+    /// What to keep in mind while answering the account holder: what is closest to the question, then the
+    /// basics about them.
+    pub async fn recall(&self, account: Uuid, question: &str) -> Result<Vec<Memory>, MemoryError> {
+        let me = Names::me();
+        let find = async |query: &str, vector: Option<Vec<f32>>, limit: i32| {
+            self.store.search(account, &me, query, vector, None, limit, 0.0).await
+        };
+        let closest = async {
+            let vector = match &self.vectors {
+                Some(vectors) => Some(vectors.of_question(question).await?),
+                None => None,
+            };
+            find(question, vector, CLOSEST).await
+        };
+        let basics = async {
+            let vector = match &self.vectors {
+                Some(vectors) => Some(self.about.get_or_try_init(|| vectors.of_question(ABOUT)).await?.clone()),
+                None => None,
+            };
+            find(ABOUT, vector, BASICS).await
+        };
+        let (closest, basics) = tokio::try_join!(closest, basics)?;
+        let mut found: Vec<Memory> = Vec::new();
+        for (memory, _) in closest.into_iter().chain(basics) {
+            if found.iter().all(|m| m.id != memory.id) {
+                found.push(memory);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Undo one change to the account holder's memory. false when the memory says something else by now,
+    /// or is gone: then nothing is touched.
+    pub async fn take_back(&self, account: Uuid, done: &Applied) -> Result<bool, MemoryError> {
+        let now = self.store.get(account, Whose::Mine, done.id).await?;
+        let unchanged = now.is_some_and(|m| Some(&m.memory) == done.memory.as_ref());
+        let old = || json!({ "memory": done.previous_memory, "event_date": done.previous_event_date, "vector": null });
+        let mut change = match done.event {
+            Event::Add if unchanged => json!({ "op": "forget", "id": done.id }),
+            Event::Update if unchanged => {
+                let mut change = old();
+                (change["op"], change["id"], change["seen"]) = ("replace".into(), json!(done.id), json!(done.memory));
+                change
+            }
+            Event::Delete if done.previous_memory.is_some() => {
+                let mut change = old();
+                change["op"] = "add".into();
+                change
+            }
+            _ => return Ok(false),
+        };
+        let texts: Vec<&str> = done.previous_memory.as_deref().filter(|_| done.event != Event::Add).into_iter().collect();
+        let vectors = self.stored_vectors(&texts).await?;
+        if !vectors.is_empty() {
+            change["vector"] = 0.into();
+        }
+        let applied = self.store.apply(account, &Names::me(), vec![change], vectors, "you", Timestamp::now()).await?;
+        Ok(!applied.is_empty())
     }
 
     pub async fn list(

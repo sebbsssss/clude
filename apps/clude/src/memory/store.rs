@@ -77,7 +77,7 @@ impl Store {
         let rows = self
             .db
             .rows(
-                "SELECT event, id, memory, previous_memory, event_date
+                "SELECT event, id, memory, previous_memory, event_date, previous_event_date
                    FROM clude.apply_changes($1, $2, $3, $4, $5, $6, $7, $8, $9)",
                 params![account, names.user, names.agent, names.app, names.run, Value::Array(changes), vectors, source, since],
             )
@@ -90,6 +90,7 @@ impl Store {
                 memory: row.get(2),
                 previous_memory: row.get(3),
                 event_date: row.get(4),
+                previous_event_date: row.get(5),
             })
             .collect())
     }

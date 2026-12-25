@@ -1,3 +1,8 @@
 target/
 public/
 web/node_modules/
+web/dist/
+
+# The rules at the top of the repository leave these out everywhere. Here they belong in it.
+!/migrations/
+!/web/package-lock.json
