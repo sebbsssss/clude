@@ -78,6 +78,7 @@ await check('Python', async () => {
   writeFileSync(file, `${model}${of('python')[0]}\nprint(reply(${JSON.stringify(person)}, ${JSON.stringify(question)}))\n`);
   const { stdout } = await run('python3', [file], { env: { ...process.env, CLUDE_API_KEY: key } });
   must(/^- .*peanut/im.test(stdout), `the model was not told about the peanuts: ${stdout}`);
+  must(/^\[\d{4}-\d\d-\d\d\] user: .*nuts/m.test(stdout), `the model was not told what was said before: ${stdout}`);
 });
 
 const bodies = of('json').map((it) => JSON.parse(it));
@@ -100,16 +101,21 @@ let one;
 await check('what a search answers', async () => {
   const found = await call('POST', '/memories/search', { user_id: person, query: 'Where does this person live?' });
   one = must(found.body.results?.[0], JSON.stringify(found.body));
-  like(bodies.find((it) => it.results?.[0].score)?.results[0], one);
+  const shown = bodies.find((it) => it.results?.[0].score);
+  like(shown.results[0], one);
+  like(shown.passages[0], must(found.body.passages?.[0], 'no passage came back'));
 });
 
 // The calls of the table, in its order. What deletes everything about a person comes last.
 const calls = [...docs.matchAll(/^\| `(GET|PATCH|DELETE) ([^`]+)` \|/gm)].map(([, method, path]) => [method, path]);
-must(calls.length === 8, 'the table of calls has changed');
+must(calls.length === 11, 'the table of calls has changed');
+let said;
 for (const [method, path] of calls) {
   await check(`${method} ${path}`, async () => {
     const body = method === 'PATCH' ? { metadata: { checked: true } } : undefined;
-    const answer = await call(method, path.replace('{id}', one?.id).replaceAll('mia', person), body);
+    const id = path.startsWith('/passages') ? said : one?.id;
+    const answer = await call(method, path.replace('{id}', id).replaceAll('mia', person), body);
+    if (method === 'GET' && path.startsWith('/passages')) said = must(answer.body.results?.[0], 'there is no passage').id;
     must(answer.status === (method === 'DELETE' ? 204 : 200) || answer.status === 200, `${answer.status} ${JSON.stringify(answer.body)}`);
     return JSON.stringify(answer.body)?.slice(0, 110);
   });

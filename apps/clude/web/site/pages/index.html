@@ -92,7 +92,7 @@ look: home
 <section class="part build">
   <div class="words">
     <h2>Give your own app a memory</h2>
-    <p>Two calls are enough. Ask Clude before your model answers, and hand over the conversation afterwards. Clude picks out the facts, replaces the outdated ones, and forgets what people ask it to forget.</p>
+    <p>Two calls are enough. Ask Clude before your model answers, and hand over the conversation afterwards. Clude picks out the facts, replaces the outdated ones, finds the place where something was said, and forgets what people ask it to forget.</p>
     <p><a class="button" href="/docs">Read the docs</a></p>
   </div>
   <pre tabindex="0" aria-label="Example"><code><i># After a conversation</i>
@@ -125,7 +125,7 @@ curl https://clude.io/api/v1/memories/search \
   <div>
     <details>
       <summary>What if I don't want something to be remembered?</summary>
-      <p>Clude shows what it has noted right below the answer, with a button to undo it. You can also start a chat without memory. Clude then neither looks anything up nor keeps anything.</p>
+      <p>Clude shows what it has noted right below the answer, with a button to undo it. You can also start a chat without memory. Clude then looks nothing up, writes no notes, and no other chat finds anything of it.</p>
     </details>
     <details>
       <summary>Can I delete everything?</summary>

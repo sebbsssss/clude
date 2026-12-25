@@ -34,6 +34,9 @@ Rules the code keeps:
   database functions, not of the callers.
 - A wrong new line in somebody's memory is harmless, overwriting something true is not. Whatever the
   model proposes is checked first, and anything unclear is added or dropped, never overwritten.
+- Next to the facts stands what was said, word for word, in passages of about 1,200 characters. Facts say
+  what is true now, passages hold the details that are too small for a fact. What somebody deletes or
+  wants to have forgotten goes from both.
 - Limits and allowances live in the database, because several copies of the program may run at once.
 - Nothing personal in the logs. Errors never show what the database said.
 
@@ -73,7 +76,7 @@ every setting. These are the ones a real server needs:
 | `CLUDE_SITE` | The address people type, for example `https://clude.io` |
 | `DATABASE_URL` | Postgres. With Supabase, the address of the pooler in "transaction" mode. Vercel sets it by itself, as `POSTGRES_URL`, when a Supabase database is connected to the project there |
 | `ANTHROPIC_API_KEY` | The chat, and learning from conversations |
-| `EMBEDDING_API_KEY` | Finding memories by meaning, through Voyage AI unless `EMBEDDING_PROVIDER` says otherwise |
+| `EMBEDDING_API_KEY` | Finding memories by meaning, through Voyage AI unless `EMBEDDING_PROVIDER` says otherwise. Memories and questions go to `EMBEDDING_MODEL`, passages to a cheaper one, `EMBEDDING_PASSAGE_MODEL` |
 | `PRIVY_APP_ID`, `PRIVY_CLIENT_ID` | Signing in. The address of the site has to be allowed at Privy |
 | `PRIVY_APP_SECRET` | Deleting a login together with its account, and giving old accounts to whoever has their wallet |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Paying |
@@ -91,10 +94,10 @@ In this order:
    Run it again after a change of the plans.
 3. Start the program, sign in, and create a key.
 4. `CLUDE_API_KEY=… node checks/docs.mjs https://…` tries everything the docs promise.
-5. `CLUDE_API_KEY=… node checks/memory.mjs https://…` plays a hundred invented conversations and
-   shows what the memory made of them. It uses the real model, so it costs about ten cents. Run it
-   again after every change of the words in `src/memory/instructions.rs` and after every change of
-   the model.
+5. `CLUDE_API_KEY=… node checks/memory.mjs https://…` plays 117 invented conversations and shows what
+   the memory made of them. It uses the real model, which costs about two cents. Run it again after
+   every change of the words in `src/memory/instructions.rs` and after every change of the model. With
+   `claude-haiku-5-5` it was last played three times, and all 351 were right.
 
 ## Bring people over
 

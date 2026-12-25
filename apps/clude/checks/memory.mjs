@@ -4,7 +4,7 @@
 //   CLUDE_API_KEY=clude_sk_… node checks/memory.mjs https://clude.io
 //
 // Every conversation gets a person of its own, who is deleted again. One round uses about 180 adds of
-// the month and costs about ten cents of model use. TIMES=3 plays everything three times, ONLY=chat
+// the month and costs about two cents of model use. TIMES=3 plays everything three times, ONLY=chat
 // plays one group, ALL=1 prints every result and not only the wrong ones.
 
 import { readFileSync } from 'node:fs';
