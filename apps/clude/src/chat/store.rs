@@ -1,12 +1,12 @@
 //! Chats, messages and attachments in the database. Every call names the account, or an answer that was
 //! opened for one. The rules are in the database functions, see `migrations`.
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
-use super::{File, FileKind, Learned, State, Turn};
+use super::{File, FileKind, Learned, Outcome, State, Turn};
 use crate::{
     db::{Db, DbError},
     memory::Role,
@@ -32,6 +32,8 @@ pub struct Ask {
     pub files: Vec<Uuid>,
     /// Answer this question once more. What came after it is dropped.
     pub again: Option<Uuid>,
+    /// Which day it is where the person is.
+    pub day: Date,
 }
 
 #[derive(Deserialize)]
@@ -76,7 +78,8 @@ pub struct Entry {
     pub state: State,
     pub files: Vec<File>,
     pub recalled: Value,
-    pub learned: Value,
+    pub learned: Vec<Learned>,
+    pub lesson: Outcome,
     pub model: String,
     pub created_at: Timestamp,
 }
@@ -86,10 +89,12 @@ pub struct Overdue {
     pub account: Uuid,
     /// When this month of the account began.
     pub period: Timestamp,
-    /// The answer before the question.
-    pub before: Option<String>,
+    /// The answer before the question, or nothing.
+    pub before: String,
     pub question: String,
     pub asked_at: Timestamp,
+    /// Which day that was where the person was.
+    pub day: Date,
 }
 
 /// What somebody has said in a chat that was brought over.
@@ -99,7 +104,8 @@ pub struct Unread {
     /// The answer before the question, or nothing.
     pub before: String,
     pub question: String,
-    pub now: Timestamp,
+    /// There is no room for anything new at the moment.
+    pub full: bool,
 }
 
 pub struct Job {
@@ -132,7 +138,7 @@ impl Store {
         let row = self
             .db
             .one(
-                "SELECT clude.begin_answer($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                "SELECT clude.begin_answer($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
                 params![
                     ask.account,
                     ask.chat,
@@ -145,16 +151,17 @@ impl Store {
                     input,
                     output,
                     ask.model.share,
-                    ask.model.history
+                    ask.model.history,
+                    ask.day
                 ],
             )
             .await?;
         read(row.get(0))
     }
 
-    /// Keep what is written so far. Says whether to go on: None when the chat is gone.
-    pub async fn save(&self, answer: Uuid, content: String) -> Result<Option<State>, DbError> {
-        let row = self.db.one("SELECT clude.save_answer($1, $2)", params![answer, content]).await?;
+    /// Keep what is written so far, and what it has cost. Says whether to go on: None when the chat is gone.
+    pub async fn save(&self, answer: Uuid, content: String, spent: Spent) -> Result<Option<State>, DbError> {
+        let row = self.db.one("SELECT clude.save_answer($1, $2, $3)", params![answer, content, spent.cost]).await?;
         Ok(row.get::<_, Option<String>>(0).map(|name| state(&name)))
     }
 
@@ -171,8 +178,8 @@ impl Store {
         let row = self
             .db
             .one(
-                "SELECT clude.finish_answer($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                params![turn.account, turn.period, turn.answer, ended.name(), content, model, *recalled, spent.cost, turn.reserved],
+                "SELECT clude.finish_answer($1, $2, $3, $4, $5, $6, $7, $8)",
+                params![turn.account, turn.period, turn.answer, ended.name(), content, model, *recalled, spent.cost],
             )
             .await?;
         Ok(row.get::<_, Option<String>>(0).map_or(ended, |name| state(&name)))
@@ -180,7 +187,7 @@ impl Store {
 
     /// What the chat used apart from the answer itself.
     pub async fn charge(&self, account: Uuid, period: Timestamp, answer: Uuid, spent: Spent) -> Result<(), DbError> {
-        self.db.rows("SELECT clude.charge_chat($1, $2, $3, $4, 0::bigint)", params![account, period, answer, spent.cost]).await?;
+        self.db.rows("SELECT clude.charge_chat($1, $2, $3, $4)", params![account, period, answer, spent.cost]).await?;
         Ok(())
     }
 
@@ -198,23 +205,12 @@ impl Store {
 
     // ── What was learned ─────────────────────────────────────────────────────────────────────────
 
-    /// With this the lesson is done and will not be repeated.
-    pub async fn learned(&self, answer: Uuid, learned: &[Learned]) -> Result<(), DbError> {
-        self.db
-            .rows(
-                "WITH done AS (DELETE FROM clude.jobs WHERE kind = 'learn' AND about = $1::uuid::text)
-                 UPDATE clude.messages SET learned = $2 WHERE id = $1",
-                params![answer, json!(learned)],
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// It did not work, but it can work later.
-    pub async fn learn_later(&self, answer: Uuid) -> Result<(), DbError> {
-        let sql = "UPDATE clude.jobs SET busy_until = NULL WHERE kind = 'learn' AND about = $1::uuid::text";
-        self.db.rows(sql, params![answer]).await?;
-        Ok(())
+    /// Note down what a lesson has brought and how it went. Unless that is `Later`, it will not be repeated.
+    /// Returns all that was learned from the question.
+    pub async fn note_lesson(&self, account: Uuid, answer: Uuid, new: &[Learned], outcome: Outcome) -> Result<Vec<Learned>, DbError> {
+        let new = Value::Array(new.iter().map(Learned::to_store).collect());
+        let row = self.db.one("SELECT clude.note_lesson($1, $2, $3, $4)", params![account, answer, new, outcome.name()]).await?;
+        row.get::<_, Option<Value>>(0).map_or(Ok(Vec::new()), read)
     }
 
     pub async fn learned_from(&self, account: Uuid, chat: Uuid, answer: Uuid) -> Result<Option<Vec<Learned>>, DbError> {
@@ -249,8 +245,10 @@ impl Store {
         let row = self
             .db
             .row(
-                "SELECT c.account_id, clude.period_start(o.usage_anchor, now()), before.content, q.content, a.created_at
+                "SELECT c.account_id, clude.period_start(o.usage_anchor, now()), coalesce(before.content, ''), q.content,
+                        coalesce(j.said_at, a.created_at), coalesce(j.day, (a.created_at AT TIME ZONE 'UTC')::date)
                    FROM clude.messages a
+                   JOIN clude.jobs j ON j.kind = 'learn' AND j.about = a.id::text
                    JOIN clude.chats c ON c.id = a.chat_id
                    JOIN clude.accounts o ON o.id = c.account_id
                    JOIN clude.messages q ON q.chat_id = a.chat_id AND q.position = a.position - 1 AND q.role = 'user'
@@ -265,6 +263,7 @@ impl Store {
             before: row.get(2),
             question: row.get(3),
             asked_at: row.get(4),
+            day: row.get(5),
         }))
     }
 
@@ -287,7 +286,10 @@ impl Store {
               ORDER BY c.updated_at DESC, c.id DESC LIMIT $5"
         );
         let (at, id) = (before.map(|b| b.0), before.map(|b| b.1));
-        Ok(self.db.rows(&sql, params![account, query, at, id, limit]).await?.iter().map(head).collect())
+        let params = params![account, query, at, id, limit];
+        // To find words, everything that was ever said has to be read.
+        let rows = if query.is_some() { self.db.look_through(account, &sql, params).await? } else { self.db.rows(&sql, params).await? };
+        Ok(rows.iter().map(head).collect())
     }
 
     pub async fn chat(&self, account: Uuid, chat: Uuid) -> Result<Option<Head>, DbError> {
@@ -302,7 +304,7 @@ impl Store {
             .rows(
                 "SELECT m.id, m.position, m.role, m.content,
                         CASE WHEN m.state = 'writing' AND NOT clude.being_written(m) THEN 'failed' ELSE m.state END,
-                        clude.files_of(m.id), m.recalled, m.learned, m.model, m.created_at
+                        clude.files_of(m.id), m.recalled, m.learned, m.lesson, m.model, m.created_at
                    FROM clude.messages m JOIN clude.chats c ON c.id = m.chat_id
                   WHERE c.account_id = $1 AND c.id = $2 AND ($3 IS NULL OR m.position < $3)
                   ORDER BY m.position DESC LIMIT $4",
@@ -320,9 +322,10 @@ impl Store {
                     state: state(row.get(4)),
                     files: read(row.get(5))?,
                     recalled: row.get(6),
-                    learned: row.get(7),
-                    model: row.get(8),
-                    created_at: row.get(9),
+                    learned: read(row.get(7))?,
+                    lesson: read(row.get::<_, &str>(8).into())?,
+                    model: row.get(9),
+                    created_at: row.get(10),
                 })
             })
             .collect()
@@ -340,10 +343,9 @@ impl Store {
 
     // ── Attachments ──────────────────────────────────────────────────────────────────────────────
 
-    /// How many files somebody has attached since yesterday.
-    pub async fn files_today(&self, account: Uuid) -> Result<i64, DbError> {
-        let sql = "SELECT count(*) FROM clude.files WHERE account_id = $1 AND created_at > now() - interval '1 day'";
-        Ok(self.db.one(sql, params![account]).await?.get(0))
+    /// Somebody wants to attach a file. false when they had `most` today already.
+    pub async fn count_file(&self, account: Uuid, most: i32) -> Result<bool, DbError> {
+        Ok(self.db.one("SELECT clude.count_file($1, $2)", params![account, most]).await?.get::<_, Option<bool>>(0).is_some())
     }
 
     pub async fn add_file(
@@ -390,15 +392,25 @@ impl Store {
 
     // ── Chats that were brought over ─────────────────────────────────────────────────────────────
 
-    /// The oldest question nobody has looked for facts in.
+    /// The oldest question nobody has looked for facts in. Those the model could not read come last.
     pub async fn unread(&self, account: Uuid) -> Result<Option<Unread>, DbError> {
-        let sql = "SELECT id, said_at, before, question, now() FROM clude.unread WHERE account_id = $1 ORDER BY id LIMIT 1";
+        let sql = "SELECT u.id, u.said_at, u.before, u.question, a.memories_stored >= a.max_memories
+                     FROM clude.unread u JOIN clude.accounts a ON a.id = u.account_id
+                    WHERE u.account_id = $1 ORDER BY u.tries, u.id LIMIT 1";
         let row = self.db.row(sql, params![account]).await?;
-        Ok(row.map(|row| Unread { id: row.get(0), said_at: row.get(1), before: row.get(2), question: row.get(3), now: row.get(4) }))
+        Ok(row.map(|row| Unread { id: row.get(0), said_at: row.get(1), before: row.get(2), question: row.get(3), full: row.get(4) }))
     }
 
     pub async fn was_read(&self, id: i64) -> Result<(), DbError> {
         self.db.rows("DELETE FROM clude.unread WHERE id = $1", params![id]).await?;
+        Ok(())
+    }
+
+    /// Puts it at the end of the list, or takes it off when it was tried `most` times.
+    pub async fn could_not_be_read(&self, id: i64, most: i32) -> Result<(), DbError> {
+        let sql = "WITH tried AS (UPDATE clude.unread SET tries = tries + 1 WHERE id = $1 AND tries + 1 < $2)
+                   DELETE FROM clude.unread WHERE id = $1 AND tries + 1 >= $2";
+        self.db.rows(sql, params![id, most]).await?;
         Ok(())
     }
 
@@ -408,6 +420,14 @@ impl Store {
     pub async fn delete_later(&self, provider_id: &str) -> Result<(), DbError> {
         let sql = "INSERT INTO clude.jobs (kind, about) VALUES ('delete_file', $1) ON CONFLICT DO NOTHING";
         self.db.rows(sql, params![provider_id]).await?;
+        Ok(())
+    }
+
+    /// See `find_old_accounts` in src/http/app/mod.rs.
+    pub async fn find_old_later(&self, login_id: &str) -> Result<(), DbError> {
+        let sql =
+            "INSERT INTO clude.jobs (kind, about, run_at) VALUES ('find_old', $1, now() + interval '1 minute') ON CONFLICT DO NOTHING";
+        self.db.rows(sql, params![login_id]).await?;
         Ok(())
     }
 

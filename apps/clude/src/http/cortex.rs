@@ -3,6 +3,10 @@
 //!
 //! Besides a text, those programs give a memory a type, a summary, tags and a few things more. All of it
 //! is kept in the metadata, under the names the old API has for it.
+//!
+//! They can also say whom a memory is about, for example one of many people a program talks to. That must
+//! never look like something about the account holder. So it is kept apart, with that somebody as the run:
+//! the chat and connected apps do not use it, these programs and the page "Memory" show it.
 
 use std::collections::HashMap;
 
@@ -76,6 +80,7 @@ async fn look_through(app: &Shared, key: KeyHash, sql: &str) -> Result<(Uuid, Ve
 // ── Storing ──────────────────────────────────────────────────────────────────────────────────────
 
 async fn store(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Json<Value>> {
+    let related = related(&body);
     let needed = |name: &str| some_text(&body[name]).ok_or_else(|| ApiError::refused(format!("{name} is required (string)")));
     let (content, summary) = (needed("content")?, needed("summary")?);
     let kind = some_text(&body["type"]).unwrap_or("episodic");
@@ -92,9 +97,11 @@ async fn store(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Res
     for name in ["importance", "emotional_valence"] {
         about.insert(name.into(), body[name].as_f64().map(|n| n.clamp(-1.0, 1.0)).into());
     }
-    for name in ["source", "source_id", "related_user", "related_wallet"] {
+    for name in ["source", "source_id"] {
         about.insert(name.into(), some_text(&body[name]).map(|it| text::cut(it, 200)).into());
     }
+    let somebody = related.values().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+    about.extend(related);
     about.insert("metadata".into(), body["metadata"].clone());
     let empty = |it: &Value| it.is_null() || it.as_array().is_some_and(Vec::is_empty) || it.as_object().is_some_and(Map::is_empty);
     about.retain(|_, it| !empty(it));
@@ -105,16 +112,23 @@ async fn store(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Res
 
     let caller = open(&app, key, Kind::Add).await?;
     let lesson = Lesson {
-        names: Names::me(),
+        names: Names { run: somebody, ..Names::me() },
         conversation: vec![Message::user(&text::storable(text::cut(content, MAX_MEMORY)))],
         how: How::Keep { event_date: None },
         metadata: about,
         source: "api".into(),
         since: caller.opened_at,
+        said: caller.opened_at,
     };
-    let ids: Vec<Uuid> = calls::learn(&app, caller, lesson).await.1?.iter().map(|it| it.id).collect();
+    let ids: Vec<Uuid> = calls::learn(&app, caller, lesson).await.1?.applied.iter().map(|it| it.id).collect();
     let number = numbers(&app, ids).await?.into_values().next();
     Ok(Json(json!({ "stored": number.is_some(), "memory_id": number })))
+}
+
+/// Whom a memory is about, if a program says so.
+fn related(body: &Value) -> Map<String, Value> {
+    let names = ["related_user", "related_wallet"].into_iter();
+    names.filter_map(|name| Some((name.into(), text::storable(text::cut(some_text(&body[name])?, 200)).into()))).collect()
 }
 
 /// Memories are no longer linked by hand. It does no harm that a program still does it.
@@ -133,8 +147,7 @@ struct Wanted {
 
 impl Wanted {
     fn read(body: &Value) -> Self {
-        let about = ["related_user", "related_wallet"].into_iter().filter_map(|name| Some((name.into(), some_text(&body[name])?.into())));
-        let about: Map<String, Value> = about.collect();
+        let about = related(body);
         let list = |name: &str| Some(words(&body[name])).filter(|it| !it.is_empty());
         Self {
             query: some_text(&body["query"]).map(|it| text::storable(text::cut(it, 2_000))),
@@ -143,7 +156,7 @@ impl Wanted {
                 types: list("memory_types").map(known),
                 tags: list("tags"),
                 importance: body["min_importance"].as_f64().filter(|it| *it > 0.0),
-                since: None,
+                ..Filter::default()
             },
         }
     }

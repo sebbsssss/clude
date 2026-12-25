@@ -126,7 +126,7 @@ fn context(now: &ZonedDateTime, notes: &[Memory]) -> String {
         if let Some(date) = note.event_date {
             line["date"] = json!(date);
         }
-        line["noted"] = json!(note.updated_at.to_string().get(..10));
+        line["noted"] = json!(note.said_at.to_string().get(..10));
         lines.push_str(&line.to_string().replace('<', "\\u003c"));
         lines.push('\n');
     }
@@ -148,7 +148,8 @@ mod tests {
             "account": Uuid::nil(), "chat": Uuid::nil(), "new": false, "title": "", "uses_memory": true, "question": Uuid::nil(),
             "text": "What now?",
             "files": [], "answer": Uuid::nil(), "history": [], "earlier": false, "instructions": "", "learns": true, "learned": [],
-            "taken_back": [], "reserved": 0, "left": 1_000_000, "period": Timestamp::UNIX_EPOCH, "opened_at": Timestamp::UNIX_EPOCH
+            "lesson": "later", "taken_back": [], "said_at": Timestamp::UNIX_EPOCH, "day": "1970-01-01", "asking": 0, "left": 1_000_000,
+            "period": Timestamp::UNIX_EPOCH
         }))
         .unwrap()
     }
@@ -173,7 +174,8 @@ mod tests {
             metadata: json!({}),
             source: "chat".into(),
             created_at: Timestamp::UNIX_EPOCH,
-            updated_at: Timestamp::UNIX_EPOCH,
+            updated_at: Timestamp::now(),
+            said_at: Timestamp::UNIX_EPOCH,
         }
     }
 

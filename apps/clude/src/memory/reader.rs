@@ -1,8 +1,11 @@
 //! Asks Claude what a conversation changes. The one place where the memory uses a model.
 
-use anthropic::types::messages::{
-    CacheControl, ContentBlock, EffortLevel, JsonOutputFormat, Message as Answer, MessageCreateParams, MessageParam, OutputConfig,
-    StopReason, TextBlockParam,
+use anthropic::{
+    ApiErrorKind, CallError,
+    types::messages::{
+        CacheControl, ContentBlock, EffortLevel, JsonOutputFormat, Message as Answer, MessageCreateParams, MessageParam, OutputConfig,
+        StopReason, TextBlockParam,
+    },
 };
 use jiff::civil::Date;
 use serde::Deserialize;
@@ -70,7 +73,11 @@ impl Reader {
         for _ in 0..2 {
             let answer = self.client.messages().create(&params).await.map_err(|error| {
                 tracing::warn!(%error, "the model that reads conversations did not answer");
-                MemoryError::Unavailable("The model that reads conversations did not answer")
+                if is_about_the_text(&error) {
+                    MemoryError::Unreadable
+                } else {
+                    MemoryError::Unavailable("The model that reads conversations did not answer")
+                }
             })?;
             spent.add(Spent::by(&self.model, &answer.usage));
             match answer.stop_reason {
@@ -89,6 +96,14 @@ impl Reader {
         }
         Err(MemoryError::Unavailable("The model gave no usable answer"))
     }
+}
+
+/// Whether they would refuse the same text again.
+fn is_about_the_text(error: &CallError) -> bool {
+    let CallError::Api(error) = error else { return false };
+    let refused = matches!(error.kind(), ApiErrorKind::BadRequest | ApiErrorKind::UnprocessableEntity | ApiErrorKind::ContentTooLarge);
+    // The same kind of error also says that our account there is empty.
+    refused && !error.to_string().contains("credit balance")
 }
 
 /// Thinking comes first, so the answer is the last text, not the first block.

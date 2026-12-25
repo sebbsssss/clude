@@ -4,6 +4,7 @@
 use axum::{
     Json, Router,
     extract::{Path, RawQuery, State},
+    http::StatusCode,
     routing::{get, patch, post},
 };
 use jiff::{Timestamp, civil::Date};
@@ -16,13 +17,12 @@ use crate::{
     accounts::{Kind, Session},
     error::{ApiError, Result},
     http::{
-        Shared, calls,
+        Shared,
+        calls::{self, Learned},
         conversation::MAX_MEMORY,
         fields::{Body, Fields, cursor},
     },
-    memory::{
-        Applied, Before, Filter, How, Lesson, Memory, Message, Names, Search, Whose, check::clean_date, instructions::FROM_A_PASTED_TEXT,
-    },
+    memory::{Before, Filter, How, Lesson, ME, Memory, Message, Names, Search, Whose, check::clean_date, instructions::FROM_A_PASTED_TEXT},
 };
 
 pub fn routes() -> Router<Shared> {
@@ -30,6 +30,7 @@ pub fn routes() -> Router<Shared> {
         .route("/memories", get(list).post(add).delete(forget_everything))
         .route("/memories/search", post(search))
         .route("/memories/learn", post(learn))
+        .route("/memories/undo", post(bring_back))
         .route("/memories/{id}", patch(change).delete(forget))
         .route("/memories/{id}/history", get(history))
         .route("/people", get(people))
@@ -41,13 +42,24 @@ struct Shown {
     memory: String,
     event_date: Option<Date>,
     source: String,
+    /// Somebody else, whom a program written for the old API has named.
+    about: Option<String>,
     created_at: Timestamp,
     updated_at: Timestamp,
 }
 
 impl From<Memory> for Shown {
     fn from(m: Memory) -> Self {
-        Self { id: m.id, memory: m.memory, event_date: m.event_date, source: m.source, created_at: m.created_at, updated_at: m.updated_at }
+        let mine = m.user_id.as_deref() == Some(ME);
+        Self {
+            id: m.id,
+            memory: m.memory,
+            event_date: m.event_date,
+            source: m.source,
+            about: m.run_id.filter(|_| mine).map(|run| run.replace('\n', ", ")),
+            created_at: m.created_at,
+            updated_at: m.updated_at,
+        }
     }
 }
 
@@ -92,7 +104,7 @@ async fn add(State(app): State<Shared>, session: Session, Body(body): Body) -> R
     let event_date = fields.take("event_date", "must be a day such as 2026-05-08", |v| clean_date(v.as_str()))?;
     fields.done()?;
     let learned = teach(&app, &session, names, &text, How::Keep { event_date }, "you").await?;
-    let Some(done) = learned.first() else { return Err(ApiError::internal()) };
+    let Some(done) = learned.applied.first() else { return Err(ApiError::internal()) };
     let note = app.engine.get(session.account, whose, done.id).await?.ok_or_else(gone)?;
     // "NONE" when the same sentence was there already.
     Ok(Json(json!({ "event": done.event, "note": Shown::from(note) })))
@@ -106,13 +118,21 @@ async fn learn(State(app): State<Shared>, session: Session, Body(body): Body) ->
     fields.done()?;
     let day = calls::day_of(Timestamp::now());
     let how = How::Read { day, instructions: Some(FROM_A_PASTED_TEXT.into()) };
-    Ok(Json(json!({ "results": teach(&app, &session, Names::me(), &text, how, "import").await? })))
+    let Learned { applied, left_out } = teach(&app, &session, Names::me(), &text, how, "import").await?;
+    Ok(Json(json!({ "results": applied, "left_out": left_out })))
 }
 
-async fn teach(app: &Shared, session: &Session, names: Names, text: &str, how: How, source: &str) -> Result<Vec<Applied>> {
+async fn teach(app: &Shared, session: &Session, names: Names, text: &str, how: How, source: &str) -> Result<Learned> {
     let caller = app.accounts.open(session.account, Kind::Add).await?;
-    let lesson =
-        Lesson { names, conversation: vec![Message::user(text)], how, metadata: json!({}), source: source.into(), since: caller.opened_at };
+    let lesson = Lesson {
+        names,
+        conversation: vec![Message::user(text)],
+        how,
+        metadata: json!({}),
+        source: source.into(),
+        since: caller.opened_at,
+        said: caller.opened_at,
+    };
     calls::learn(app, caller, lesson).await.1
 }
 
@@ -142,10 +162,24 @@ async fn forget(State(app): State<Shared>, session: Session, Path(id): Path<Stri
     let mut address = Fields::of_query(query.as_deref())?;
     let (_, whose) = whose(&mut address)?;
     address.done()?;
-    if !app.engine.delete(session.account, whose, id_in(&id)?).await? {
-        return Err(gone());
-    }
-    Ok(Json(json!({ "deleted": 1 })))
+    let deleted = app.engine.delete(session.account, whose, id_in(&id)?).await?.ok_or_else(gone)?;
+    Ok(Json(json!({ "deleted": 1, "undo": deleted })))
+}
+
+/// It was deleted by mistake. `undo` is what the call above has answered.
+async fn bring_back(State(app): State<Shared>, session: Session, RawQuery(query): RawQuery, Body(body): Body) -> Result<Json<Value>> {
+    let mut address = Fields::of_query(query.as_deref())?;
+    let (_, whose) = whose(&mut address)?;
+    address.done()?;
+    let mut fields = Fields::of(body)?;
+    let rule = "must be what deleting the note has answered";
+    let deleted = fields.take("undo", rule, |value| Some(value.as_str()?.to_owned()))?;
+    let deleted = Fields::needed("undo", deleted, rule)?;
+    fields.done()?;
+    let too_late = || ApiError::new(StatusCode::CONFLICT, "too_late", "This can no longer be undone");
+    let id = app.engine.restore(session.account, &deleted).await?.ok_or_else(too_late)?;
+    let note = app.engine.get(session.account, whose, id).await?.ok_or_else(gone)?;
+    Ok(Json(json!({ "note": Shown::from(note) })))
 }
 
 async fn forget_everything(State(app): State<Shared>, session: Session, RawQuery(query): RawQuery) -> Result<Json<Value>> {

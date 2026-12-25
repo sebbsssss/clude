@@ -7,7 +7,7 @@ mod request;
 mod rules;
 pub mod store;
 
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use anthropic::{
     ApiErrorKind, CallError,
@@ -15,16 +15,27 @@ use anthropic::{
 };
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use tokio::sync::mpsc::UnboundedSender;
+use serde_json::{Value, json};
+use tokio::{
+    sync::mpsc::UnboundedSender,
+    time::{Instant, sleep},
+};
 use uuid::Uuid;
 
 use self::store::{Overdue, Store};
 use crate::{
+    db::DbError,
     error::{ApiError, Result},
-    memory::{Applied, Engine, Event as Change, How, Lesson, MemoryError, Message, Names, Role, instructions::FROM_THE_CHAT, text},
+    memory::{Applied, Engine, Event as Change, How, Lesson, MemoryError, Message, Names, Report, Role, instructions::FROM_THE_CHAT, text},
     models::{self, Model, Spent},
 };
+
+/// So often is put down what is written so far, and looked whether the person wants to read on.
+const OFTEN: Duration = Duration::from_millis(1_200);
+/// Vectors are filled in for so long before other work gets its turn.
+const PIECE: Duration = Duration::from_secs(30);
+/// An old question the model could not read so often is left alone.
+const TRIES: i32 = 3;
 
 /// How an answer stands, see the column in the database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +57,27 @@ impl State {
             Self::Stopped => "stopped",
             Self::Cut => "cut",
             Self::Declined => "declined",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// How learning from a question went, see the column `lesson` in the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Done,
+    Later,
+    Full,
+    Failed,
+}
+
+impl Outcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Later => "later",
+            Self::Full => "full",
             Self::Failed => "failed",
         }
     }
@@ -100,6 +132,17 @@ pub struct Learned {
     pub undone: bool,
 }
 
+impl Learned {
+    /// With what it takes to undo it, which is not for the browser.
+    fn to_store(&self) -> Value {
+        let mut stored = json!(self);
+        if let Some(was) = &self.change.was {
+            stored["was"] = json!(was);
+        }
+        stored
+    }
+}
+
 /// An answer that is about to be written, with all it takes. Made by `begin_answer` in the database.
 #[derive(Debug, Deserialize)]
 pub struct Turn {
@@ -122,15 +165,17 @@ pub struct Turn {
     pub learns: bool,
     /// What it has taught already, when it is only answered once more.
     pub learned: Vec<Learned>,
+    pub lesson: Outcome,
     /// What the question had taught before it was put differently.
     pub taken_back: Vec<Learned>,
-    /// Millionths of a dollar: set aside for this answer, and left after that.
-    pub reserved: i64,
+    /// When the question was asked, by the clock of the database, and which day that was for the person.
+    pub said_at: Timestamp,
+    pub day: Date,
+    /// Millionths of a dollar: what reading all this will cost, and what is left for the answer.
+    pub asking: i64,
     pub left: i64,
     /// The month this counts for.
     pub period: Timestamp,
-    /// When the message arrived, by the clock of the database.
-    pub opened_at: Timestamp,
 }
 
 /// What the person gets to see while an answer is written.
@@ -143,6 +188,7 @@ pub enum Event {
         question: Uuid,
         answer: Uuid,
         learned: Vec<Learned>,
+        lesson: Outcome,
     },
     Text {
         text: String,
@@ -161,10 +207,10 @@ pub enum Event {
     Title {
         title: String,
     },
+    /// The lesson has ended, one way or the other. All that was learned from the question.
     Learned {
         learned: Vec<Learned>,
-        /// Something was not stored, because the storage of the plan is full.
-        full: bool,
+        lesson: Outcome,
     },
     Usage {
         usage: serde_json::Value,
@@ -191,99 +237,134 @@ impl Chat {
             question: turn.question,
             answer: turn.answer,
             learned: turn.learned.clone(),
+            lesson: turn.lesson,
         });
-        // The question was put differently, so what it taught before does not hold any more. Backwards,
-        // because a later change can build on an earlier one.
+        if !turn.taken_back.is_empty() {
+            tokio::select! {
+                () = self.take_back(turn) => {}
+                never = self.stay_alive(turn) => match never {},
+            }
+        }
+        tokio::join!(self.write(turn, model, now, listener), self.learn(turn, listener), self.find_title(turn, listener));
+    }
+
+    /// The question was put differently, so what it taught before does not hold any more. Backwards,
+    /// because a later change can build on an earlier one.
+    async fn take_back(&self, turn: &Turn) {
         for old in turn.taken_back.iter().rev().filter(|old| !old.undone) {
             if let Err(error) = self.engine.take_back(turn.account, &old.change).await {
                 tracing::warn!(%error, "something learned from an old question stays");
             }
         }
-        tokio::join!(self.write(turn, model, now, listener), self.learn(turn, now, listener), self.find_title(turn, listener));
+    }
+
+    /// Nothing is written yet, but nobody should think that this server is gone.
+    async fn stay_alive(&self, turn: &Turn) -> Infallible {
+        loop {
+            sleep(OFTEN).await;
+            let _ = self.store.save(turn.answer, String::new(), Spent::default()).await;
+        }
     }
 
     // ── Learning ─────────────────────────────────────────────────────────────────────────────────
 
-    async fn learn(&self, turn: &Turn, now: &ZonedDateTime, listener: &Listener) {
+    async fn learn(&self, turn: &Turn, listener: &Listener) {
         if !turn.learns {
             return;
         }
-        let before = turn.history.last().filter(|said| said.role == Role::Assistant).map(|said| said.content.as_str());
-        let learned = self.learn_from(turn.account, turn.period, turn.answer, before, &turn.text, now, turn.opened_at).await;
-        match learned {
-            Ok(learned) => drop(listener.send(Event::Learned { learned, full: false })),
-            Err(MemoryError::StorageFull) => drop(listener.send(Event::Learned { learned: Vec::new(), full: true })),
-            // It is tried again later, see `upkeep`.
-            Err(_) => {}
-        }
+        let before = turn.history.last().filter(|said| said.role == Role::Assistant).map_or("", |said| said.content.as_str());
+        let lesson = lesson(before, &turn.text, turn.day, turn.said_at);
+        let (learned, lesson) = self.learn_from(turn.account, turn.period, turn.answer, &lesson, Outcome::Later).await;
+        let _ = listener.send(Event::Learned { learned, lesson });
     }
 
-    /// Learn from one question. When that cannot work now or ever, the reason comes back. When it can
-    /// work later, it stays on the list.
-    #[allow(clippy::too_many_arguments)]
+    /// Learn from one question and note down what came of it. When it cannot work now but perhaps later,
+    /// `otherwise` is noted down. Returns all that was learned from the question.
     async fn learn_from(
         &self,
         account: Uuid,
         period: Timestamp,
         answer: Uuid,
-        before: Option<&str>,
-        question: &str,
-        asked: &ZonedDateTime,
-        since: Timestamp,
-    ) -> Result<Vec<Learned>, MemoryError> {
-        let mut spent = Spent::default();
-        let result = self.engine.learn(account, &lesson(before, question, asked.date(), since), &mut spent).await;
-        let later = matches!(result, Err(MemoryError::Unavailable(_) | MemoryError::Busy(_)));
-        let result = result.map(|changes| -> Vec<Learned> {
-            let changed = changes.into_iter().filter(|change| change.event != Change::None);
-            changed.map(|change| Learned { change, undone: false }).collect()
-        });
-
-        let noted = async {
-            if spent != Spent::default() {
-                self.store.charge(account, period, answer, spent).await?;
-            }
-            match &result {
-                Err(_) if later => self.store.learn_later(answer).await,
-                other => self.store.learned(answer, other.as_deref().unwrap_or_default()).await,
-            }
+        lesson: &Lesson,
+        otherwise: Outcome,
+    ) -> (Vec<Learned>, Outcome) {
+        let mut report = Report::default();
+        let result = self.engine.learn(account, lesson, &mut report).await;
+        let Report { applied, left_out, spent } = report;
+        let changed = applied.into_iter().filter(|change| change.event != Change::None);
+        let new: Vec<Learned> = changed.map(|change| Learned { change, undone: false }).collect();
+        let outcome = match result {
+            Ok(()) if left_out > 0 => Outcome::Full,
+            Ok(()) => Outcome::Done,
+            Err(MemoryError::Declined | MemoryError::TooLong(_)) => Outcome::Failed,
+            Err(_) => otherwise,
         };
-        if let Err(error) = noted.await {
-            tracing::error!(%error, "what was learned could not be noted down");
+        if spent != Spent::default()
+            && let Err(error) = self.store.charge(account, period, answer, spent).await
+        {
+            tracing::error!(%error, "what a lesson used could not be counted");
         }
-        result
-    }
-
-    /// The server that should have learned from the question before this answer did not get to it.
-    pub async fn catch_up(&self, answer: Uuid) -> Result<(), MemoryError> {
-        let Some(overdue) = self.store.overdue(answer).await? else {
-            return Ok(self.store.learned(answer, &[]).await?);
-        };
-        let Overdue { account, period, before, question, asked_at } = overdue;
-        let asked = asked_at.to_zoned_datetime(TimeZone::UTC);
-        match self.learn_from(account, period, answer, before.as_deref(), &question, &asked, asked_at).await {
-            Err(error @ (MemoryError::Unavailable(_) | MemoryError::Busy(_))) => Err(error),
-            _ => Ok(()),
+        match self.store.note_lesson(account, answer, &new, outcome).await {
+            Ok(all) => (all, outcome),
+            // Then it is repeated, which does no harm.
+            Err(error) => {
+                tracing::error!(%error, "what was learned could not be noted down");
+                (new, Outcome::Later)
+            }
         }
     }
 
-    /// Does one piece of what is left to do for an account that was brought over: first all memories get
-    /// their vectors, then the old chats are looked through for facts. false when nothing is left.
-    pub async fn settle(&self, account: Uuid) -> Result<bool, MemoryError> {
-        if self.engine.fill_in_vectors(account).await? {
-            return Ok(true);
-        }
+    /// The server that should have learned from the question before this answer did not get to it, or it
+    /// did not work. false when it has to be tried again.
+    pub async fn catch_up(&self, answer: Uuid, last_try: bool) -> Result<bool, DbError> {
+        // Otherwise the chat was deleted, and there is nothing left to learn from.
+        let Some(Overdue { account, period, before, question, asked_at, day }) = self.store.overdue(answer).await? else { return Ok(true) };
+        let otherwise = if last_try { Outcome::Failed } else { Outcome::Later };
+        let (_, outcome) = self.learn_from(account, period, answer, &lesson(&before, &question, day, asked_at), otherwise).await;
+        Ok(outcome != Outcome::Later)
+    }
+
+    // ── Accounts that were brought over ──────────────────────────────────────────────────────────
+
+    /// Looks for facts in the oldest question of an old chat. true when there may be more to do now, and
+    /// false when nothing is left.
+    pub async fn read_old_chat(&self, account: Uuid) -> Result<bool, MemoryError> {
         let Some(unread) = self.store.unread(account).await? else { return Ok(false) };
+        if unread.full {
+            return Err(MemoryError::StorageFull);
+        }
         let day = unread.said_at.to_zoned_datetime(TimeZone::UTC).date();
-        let lesson = lesson(Some(&unread.before), &unread.question, day, unread.now);
+        let lesson = lesson(&unread.before, &unread.question, day, unread.said_at);
         // What it uses is not taken from what the chat may cost: they have not asked for it.
-        match self.engine.learn(account, &lesson, &mut Spent::default()).await {
-            Err(error @ (MemoryError::Unavailable(_) | MemoryError::Busy(_) | MemoryError::NotSetUp)) => return Err(error),
-            Err(error) => tracing::warn!(%error, %account, "nothing could be learned from an old question"),
-            Ok(_) => {}
+        let mut report = Report::default();
+        match self.engine.learn(account, &lesson, &mut report).await {
+            Ok(()) if report.left_out > 0 => return Err(MemoryError::StorageFull),
+            Ok(()) => {}
+            Err(error @ (MemoryError::Declined | MemoryError::TooLong(_))) => {
+                tracing::warn!(%error, %account, "nothing could be learned from an old question");
+            }
+            // Unless our settings are wrong, it is this one text. Then the others come first.
+            Err(MemoryError::Unreadable) => {
+                self.engine.try_out().await?;
+                tracing::warn!(%account, "an old question cannot be read");
+                self.store.could_not_be_read(unread.id, TRIES).await?;
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
         }
         self.store.was_read(unread.id).await?;
         Ok(true)
+    }
+
+    /// Gives memories their vectors for a while. The same answers as above.
+    pub async fn fill_in_vectors(&self, account: Uuid) -> Result<bool, MemoryError> {
+        let end = Instant::now() + PIECE;
+        while self.engine.fill_in_vectors(account).await? {
+            if Instant::now() > end {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Take back one thing that was learned from a question. Returns what is left of the lesson.
@@ -329,16 +410,18 @@ impl Chat {
 }
 
 /// What there is to learn from a question to the chat.
-fn lesson(before: Option<&str>, question: &str, day: Date, since: Timestamp) -> Lesson {
+fn lesson(before: &str, question: &str, day: Date, said: Timestamp) -> Lesson {
     // "Yes, the second one" means nothing without what was said before.
-    let before = before.filter(|text| !text.is_empty()).map(|text| Message::assistant(&text::ends(text, 1_500)));
+    let before = Some(before).filter(|text| !text.is_empty()).map(|text| Message::assistant(&text::ends(text, 1_500)));
     Lesson {
         names: Names::me(),
         conversation: before.into_iter().chain([Message::user(question)]).collect(),
         how: How::Read { day, instructions: Some(FROM_THE_CHAT.into()) },
         metadata: json!({}),
         source: "chat".into(),
-        since,
+        // What was deleted after that is not to come back, however late this is.
+        since: said,
+        said,
     }
 }
 
@@ -374,11 +457,13 @@ mod tests {
     #[test]
     fn what_was_learned_looks_the_same_after_storing_it() {
         let stored = json!({
-            "id": Uuid::nil(), "event": "UPDATE", "memory": "Lives in Porto", "previous_memory": "Lives in Lisbon", "event_date": null,
-            "undone": true
+            "id": Uuid::nil(), "event": "DELETE", "memory": "", "previous_memory": "Lives in Lisbon", "event_date": null,
+            "undone": true, "was": "{}"
         });
         let learned: Learned = serde_json::from_value(stored.clone()).unwrap();
         assert!(learned.undone);
-        assert_eq!(serde_json::to_value(learned).unwrap(), stored);
+        assert_eq!(learned.to_store(), stored);
+        // But this is not for the browser.
+        assert!(json!(learned).get("was").is_none());
     }
 }

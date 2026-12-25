@@ -20,8 +20,12 @@
 --   * Attachments of chats, and accounts with more than 20,000 memories (see `too_large`). Such an
 --     account can be brought over by naming a higher number as the second argument.
 --
--- Afterwards the server does the rest by itself, see `settle` in src/chat/mod.rs: memories get their
--- vectors, and the old chats are looked through for facts.
+-- What is about somebody else than the account holder stays apart from what is about them, see the table
+-- `memories`. The limit of an account is raised by as many memories as it brings along.
+--
+-- Afterwards the server does the rest by itself: memories get their vectors, and the old chats are looked
+-- through for facts, see `take_job`. With many accounts that takes hours next to everything else. Then
+-- run `clude settle` before the site is opened again: it does only that, until nothing is left.
 
 CREATE TABLE IF NOT EXISTS clude.old_accounts (
   -- The number in public.agent_keys.
@@ -32,26 +36,34 @@ CREATE TABLE IF NOT EXISTS clude.old_accounts (
 );
 
 CREATE OR REPLACE FUNCTION clude.bring_over_one(p_old bigint, p_login text)
-RETURNS TABLE (memories bigint, left_out bigint, doubles bigint, chats bigint, messages bigint, unread bigint)
+RETURNS TABLE (memories bigint, left_out bigint, doubles bigint, cut bigint, chats bigint, messages bigint, unread bigint)
 LANGUAGE plpgsql SET search_path = clude AS $$
 #variable_conflict use_column
 DECLARE
   c_answer   CONSTANT text := E'\n\nAssistant replied: ';
   k          public.agent_keys%ROWTYPE;
   v_account  uuid;
+  v_again    boolean;
   v_all      bigint;
   v_kept     bigint;
   v_tried    bigint;
+  v_cut      bigint;
   v_chats    bigint;
   v_messages bigint;
   v_unread   bigint;
 BEGIN
   SELECT * INTO STRICT k FROM public.agent_keys WHERE id = p_old;
 
-  -- A free account, see plans.json. Its first month begins now.
-  INSERT INTO accounts (login_id, adds_per_month, searches_per_month, max_memories, chat_budget, created_at)
-    VALUES (p_login, 2000, 10000, 10000, 500000, coalesce(k.registered_at, now())) ON CONFLICT (login_id) DO NOTHING;
-  SELECT id INTO STRICT v_account FROM accounts WHERE login_id = p_login FOR NO KEY UPDATE;
+  -- Two keys can open the same memories. Then both open the same account here.
+  SELECT o.account_id INTO v_account FROM old_accounts o JOIN public.agent_keys b ON b.id = o.old_id
+   WHERE b.owner_wallet = k.owner_wallet AND o.account_id IS NOT NULL LIMIT 1;
+  v_again := FOUND;
+  IF NOT v_again THEN
+    -- A free account, see plans.json. Its first month begins now.
+    INSERT INTO accounts (login_id, adds_per_month, searches_per_month, max_memories, chat_budget, created_at)
+      VALUES (p_login, 2000, 10000, 10000, 500000, coalesce(k.registered_at, now())) ON CONFLICT (login_id) DO NOTHING;
+    SELECT id INTO STRICT v_account FROM accounts WHERE login_id = p_login FOR NO KEY UPDATE;
+  END IF;
   INSERT INTO old_accounts (old_id, account_id) VALUES (p_old, v_account);
 
   INSERT INTO api_keys (account_id, name, key_hash, hint, created_at, last_used_at)
@@ -59,13 +71,22 @@ BEGIN
             encode(sha256(convert_to(k.api_key, 'UTF8')), 'hex'), left(k.api_key, 8) || '…',
             coalesce(k.registered_at, now()), k.last_used)
     ON CONFLICT (key_hash) DO NOTHING;
+  IF v_again THEN
+    RETURN QUERY SELECT 0::bigint, 0::bigint, 0::bigint, 0::bigint, 0::bigint, 0::bigint, 0::bigint;
+    RETURN;
+  END IF;
 
   -- ── Memories ──
   SELECT count(*) INTO v_all FROM public.memories WHERE owner_wallet = k.owner_wallet;
 
   WITH old AS MATERIALIZED (
     SELECT m.id, gen_random_uuid() AS new_id, left(btrim(m.content, E' \n\r\t'), 8000) AS text,
-           (m.event_date AT TIME ZONE 'UTC')::date AS event_date, coalesce(m.created_at, now()) AS at,
+           char_length(btrim(m.content, E' \n\r\t')) > 8000 AS cut, coalesce(m.created_at, now()) AS at,
+           CASE WHEN extract(year FROM m.event_date AT TIME ZONE 'UTC') BETWEEN 1000 AND 9999
+                THEN (m.event_date AT TIME ZONE 'UTC')::date END AS event_date,
+           -- Whom it is about, if not the account holder.
+           concat_ws(E'\n', nullif(left(btrim(m.related_user), 200), ''),
+                     nullif(nullif(left(btrim(m.related_wallet), 200), ''), k.owner_wallet)) AS somebody,
            -- What programs written for the old Clude want to have back, see src/http/cortex.rs.
            jsonb_strip_nulls(jsonb_build_object(
              'type', m.memory_type,
@@ -86,15 +107,16 @@ BEGIN
                                           'contradiction_resolution', 'active_reflection')
        AND NOT (m.source = 'chat' AND m.content LIKE 'User said: %')
   ), kept AS (
-    INSERT INTO memories (id, account_id, user_id, memory, event_date, metadata, source, created_at, updated_at)
-    SELECT old.new_id, v_account, ' me', old.text, old.event_date, old.metadata, 'import', old.at, old.at FROM old ORDER BY old.at, old.id
+    INSERT INTO memories (id, account_id, user_id, run_id, memory, event_date, metadata, source, said_at, created_at, updated_at)
+    SELECT old.new_id, v_account, ' me', old.somebody, old.text, old.event_date, old.metadata, 'import', old.at, old.at, old.at
+      FROM old ORDER BY old.at, old.id
     ON CONFLICT DO NOTHING -- the same text twice
     RETURNING id
   ), numbered AS (
     INSERT INTO memory_numbers (number, memory_id) SELECT old.id, old.new_id FROM old JOIN kept ON kept.id = old.new_id
   )
-  SELECT (SELECT count(*) FROM kept), (SELECT count(*) FROM old) INTO v_kept, v_tried;
-  UPDATE accounts SET memories_stored = memories_stored + v_kept WHERE id = v_account;
+  SELECT (SELECT count(*) FROM kept), count(*), count(*) FILTER (WHERE old.cut) INTO v_kept, v_tried, v_cut FROM old;
+  UPDATE accounts SET memories_stored = memories_stored + v_kept, max_memories = max_memories + v_kept WHERE id = v_account;
 
   -- ── Chats ──
   INSERT INTO chats (id, account_id, title, created_at, updated_at)
@@ -132,10 +154,9 @@ BEGIN
    ORDER BY t.at, t.id;
   GET DIAGNOSTICS v_unread = ROW_COUNT;
 
-  IF v_kept + v_unread > 0 THEN
-    INSERT INTO jobs (kind, about) VALUES ('settle', v_account::text) ON CONFLICT DO NOTHING;
-  END IF;
-  RETURN QUERY SELECT v_kept, v_all - v_tried - v_unread, v_tried - v_kept, v_chats, v_messages, v_unread;
+  INSERT INTO jobs (kind, about) SELECT 'vectors', v_account::text WHERE v_kept > 0 ON CONFLICT DO NOTHING;
+  INSERT INTO jobs (kind, about) SELECT 'read', v_account::text WHERE v_unread > 0 ON CONFLICT DO NOTHING;
+  RETURN QUERY SELECT v_kept, v_all - v_tried - v_unread, v_tried - v_kept, v_cut, v_chats, v_messages, v_unread;
 END
 $$;
 
@@ -146,8 +167,10 @@ RETURNS TABLE (
   memories numeric,
   -- Made by the old Clude itself, outdated, empty or only readable for their owner.
   left_out numeric,
-  -- The same text a second time.
+  -- The same text about the same person a second time.
   doubles numeric,
+  -- Longer than 8,000 characters. Only so much was kept of them.
+  cut numeric,
   chats numeric,
   messages numeric,
   -- Questions from the old chat that will be looked through for facts.
@@ -170,8 +193,8 @@ LANGUAGE sql SET search_path = clude AS $$
   ), next AS MATERIALIZED (
     SELECT * FROM waiting WHERE NOT large ORDER BY id LIMIT p_many
   )
-  SELECT count(*), coalesce(sum(o.memories), 0), coalesce(sum(o.left_out), 0), coalesce(sum(o.doubles), 0), coalesce(sum(o.chats), 0),
-         coalesce(sum(o.messages), 0), coalesce(sum(o.unread), 0), (SELECT count(*) FROM waiting WHERE large)
+  SELECT count(*), coalesce(sum(o.memories), 0), coalesce(sum(o.left_out), 0), coalesce(sum(o.doubles), 0), coalesce(sum(o.cut), 0),
+         coalesce(sum(o.chats), 0), coalesce(sum(o.messages), 0), coalesce(sum(o.unread), 0), (SELECT count(*) FROM waiting WHERE large)
     FROM next, LATERAL bring_over_one(next.id, next.login) o
 $$;
 

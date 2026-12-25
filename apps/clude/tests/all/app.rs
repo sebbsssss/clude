@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::world::{Answer, World};
+use crate::world::{Answer, Customer, World};
 
 fn cookie_of(answer: &Answer) -> String {
     answer.header("set-cookie").split(';').next().unwrap_or_default().to_owned()
@@ -119,13 +119,46 @@ async fn memories_can_be_added_found_changed_and_deleted_by_hand() {
     let versions = world.app(&ana, "GET", &format!("/memories/{id}/history"), None).await.ok();
     assert_eq!(versions["results"].as_array().unwrap().len(), 2);
 
-    assert_eq!(world.app(&ana, "DELETE", &format!("/memories/{id}"), None).await.ok(), json!({ "deleted": 1 }));
+    assert_eq!(world.app(&ana, "DELETE", &format!("/memories/{id}"), None).await.ok()["deleted"], 1);
     assert_eq!(world.app(&ana, "DELETE", &format!("/memories/{id}"), None).await.refused(404), "not_found");
     assert_eq!(world.app(&ana, "PATCH", "/memories/x", json!({ "memory": "a" })).await.refused(404), "not_found");
 
     let usage = world.app(&ana, "GET", "/usage", None).await.ok();
     // Two adds and one change. What did not exist cost nothing.
     assert_eq!((&usage["adds"]["used"], &usage["searches"]["used"]), (&json!(3), &json!(1)));
+}
+
+#[tokio::test]
+async fn a_note_deleted_by_mistake_comes_back_as_it_was() {
+    let world = World::new().await;
+    let (ana, eve) = (world.customer().await, world.customer().await);
+    // From somebody's program, about somebody else, with labels.
+    let body = json!({ "content": "Met Ben at the port", "summary": "Met Ben", "related_user": "ben", "tags": ["trip"] });
+    world.call("POST", "/api/cortex/store", &[("authorization", &format!("Bearer {}", ana.key))], Some(&body)).await.ok();
+    world.app(&ana, "POST", "/memories", json!({ "memory": "Has a dog", "event_date": "2024-02-01" })).await.ok();
+    world.sql(&ana, "UPDATE clude.memories SET created_at = '2025-01-01Z', updated_at = '2025-01-02Z', said_at = '2025-01-01Z' WHERE account_id = $1").await;
+    let all = "SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY memory), '[]') FROM clude.memories m WHERE account_id = $1";
+    let all = async || -> Value { world.app.db.one(all, clude::params![ana.account]).await.unwrap().get(0) };
+    let before = all().await;
+    // Also when there is no room for anything new.
+    world.set(&ana, "max_memories = 1").await;
+
+    for note in before.as_array().unwrap() {
+        let gone = world.app(&ana, "DELETE", &format!("/memories/{}", note["id"].as_str().unwrap()), None).await.ok();
+        assert_eq!(all().await.as_array().unwrap().len(), 1);
+        let undo = gone["undo"].as_str().unwrap().to_owned();
+        let bring_back = async |who: &Customer, undo: &str| world.app(who, "POST", "/memories/undo", json!({ "undo": undo })).await;
+        // Only what was deleted here, only by whoever deleted it, and only once.
+        assert_eq!(bring_back(&eve, &undo).await.refused(409), "too_late");
+        assert_eq!(bring_back(&ana, &undo.replace("Has", "Had").replace("Met", "Saw")).await.refused(409), "too_late");
+        assert_eq!(bring_back(&ana, "{}").await.refused(409), "too_late");
+        assert_eq!(bring_back(&ana, &undo).await.ok()["note"]["memory"], note["memory"]);
+        assert_eq!(all().await, before);
+        assert_eq!(bring_back(&ana, &undo).await.refused(409), "too_late");
+    }
+    let usage = world.app(&ana, "GET", "/usage", None).await.ok();
+    assert_eq!((&usage["adds"]["used"], &usage["memories"]["used"]), (&json!(2), &json!(2)));
+    assert_eq!(world.app(&eve, "GET", "/usage", None).await.ok()["memories"]["used"], 0);
 }
 
 #[tokio::test]

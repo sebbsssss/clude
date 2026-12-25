@@ -1,6 +1,8 @@
 //! Where memories live. Every call names the account first. The rules are in the database functions,
 //! see `migrations`.
 
+use std::{convert::Infallible, time::Duration};
+
 use jiff::{Timestamp, civil::Date};
 use serde_json::Value;
 use tokio_postgres::Row;
@@ -11,9 +13,6 @@ use crate::{
     db::{Db, DbError},
     params,
 };
-
-/// Every caller waits at most this long for its turn, plus time to write. Then the turn is free again.
-const TURN_SECONDS: i32 = 75;
 
 pub struct Store {
     pub db: Db,
@@ -40,13 +39,28 @@ impl From<DbError> for MemoryError {
 }
 
 impl Store {
-    pub async fn take_turn(&self, account: Uuid, who: &str, holder: Uuid) -> Result<bool, MemoryError> {
-        let row = self.db.one("SELECT clude.take_turn($1, $2, $3, $4)", params![account, who, holder, TURN_SECONDS]).await?;
-        Ok(row.get(0))
+    /// Our number in the line for one person, and whether it is our turn already. None when `most` are
+    /// standing there.
+    pub async fn get_in_line(&self, account: Uuid, who: &str, most: i32) -> Result<Option<(i64, bool)>, MemoryError> {
+        let row = self.db.row("SELECT number, first FROM clude.get_in_line($1, $2, $3)", params![account, who, most]).await?;
+        Ok(row.map(|row| (row.get(0), row.get(1))))
     }
 
-    pub async fn end_turn(&self, account: Uuid, who: &str, holder: Uuid) -> Result<(), MemoryError> {
-        self.db.rows("DELETE FROM clude.turns WHERE account_id = $1 AND who = $2 AND holder = $3", params![account, who, holder]).await?;
+    /// Whether it is our turn. None when we were silent for too long and have lost our place.
+    pub async fn still_in_line(&self, number: i64) -> Result<Option<bool>, MemoryError> {
+        Ok(self.db.one("SELECT clude.still_in_line($1)", params![number]).await?.get(0))
+    }
+
+    /// Gives a sign of life every few seconds, for as long as anybody waits for it.
+    pub async fn stay_in_line(&self, number: i64) -> Infallible {
+        loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let _ = self.still_in_line(number).await;
+        }
+    }
+
+    pub async fn leave_line(&self, number: i64) -> Result<(), MemoryError> {
+        self.db.rows("DELETE FROM clude.queue WHERE number = $1", params![number]).await?;
         Ok(())
     }
 
@@ -65,7 +79,8 @@ impl Store {
         Ok((rows.iter().map(|row| Known { id: row.get(0), memory: row.get(1), event_date: row.get(2) }).collect(), more))
     }
 
-    /// `changes` as described at `apply_changes` in the database script.
+    /// `changes` as described at `apply_changes` in the database script. `when` is since when the work is
+    /// under way and when it was said, None for now. The second value: how many had no room.
     pub async fn apply(
         &self,
         account: Uuid,
@@ -73,27 +88,29 @@ impl Store {
         changes: Vec<Value>,
         vectors: Vec<f32>,
         source: &str,
-        since: Timestamp,
-    ) -> Result<Vec<Applied>, MemoryError> {
+        when: Option<(Timestamp, Timestamp)>,
+    ) -> Result<(Vec<Applied>, usize), MemoryError> {
+        let (since, said) = when.unzip();
         let rows = self
             .db
             .rows(
-                "SELECT event, id, memory, previous_memory, event_date, previous_event_date
-                   FROM clude.apply_changes($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-                params![account, names.user, names.agent, names.app, names.run, Value::Array(changes), vectors, source, since],
+                "SELECT event, id, memory, previous_memory, event_date, previous_event_date, was
+                   FROM clude.apply_changes($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                params![account, names.user, names.agent, names.app, names.run, Value::Array(changes), vectors, source, since, said],
             )
             .await?;
-        Ok(rows
-            .iter()
-            .map(|row| Applied {
-                event: Event::named(row.get(0)),
-                id: row.get(1),
-                memory: row.get(2),
-                previous_memory: row.get(3),
-                event_date: row.get(4),
-                previous_event_date: row.get(5),
-            })
-            .collect())
+        let done = rows.iter().filter(|row| row.get::<_, &str>(0) != "FULL").map(|row| Applied {
+            event: Event::named(row.get(0)),
+            id: row.get(1),
+            memory: row.get(2),
+            previous_memory: row.get(3),
+            event_date: row.get(4),
+            previous_event_date: row.get(5),
+            was: row.get(6),
+        });
+        let done: Vec<Applied> = done.collect();
+        let left_out = rows.len() - done.len();
+        Ok((done, left_out))
     }
 
     pub async fn search(&self, account: Uuid, search: &Search<'_>, vector: Option<Vec<f32>>) -> Result<Vec<(Memory, f64)>, MemoryError> {
@@ -102,8 +119,8 @@ impl Store {
             .db
             .look_through(
                 account,
-                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, score
-                   FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, said_at, score
+                   FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                 params![
                     account,
                     names.user,
@@ -116,12 +133,13 @@ impl Store {
                     filter.types,
                     filter.tags,
                     filter.importance,
+                    filter.about_me,
                     *limit,
                     *min_score
                 ],
             )
             .await?;
-        Ok(rows.iter().map(|row| (memory(row), row.get(11))).collect())
+        Ok(rows.iter().map(|row| (memory(row), row.get(12))).collect())
     }
 
     pub async fn list(
@@ -136,8 +154,8 @@ impl Store {
             .db
             .look_through(
                 account,
-                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
-                   FROM clude.list_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, said_at
+                   FROM clude.list_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                 params![
                     account,
                     names.user,
@@ -148,6 +166,7 @@ impl Store {
                     filter.types,
                     filter.tags,
                     filter.importance,
+                    filter.about_me,
                     filter.since,
                     limit,
                     before.map(|b| b.created_at),
@@ -163,7 +182,7 @@ impl Store {
         let rows = self
             .db
             .rows(
-                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
+                "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, said_at
                    FROM clude.memories WHERE id = ANY ($2) AND account_id = $1 AND (user_id = $4) = $3",
                 params![account, ids, whose == Whose::Mine, ME],
             )
@@ -215,9 +234,10 @@ impl Store {
         Ok(row.get(0))
     }
 
-    /// Memories that have no vector yet, the oldest first.
+    /// Memories that have no vector yet, the newest first.
     pub async fn without_vector(&self, account: Uuid, max: i32) -> Result<Vec<(Uuid, String)>, MemoryError> {
-        let sql = "SELECT id, memory FROM clude.memories WHERE account_id = $1 AND embedding IS NULL ORDER BY created_at LIMIT $2::int";
+        let sql =
+            "SELECT id, memory FROM clude.memories WHERE account_id = $1 AND embedding IS NULL ORDER BY created_at DESC LIMIT $2::int";
         Ok(self.db.rows(sql, params![account, max]).await?.iter().map(|row| (row.get(0), row.get(1))).collect())
     }
 
@@ -226,9 +246,14 @@ impl Store {
         Ok(())
     }
 
-    pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<bool, MemoryError> {
-        let gone: i32 = self.db.one("SELECT clude.delete_memory($1, $2, $3)", params![account, whose == Whose::Mine, id]).await?.get(0);
-        Ok(gone > 0)
+    /// Returns what it takes to restore it, or nothing when there is no such memory.
+    pub async fn delete(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<String>, MemoryError> {
+        Ok(self.db.one("SELECT clude.delete_memory($1, $2, $3)", params![account, whose == Whose::Mine, id]).await?.get(0))
+    }
+
+    /// See `restore_memory` in the database script.
+    pub async fn restore(&self, account: Uuid, was: &str, vector: Option<Vec<f32>>, by_hand: bool) -> Result<Option<Uuid>, MemoryError> {
+        Ok(self.db.one("SELECT clude.restore_memory($1, $2, $3, $4)", params![account, was, vector, by_hand]).await?.get(0))
     }
 
     pub async fn wipe(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
@@ -267,5 +292,6 @@ fn memory(row: &Row) -> Memory {
         source: row.get(8),
         created_at: row.get(9),
         updated_at: row.get(10),
+        said_at: row.get(11),
     }
 }

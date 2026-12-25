@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use jiff::{
-    Timestamp,
+    SignedDuration, Timestamp,
     civil::{Date, DateTime},
     tz::TimeZone,
 };
@@ -27,8 +27,8 @@ pub struct Add {
     pub metadata: Option<Value>,
     pub infer: bool,
     pub instructions: Option<String>,
-    /// The day of the conversation where it took place.
-    pub day: Option<Date>,
+    /// The day of the conversation where it took place, and the moment, see `when`.
+    pub when: Option<(Date, Timestamp)>,
 }
 
 pub fn read_add(body: Value) -> Result<Add> {
@@ -38,7 +38,7 @@ pub fn read_add(body: Value) -> Result<Add> {
     let metadata = fields.metadata()?;
     let infer = fields.flag("infer")?.unwrap_or(true);
     let instructions = fields.text("instructions", 1_500)?;
-    let day = fields.take("timestamp", TIMESTAMP_RULE, day_of)?;
+    let when = fields.take("timestamp", TIMESTAMP_RULE, when)?;
     let conversation = read_messages(&messages)?;
     fields.done_for(&names)?;
 
@@ -52,7 +52,7 @@ pub fn read_add(body: Value) -> Result<Add> {
     if !infer && conversation.iter().any(|m| text::length(&m.content) > MAX_MEMORY) {
         return Err(ApiError::refused("With \"infer\": false every message becomes a memory, and a memory can have 8,000 characters"));
     }
-    Ok(Add { names, conversation, metadata, infer, instructions, day })
+    Ok(Add { names, conversation, metadata, infer, instructions, when })
 }
 
 /// A text, or a list of messages with `role` and `content`. Their extra fields are allowed and not used.
@@ -141,20 +141,28 @@ fn words_in(sent: &Value, role: Role, at: &str) -> Result<String> {
 
 const TIMESTAMP_RULE: &str = "must be a date such as \"2026-05-08T14:30:00+02:00\" or a number of seconds since 1970";
 
-/// The calendar day where the conversation took place: "2026-05-08T23:30:00-07:00" is the 8th.
-fn day_of(timestamp: Value) -> Option<Date> {
+/// The calendar day where the conversation took place: "2026-05-08T23:30:00-07:00" is the 8th. And the
+/// moment. Without a time zone that is the latest it can have been anywhere, so that a conversation is
+/// never taken for an older one than it is.
+fn when(timestamp: Value) -> Option<(Date, Timestamp)> {
     match timestamp {
         Value::String(text) => {
             let day = clean_date(text.get(..10))?;
-            let whole = text.len() == 10 || text.parse::<DateTime>().is_ok() || text.parse::<Timestamp>().is_ok();
-            whole.then_some(day)
+            if let Ok(moment) = text.parse::<Timestamp>() {
+                return Some((day, moment));
+            }
+            let local = if text.len() == 10 { day.tomorrow().ok()?.into() } else { text.parse::<DateTime>().ok()? };
+            // Where a day ends last, it is twelve hours earlier than in London.
+            let moment = local.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp() + SignedDuration::from_hours(12);
+            Some((day, moment))
         }
         Value::Number(number) => {
             // Seconds since 1970, or milliseconds when the number is too large for seconds.
             let number = number.as_f64()?;
-            let seconds = if number.abs() < 1e11 { number } else { number / 1000.0 };
-            let day = Timestamp::from_second(seconds.floor() as i64).ok()?.to_zoned_datetime(TimeZone::UTC).date();
-            (day.year() >= 1000).then_some(day)
+            let milliseconds = if number.abs() < 1e11 { number * 1000.0 } else { number };
+            let moment = Timestamp::from_millisecond(milliseconds.floor() as i64).ok()?;
+            let day = moment.to_zoned_datetime(TimeZone::UTC).date();
+            (day.year() >= 1000).then_some((day, moment))
         }
         _ => None,
     }
@@ -227,22 +235,24 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_day_where_the_conversation_took_place() {
-        let day = |timestamp: Value| {
-            read_add(json!({ "user_id": "mia", "messages": "Hi", "timestamp": timestamp })).ok().and_then(|a| a.day).map(|d| d.to_string())
+    fn finds_the_day_where_the_conversation_took_place_and_the_moment() {
+        let when = |timestamp: Value| {
+            read_add(json!({ "user_id": "mia", "messages": "Hi", "timestamp": timestamp })).ok().and_then(|add| add.when)
         };
-        for (timestamp, expected) in [
-            (json!("2026-05-08T23:30:00-07:00"), "2026-05-08"),
-            (json!("2026-05-08T23:30:00Z"), "2026-05-08"),
-            (json!("2026-05-08T23:30"), "2026-05-08"),
-            (json!("2026-05-08"), "2026-05-08"),
-            (json!(1_778_283_000), "2026-05-08"),
-            (json!(1_778_283_000_000_i64), "2026-05-08"),
+        for (timestamp, moment) in [
+            (json!("2026-05-08T23:30:00-07:00"), "2026-05-09T06:30:00Z"),
+            (json!("2026-05-08T23:30:00Z"), "2026-05-08T23:30:00Z"),
+            (json!("2026-05-08T23:30"), "2026-05-09T11:30:00Z"),
+            (json!("2026-05-08"), "2026-05-09T12:00:00Z"),
+            (json!(1_778_283_000), "2026-05-08T23:30:00Z"),
+            (json!(1_778_283_000.25), "2026-05-08T23:30:00.25Z"),
+            (json!(1_778_283_000_000_i64), "2026-05-08T23:30:00Z"),
         ] {
-            assert_eq!(day(timestamp).as_deref(), Some(expected));
+            let (day, at) = when(timestamp).unwrap();
+            assert_eq!((day.to_string(), at.to_string()), ("2026-05-08".into(), moment.into()));
         }
         for wrong in [json!("yesterday"), json!("2026-02-30"), json!("2026-05-08Tx"), json!(true), json!(1e300), json!("ü026-05-08")] {
-            assert_eq!(day(wrong), None);
+            assert_eq!(when(wrong), None);
         }
     }
 }

@@ -77,7 +77,7 @@ async fn account_of(app: &Shared, key: KeyHash) -> Result<Uuid> {
 async fn add(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Answer> {
     let add = read_add(body)?;
     let caller = open(&app, key, Kind::Add).await?;
-    let day = add.day.unwrap_or_else(|| calls::day_of(caller.opened_at));
+    let (day, said) = add.when.unwrap_or_else(|| (calls::day_of(caller.opened_at), caller.opened_at));
     let lesson = Lesson {
         names: add.names,
         conversation: add.conversation,
@@ -85,9 +85,17 @@ async fn add(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Resul
         metadata: add.metadata.unwrap_or_else(|| json!({})),
         source: "api".into(),
         since: caller.opened_at,
+        said: said.min(caller.opened_at),
     };
     let (caller, learned) = calls::learn(&app, caller, lesson).await;
-    Ok(Answer(caller, learned.map(results)))
+    let shown = learned.map(|calls::Learned { applied, left_out }| {
+        let mut answer = json!({ "results": applied });
+        if left_out > 0 {
+            answer["left_out"] = left_out.into();
+        }
+        Json(answer).into_response()
+    });
+    Ok(Answer(caller, shown))
 }
 
 #[derive(Serialize)]
@@ -192,9 +200,7 @@ async fn change(State(app): State<Shared>, key: KeyHash, Path(id): Path<String>,
 async fn delete_one(State(app): State<Shared>, key: KeyHash, Path(id): Path<String>) -> Result<Response> {
     let id = memory_id(&id)?;
     let account = account_of(&app, key).await?;
-    if !app.engine.delete(account, Whose::Theirs, id).await? {
-        return Err(no_such_memory());
-    }
+    app.engine.delete(account, Whose::Theirs, id).await?.ok_or_else(no_such_memory)?;
     Ok(Json(json!({ "deleted": 1 })).into_response())
 }
 

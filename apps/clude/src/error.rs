@@ -7,9 +7,12 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::{db::DbError, memory::MemoryError};
+use crate::{
+    db::DbError,
+    memory::{Applied, MemoryError},
+};
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -21,13 +24,15 @@ pub struct ApiError {
     pub retry_after: Option<u32>,
     /// The model has done its work and we have paid for it, so the call counts although it failed.
     pub counts: bool,
+    /// What was done before it failed, so that nobody is left guessing.
+    pub results: Option<Box<Value>>,
 }
 
 pub type Result<T, E = ApiError> = std::result::Result<T, E>;
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
-        Self { status, code, message: message.into(), retry_after: None, counts: false }
+        Self { status, code, message: message.into(), retry_after: None, counts: false, results: None }
     }
 
     /// The caller sent something we cannot use.
@@ -62,15 +67,24 @@ impl ApiError {
         self
     }
 
-    fn counted(mut self) -> Self {
+    pub fn counted(mut self) -> Self {
         self.counts = true;
         self
+    }
+
+    /// Part of it is done and stays done.
+    pub fn after(mut self, applied: &[Applied]) -> Self {
+        self.results = Some(Box::new(json!(applied)));
+        self.counted()
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({ "error": self.message, "code": self.code });
+        let mut body = json!({ "error": self.message, "code": self.code });
+        if let Some(results) = self.results {
+            body["results"] = *results;
+        }
         let mut response = (self.status, Json(body)).into_response();
         if let Some(seconds) = self.retry_after {
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(seconds));
@@ -93,6 +107,7 @@ impl From<MemoryError> for ApiError {
             MemoryError::Unavailable(_) => Self::unavailable("Clude cannot answer right now. Try again in a moment"),
             MemoryError::Busy(text) => Self::new(StatusCode::TOO_MANY_REQUESTS, "busy", text).retry_after(5),
             MemoryError::Declined => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "declined", error.to_string()).counted(),
+            MemoryError::Unreadable => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "unreadable", error.to_string()),
             MemoryError::TooLong(text) => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "too_long", text).counted(),
             MemoryError::StorageFull => storage_full().counted(),
             MemoryError::Duplicate => Self::new(StatusCode::CONFLICT, "duplicate", error.to_string()).counted(),

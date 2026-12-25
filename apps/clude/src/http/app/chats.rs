@@ -102,6 +102,7 @@ async fn open(State(app): State<Shared>, session: Session, Body(body): Body) -> 
         question: Some(text),
         files,
         again: None,
+        day: asked.now.date(),
     };
     answer(app, ask, asked.now).await
 }
@@ -119,6 +120,7 @@ async fn go_on(State(app): State<Shared>, session: Session, Path(id): Path<Strin
         question: Some(asked.text.unwrap_or_default()),
         files,
         again: None,
+        day: asked.now.date(),
     };
     answer(app, ask, asked.now).await
 }
@@ -138,6 +140,7 @@ async fn retry(State(app): State<Shared>, session: Session, Path(id): Path<Strin
         question: asked.text,
         files: Vec::new(),
         again: Some(question),
+        day: asked.now.date(),
     };
     answer(app, ask, asked.now).await
 }

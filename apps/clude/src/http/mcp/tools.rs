@@ -132,7 +132,7 @@ pub async fn call(app: &Shared, guest: &Guest, mut params: Map<String, Value>) -
 
 /// Only what a model can use. Every word here costs the person room in their conversation.
 fn shown(m: &Memory) -> Value {
-    let mut shown = json!({ "id": m.id, "memory": m.memory, "stored": calls::day_of(m.updated_at) });
+    let mut shown = json!({ "id": m.id, "memory": m.memory, "stored": calls::day_of(m.said_at) });
     if let Some(day) = m.event_date {
         shown["date"] = json!(day);
     }
@@ -143,12 +143,12 @@ async fn recall(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
     let query = fields.text("query", 2_000)?;
     let limit = fields.limit(10)?;
     fields.done()?;
-    let names = Names::me();
+    let (names, filter) = (Names::me(), Filter { about_me: true, ..Filter::default() });
     let found: Vec<Memory> = match &query {
-        None => app.engine.list(guest.account, &names, &Filter::default(), limit, None).await?,
+        None => app.engine.list(guest.account, &names, &filter, limit, None).await?,
         Some(query) => {
             let mut caller = app.accounts.open(guest.account, Kind::Search).await?;
-            let search = Search { names: &names, query, filter: Filter::default(), limit, min_score: 0.0 };
+            let search = Search { names: &names, query, filter, limit, min_score: 0.0 };
             let work = async { Ok(app.engine.search(guest.account, search).await?) };
             calls::counted(app, &mut caller, Kind::Search, work).await?.into_iter().map(|(memory, _)| memory).collect()
         }
@@ -173,13 +173,18 @@ async fn store(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value>
         metadata: json!({}),
         source: guest.app.clone(),
         since: caller.opened_at,
+        said: caller.opened_at,
     };
     let (_, learned) = calls::learn(app, caller, lesson).await;
-    let changes = learned?;
-    if changes.iter().all(|change| change.event == Event::None) {
+    let calls::Learned { applied, left_out } = learned?;
+    if left_out == 0 && applied.iter().all(|change| change.event == Event::None) {
         return Ok(json!({ "changes": [], "note": "Nothing was stored: this is known already, or it will not matter later" }));
     }
-    Ok(json!({ "changes": changes.iter().map(change).collect::<Vec<_>>() }))
+    let mut answer = json!({ "changes": applied.iter().map(change).collect::<Vec<_>>() });
+    if left_out > 0 {
+        answer["note"] = "Not everything was stored, because the storage of the user's plan is full".into();
+    }
+    Ok(answer)
 }
 
 fn change(c: &Applied) -> Value {
@@ -218,7 +223,7 @@ async fn forget(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
     let ids = Fields::needed("ids", ids, rule)?;
     fields.done()?;
     let deleted = try_join_all(ids.iter().map(async |id| match id.parse() {
-        Ok(id) => app.engine.delete(guest.account, Whose::Mine, id).await,
+        Ok(id) => Ok::<_, ApiError>(app.engine.delete(guest.account, Whose::Mine, id).await?.is_some()),
         Err(_) => Ok(false),
     }))
     .await?;

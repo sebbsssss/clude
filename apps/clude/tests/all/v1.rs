@@ -186,20 +186,28 @@ async fn pages_through_memories_and_people() {
 async fn stops_when_the_month_or_the_storage_is_used_up() {
     let world = World::new().await;
     let dev = world.customer().await;
-    world.set(&dev, "adds_per_month = 2, searches_per_month = 0, max_memories = 1").await;
+    world.set(&dev, "adds_per_month = 6, searches_per_month = 0, max_memories = 1").await;
+    let left = |answer: &Answer| answer.header("clude-monthly-remaining").to_owned();
 
     world.api(&dev, "POST", "/memories", say("I live in Berlin")).await.ok();
-    let full = world.api(&dev, "POST", "/memories", say("I like tea")).await;
-    assert_eq!(full.refused(402), "storage_full");
-    assert_eq!(full.header("clude-monthly-remaining"), "1", "a refused call is given back");
-    // Not known beforehand: one more fact than there is room for.
-    world.set(&dev, "max_memories = 2").await;
-    assert_eq!(world.api(&dev, "POST", "/memories", say("I like tea and I love jam")).await.refused(402), "storage_full");
-    assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), ["Lives in Berlin"], "all or nothing");
+    // Here everybody knows beforehand that there is no room.
+    let kept = json!({ "user_id": "mia", "infer": false, "messages": "Likes tea" });
+    let full = world.api(&dev, "POST", "/memories", kept).await;
+    assert_eq!((full.refused(402), left(&full)), ("storage_full".into(), "5".into()), "a refused call is given back");
 
+    // What is there can still be corrected and forgotten, and what has no room is counted.
+    let moved = world.api(&dev, "POST", "/memories", say("I moved to Porto and I like tea and I love jam")).await;
+    assert_eq!((events(&moved), &moved.ok()["left_out"]), (vec!["UPDATE".into()], &json!(2)));
+    let nothing = world.api(&dev, "POST", "/memories", say("I like tea")).await;
+    assert_eq!((nothing.refused(402), left(&nothing)), ("storage_full".into(), "3".into()), "it was read, so it counts");
+    let forgotten = world.api(&dev, "POST", "/memories", say("Please forget where I live")).await;
+    assert_eq!((events(&forgotten), forgotten.ok().get("left_out")), (vec!["DELETE".into()], None));
+    assert_eq!(events(&world.api(&dev, "POST", "/memories", say("I like tea")).await), ["ADD"]);
+    assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), ["Likes tea"]);
+
+    assert_eq!(left(&world.api(&dev, "POST", "/memories", say("Thanks!")).await), "0");
     let over = world.api(&dev, "POST", "/memories", say("I like tea")).await;
-    assert_eq!(over.refused(402), "monthly_limit_reached");
-    assert_eq!(over.header("clude-monthly-remaining"), "0");
+    assert_eq!((over.refused(402), left(&over)), ("monthly_limit_reached".into(), "0".into()));
     let search = world.api(&dev, "POST", "/memories/search", json!({ "user_id": "mia", "query": "tea" })).await;
     assert_eq!(search.refused(402), "monthly_limit_reached");
     assert!(search.json()["error"].as_str().unwrap().starts_with("All 0 searches of this month are used. They start again on 20"));
@@ -290,6 +298,131 @@ async fn what_was_deleted_meanwhile_does_not_come_back() {
     assert_eq!(events(&reading), [""; 0]);
     assert_eq!(wiping.ok()["deleted"], 0);
     assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_single_memory_deleted_meanwhile_does_not_come_back_either() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let kept = json!({ "user_id": "mia", "infer": false, "messages": "Lives in Lisbon" });
+    let id = world.api(&dev, "POST", "/memories", kept.clone()).await.ok()["results"][0]["id"].as_str().unwrap().to_owned();
+    let found = json!([
+        { "action": "add", "number": null, "memory": "Lives in Lisbon", "date": null },
+        { "action": "add", "number": null, "memory": "Has a dog", "date": null },
+    ]);
+    world.outside.plan(Planned::changes(found).after(Duration::from_millis(500)));
+    let reading = world.api(&dev, "POST", "/memories", say("I live in Lisbon and I have a dog"));
+    let deleting = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        world.api(&dev, "DELETE", &format!("/memories/{id}"), None).await.ok()
+    };
+    let (reading, _) = tokio::join!(reading, deleting);
+    assert_eq!(events(&reading), ["ADD"]);
+    assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), ["Has a dog"]);
+    // Said again, it is stored again.
+    assert_eq!(events(&world.api(&dev, "POST", "/memories", kept).await), ["ADD"]);
+}
+
+#[tokio::test]
+async fn what_was_said_later_stays_whatever_is_sent_afterwards() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let said = async |text: &str, at: &str| {
+        let body = json!({ "user_id": "mia", "messages": text, "timestamp": at });
+        events(&world.api(&dev, "POST", "/memories", body).await)
+    };
+    let known = async || {
+        let list = world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok();
+        let mut list: Vec<String> = texts(&list).into_iter().map(str::to_owned).collect();
+        list.sort();
+        list
+    };
+    assert_eq!(said("I live in Porto", "2026-03-01T10:00:00Z").await, ["ADD"]);
+    // An old conversation is sent after the newer one. What it says besides is news all the same.
+    assert_eq!(said("I live in Berlin and I have a dog", "2025-01-01T10:00:00Z").await, ["ADD"]);
+    assert_eq!(known().await, ["Has a dog", "Lives in Porto"]);
+    assert_eq!(said("Please forget where I live", "2026-02-20").await, [""; 0]);
+    // Two on the same day come in the order in which they are sent.
+    assert_eq!(said("I moved to Rome", "2026-03-02").await, ["UPDATE"]);
+    assert_eq!(said("I moved to Bern", "2026-03-02").await, ["UPDATE"]);
+    assert_eq!(said("I moved to Rome", "2026-03-01").await, [""; 0]);
+    assert_eq!(known().await, ["Has a dog", "Lives in Bern"]);
+    // Nobody can speak from the future, and then nobody could ever correct it.
+    assert_eq!(said("I moved to Oslo", "2126-01-01").await, ["UPDATE"]);
+    assert_eq!(events(&world.api(&dev, "POST", "/memories", say("I moved to Kyiv")).await), ["UPDATE"]);
+    assert_eq!(known().await, ["Has a dog", "Lives in Kyiv"]);
+}
+
+#[tokio::test]
+async fn the_same_sentence_again_adds_its_labels() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let keep = async |metadata: Value| {
+        let body = json!({ "user_id": "mia", "infer": false, "messages": "Ran a marathon", "metadata": metadata });
+        world.api(&dev, "POST", "/memories", body).await.ok()["results"][0].clone()
+    };
+    let first = keep(json!({ "tags": ["run", "city"], "shop": 1 })).await;
+    let again = keep(json!({ "tags": ["city", "2026"], "shop": 2, "from": "mail" })).await;
+    assert_eq!((&again["event"], &again["id"]), (&json!("NONE"), &first["id"]));
+    let memory = world.api(&dev, "GET", &format!("/memories/{}", first["id"].as_str().unwrap()), None).await.ok();
+    assert_eq!(memory["metadata"], json!({ "tags": ["run", "city", "2026"], "shop": 2, "from": "mail" }));
+}
+
+#[tokio::test]
+async fn says_what_is_done_when_the_rest_fails() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let notes: Vec<_> = (0..50).map(|i| json!({ "role": "user", "content": format!("Has a dog number {i}") })).collect();
+    world.api(&dev, "POST", "/memories", json!({ "user_id": "mia", "infer": false, "messages": notes })).await.ok();
+    // More is known than fits into one question, so the model is asked again whether there is more to forget.
+    world.outside.plan(Planned::changes(json!([{ "action": "forget", "number": 1, "memory": "", "date": null }])));
+    world.outside.plan(Planned::failed(400));
+    let answer = world.api(&dev, "POST", "/memories", say("Forget it")).await;
+    assert_eq!((answer.refused(422), answer.header("clude-monthly-remaining")), ("unreadable".into(), "1998"));
+    let done = answer.json()["results"].clone();
+    assert_eq!((done.as_array().unwrap().len(), &done[0]["event"], done[0].get("was")), (1, &json!("DELETE"), None));
+    assert_eq!(world.api(&dev, "GET", "/usage", None).await.ok()["memories"]["stored"], 49);
+
+    // When nothing was done, only the text is at fault, and nobody pays.
+    world.outside.plan(Planned::failed(400));
+    let answer = world.api(&dev, "POST", "/memories", say("I like tea")).await;
+    assert_eq!((answer.refused(422), answer.header("clude-monthly-remaining")), ("unreadable".into(), "1998"));
+    assert_eq!(answer.json().get("results"), None);
+}
+
+#[tokio::test]
+async fn the_line_goes_on_when_a_server_has_died_in_it() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let who = clude::secrets::fingerprint(&json!(["mia"]).to_string());
+    let stand = async |many: i32, seconds: f64| {
+        let sql = "INSERT INTO clude.queue (account_id, who, alive_until)
+                   SELECT $1, $2, now() + make_interval(secs => $3) FROM generate_series(1, $4)";
+        world.app.db.rows(sql, clude::params![dev.account, who, seconds, many]).await.unwrap();
+    };
+    stand(1, 1.0).await;
+    let begun = std::time::Instant::now();
+    assert_eq!(events(&world.api(&dev, "POST", "/memories", say("I live in Berlin")).await), ["ADD"]);
+    assert!(begun.elapsed() > Duration::from_millis(900), "{:?}", begun.elapsed());
+
+    stand(5, 30.0).await;
+    let busy = world.api(&dev, "POST", "/memories", say("I like tea")).await;
+    assert_eq!((busy.refused(429), busy.header("clude-monthly-remaining")), ("busy".into(), "1999"));
+    // Others do not stand in this line.
+    world.api(&dev, "POST", "/memories", json!({ "user_id": "ben", "messages": "I like tea" })).await.ok();
+    let left = "SELECT count(*) FROM clude.queue WHERE account_id = $1";
+    assert_eq!(world.app.db.one(left, clude::params![dev.account]).await.unwrap().get::<_, i64>(0), 5);
+}
+
+#[tokio::test]
+async fn ids_may_be_long_in_any_alphabet() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let four = |id: String| json!({ "user_id": id, "agent_id": id, "app_id": id, "run_id": id, "infer": false, "messages": "Hi" });
+    world.api(&dev, "POST", "/memories", four("記".repeat(200))).await.ok();
+    let refused = world.api(&dev, "POST", "/memories", four("😀".repeat(200))).await;
+    assert_eq!(refused.refused(400), "invalid_request");
+    assert!(refused.text.contains("600 bytes"), "{}", refused.text);
 }
 
 #[tokio::test]

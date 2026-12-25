@@ -8,7 +8,12 @@ use futures_util::future::try_join_all;
 use rand::RngExt;
 use tokio::time::{Instant, sleep};
 
-use crate::{chat::store::Job, db::DbError, http::Shared};
+use crate::{chat::store::Job, db::DbError, http::Shared, memory::MemoryError};
+
+/// A question is looked through for facts so often before that is given up, which is about two days.
+/// Everything else is tried longer.
+const LEARN_TRIES: i32 = 9;
+const OTHER_TRIES: i32 = 12;
 
 /// This many jobs are done at the same time, and no new one is begun after this time.
 const HANDS: usize = 4;
@@ -20,6 +25,32 @@ pub async fn round(app: &Shared) -> Result<(), DbError> {
     let end = Instant::now() + SHIFT;
     let (jobs, ()) = tokio::join!(try_join_all((0..HANDS).map(|_| work(app, end))), compare_plans(app, end));
     jobs.map(drop)
+}
+
+/// For the day when people are brought over from the Clude before this one: gives all their memories vectors
+/// and reads their old chats, until nothing is left that can be done now.
+pub async fn settle(app: &Shared) -> Result<(), String> {
+    let chat = app.chat.as_ref().ok_or("ANTHROPIC_API_KEY is missing")?;
+    // With a wrong setting of ours no old question could be read, and in the end all would be given up.
+    chat.engine.try_out().await.map_err(|error| format!("The services do not work yet: {error}"))?;
+    let failed = |error: DbError| error.to_string();
+    app.db.rows("UPDATE clude.jobs SET run_at = now(), attempts = 0 WHERE kind IN ('vectors', 'read')", &[]).await.map_err(failed)?;
+    loop {
+        let sql = "SELECT (SELECT count(*) FROM clude.memories WHERE embedding IS NULL), (SELECT count(*) FROM clude.unread),
+                          count(*) FILTER (WHERE clude.is_due(j)), count(*) FROM clude.jobs j WHERE kind IN ('vectors', 'read')";
+        let row = app.db.one(sql, &[]).await.map_err(failed)?;
+        let [memories, questions, now, all] = [0, 1, 2, 3].map(|place| row.get::<_, i64>(place));
+        tracing::info!(memories, questions, accounts = all, "still to do");
+        match (now, all) {
+            (0, 0) => return Ok(()),
+            (0, _) => {
+                return Err(format!("{all} accounts have to wait, see above. Run this again later, or let the server go on by itself"));
+            }
+            _ => {}
+        }
+        let end = Instant::now() + SHIFT;
+        try_join_all((0..HANDS * 2).map(|_| work(app, end))).await.map_err(failed)?;
+    }
 }
 
 /// For hosts that keep the program running.
@@ -56,29 +87,39 @@ enum End {
 }
 
 async fn do_it(app: &Shared, job: &Job) -> Result<End, DbError> {
-    let (done, tries) = match (&*job.kind, &app.chat, &app.privy) {
-        ("learn", Some(chat), _) => match job.about.parse() {
-            Ok(answer) => (chat.catch_up(answer).await.is_ok(), 5),
-            Err(_) => (false, 1),
-        },
-        ("delete_file", Some(chat), _) => (chat.delete_file(&job.about).await, 12),
+    let (done, tries) = match (&*job.kind, &app.chat, &app.privy, job.about.parse()) {
+        ("learn", Some(chat), _, Ok(answer)) => (chat.catch_up(answer, job.attempts >= LEARN_TRIES).await?, LEARN_TRIES),
+        ("delete_file", Some(chat), ..) => (chat.delete_file(&job.about).await, OTHER_TRIES),
         // Unless they came back in the meantime.
-        ("delete_login", _, Some(privy)) => (app.accounts.exists(&job.about).await? || privy.delete_login(&job.about).await, 12),
-        ("settle", Some(chat), _) => match job.about.parse() {
-            Ok(account) => match chat.settle(account).await {
-                Ok(true) => return Ok(End::GoesOn),
-                other => (other.is_ok(), 12),
-            },
-            Err(_) => (false, 1),
-        },
+        ("delete_login", _, Some(privy), _) => {
+            (app.accounts.exists(&job.about).await? || privy.delete_login(&job.about).await, OTHER_TRIES)
+        }
+        ("find_old", _, Some(privy), _) => {
+            let found = async { app.accounts.hand_over(&privy.wallets(&job.about).await?, &job.about).await };
+            (found.await.is_ok(), OTHER_TRIES)
+        }
+        // These two are never given up.
+        ("vectors", Some(chat), _, Ok(account)) => return Ok(piece_of(job, chat.fill_in_vectors(account).await)),
+        ("read", Some(chat), _, Ok(account)) => return Ok(piece_of(job, chat.read_old_chat(account).await)),
         // Perhaps this copy of the program only lacks a setting.
-        _ => (false, 12),
+        _ => (false, OTHER_TRIES),
     };
     if !done && job.attempts >= tries {
         tracing::error!(kind = job.kind, about = job.about, "a job was given up");
         return Ok(End::Done);
     }
     Ok(if done { End::Done } else { End::Later })
+}
+
+fn piece_of(job: &Job, done: Result<bool, MemoryError>) -> End {
+    match done {
+        Ok(true) => End::GoesOn,
+        Ok(false) => End::Done,
+        Err(error) => {
+            tracing::warn!(%error, kind = job.kind, account = job.about, "an account that was brought over has to wait");
+            End::Later
+        }
+    }
 }
 
 /// Every customer is looked at once a day. When the payment service does not answer, the next round goes on.

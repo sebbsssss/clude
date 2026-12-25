@@ -10,7 +10,7 @@ use super::{App, Shared, fields::with_commas};
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result, storage_full},
-    memory::{Applied, Lesson},
+    memory::{Applied, How, Lesson, Report},
     models::Spent,
 };
 
@@ -30,22 +30,36 @@ pub async fn counted<T>(app: &App, caller: &mut Caller, kind: Kind, work: impl F
     result
 }
 
+pub struct Learned {
+    pub applied: Vec<Applied>,
+    /// So many new memories had no room. What was corrected or forgotten is done all the same.
+    pub left_out: usize,
+}
+
 /// Learn from a conversation. The work goes on when the caller hangs up, because it is paid for already.
-pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Result<Vec<Applied>>) {
+pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Result<Learned>) {
     let (app, mut caller, before) = (app.clone(), caller.clone(), caller);
     let work = async move {
         let account = caller.account;
         let (full, period) = (caller.storage_is_full(), caller.clone());
         let result = counted(&app, &mut caller, Kind::Add, async {
-            if full {
+            // Otherwise there may be something to correct or to forget.
+            if full && matches!(lesson.how, How::Keep { .. }) {
                 return Err(storage_full());
             }
-            let mut spent = Spent::default();
-            let learned = app.engine.learn(account, &lesson, &mut spent).await;
-            if spent != Spent::default() && app.accounts.count_tokens(&period, spent).await.is_err() {
+            let mut report = Report::default();
+            let learned = app.engine.learn(account, &lesson, &mut report).await;
+            let Report { applied, left_out, spent } = report;
+            let read = spent != Spent::default();
+            if read && app.accounts.count_tokens(&period, spent).await.is_err() {
                 tracing::error!(%account, "what a lesson used could not be counted");
             }
-            Ok(learned?)
+            match learned {
+                Ok(()) if applied.is_empty() && left_out > 0 => Err(if read { storage_full().counted() } else { storage_full() }),
+                Ok(()) => Ok(Learned { applied, left_out }),
+                Err(error) if applied.is_empty() => Err(error.into()),
+                Err(error) => Err(ApiError::from(error).after(&applied)),
+            }
         })
         .await;
         (caller, result)

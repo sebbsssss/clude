@@ -4,7 +4,10 @@ use clude::upkeep;
 use serde_json::{Value, json};
 use tokio_postgres::NoTls;
 
-use crate::world::{Answer, Customer, World};
+use crate::{
+    stand_ins::Planned,
+    world::{Answer, Customer, World},
+};
 
 const ADA: &str = "did:privy:ada1";
 const WALLET: &str = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
@@ -33,10 +36,10 @@ impl World {
         self.app.db.one(sql, &[]).await.unwrap().get(0)
     }
 
-    /// The next people, and what was brought over with them: memories, left out, doubles, chats, messages, unread, too large.
-    async fn bring_over(&self, many: i32, largest: i32) -> (i64, [i64; 7]) {
-        let sql =
-            "SELECT people, ARRAY[memories, left_out, doubles, chats, messages, unread, too_large]::bigint[] FROM clude.bring_over($1, $2)";
+    /// The next people, and what was brought over with them: memories, left out, doubles, cut, chats, messages, unread, too large.
+    async fn bring_over(&self, many: i32, largest: i32) -> (i64, [i64; 8]) {
+        let sql = "SELECT people, ARRAY[memories, left_out, doubles, cut, chats, messages, unread, too_large]::bigint[]
+                     FROM clude.bring_over($1, $2)";
         let row = self.app.db.one(sql, clude::params![many, largest]).await.unwrap();
         (row.get(0), row.get::<_, Vec<i64>>(1).try_into().unwrap())
     }
@@ -98,8 +101,8 @@ async fn old_programs_find_everything_where_it_was() {
     assert_eq!(trip["stored"], true);
     let id = trip["memory_id"].as_i64().unwrap();
     assert!(id >= 10_000_000);
-    let twice = store(json!({ "content": "Met Ana at the port on Monday", "summary": "Again" })).await;
-    assert_eq!(twice, trip, "the same text is the same memory");
+    let twice = store(json!({ "content": "Met Ana at the port on Monday", "summary": "Again", "related_user": "ana" })).await;
+    assert_eq!(twice, trip, "the same text about the same person is the same memory");
     store(json!({ "content": "Deploy with make ship", "summary": "Deploying", "type": "procedural", "tags": ["work"], "importance": 0.3 }))
         .await;
     store(json!({ "content": "I am curious", "summary": "Curious", "type": "self_model", "importance": 0.4 })).await;
@@ -119,7 +122,7 @@ async fn old_programs_find_everything_where_it_was() {
     assert_eq!(
         met,
         json!({
-            "id": id, "type": "episodic", "memory_type": "episodic", "summary": "Met Ana", "content": "Met Ana at the port on Monday",
+            "id": id, "type": "episodic", "memory_type": "episodic", "summary": "Again", "content": "Met Ana at the port on Monday",
             "tags": ["trip", "people"], "concepts": ["travel"], "importance": 0.9, "decay_factor": 1, "access_count": 0,
             "emotional_valence": 0.4, "source": "my-agent", "source_id": "m-1", "related_user": "ana", "related_wallet": null,
             "metadata": { "where": "port" }
@@ -142,7 +145,7 @@ async fn old_programs_find_everything_where_it_was() {
     let short = call("POST", "/recall/summaries", json!({ "tags": ["trip"] })).await.ok();
     assert_eq!(
         (&short["count"], &short["summaries"][0]["summary"], &short["summaries"][0]["content"]),
-        (&json!(1), &json!("Met Ana"), &Value::Null)
+        (&json!(1), &json!("Again"), &Value::Null)
     );
 
     // By number, and only what is one's own.
@@ -200,28 +203,35 @@ async fn old_programs_find_everything_where_it_was() {
 #[tokio::test]
 async fn people_are_brought_over_with_all_they_have() {
     let world = World::before().await;
-    assert_eq!(world.bring_over(1, 20).await, (1, [4, 5, 1, 2, 5, 4, 1]));
-    assert_eq!(world.bring_over(50, 20).await, (4, [3, 0, 0, 0, 0, 0, 1]));
-    assert_eq!(world.bring_over(50, 20).await, (0, [0, 0, 0, 0, 0, 0, 1]), "nobody twice");
-    assert_eq!(world.bring_over(50, 100).await, (1, [25, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(world.bring_over(1, 20).await, (1, [5, 5, 1, 1, 2, 5, 4, 1]));
+    assert_eq!(world.bring_over(50, 20).await, (4, [3, 0, 0, 0, 0, 0, 0, 1]));
+    assert_eq!(world.bring_over(50, 20).await, (0, [0, 0, 0, 0, 0, 0, 0, 1]), "nobody twice");
+    assert_eq!(world.bring_over(50, 100).await, (1, [25, 0, 0, 0, 0, 0, 0, 0]));
     assert_eq!(world.how_many("SELECT count(*) FROM clude.accounts").await, 6);
 
-    // The same free account as everybody else has.
+    // The same free account as everybody else has. What they bring along takes nobody's room away.
     let ada = world.visitor(ADA, &old_key(1)).await;
     let new = world.customer().await;
     let plan = "SELECT to_jsonb(p) FROM (SELECT plan, adds_per_month, searches_per_month, max_memories, chat_budget FROM clude.accounts WHERE id = $1) p";
     let plan = async |who: &Customer| -> Value { world.app.db.one(plan, clude::params![who.account]).await.unwrap().get(0) };
-    assert_eq!(plan(&ada).await, plan(&new).await);
+    let mut hers = plan(&ada).await;
+    assert_eq!(hers["max_memories"], 10_005);
+    hers["max_memories"] = json!(10_000);
+    assert_eq!(hers, plan(&new).await);
 
     // Her key opens every door: the old API, the new one, and the one for apps.
     let stats = world.cortex(&ada.key, "GET", "/stats", None).await.ok();
-    assert_eq!((&stats["total"], &stats["oldestMemory"]), (&json!(4), &json!("2026-03-01T10:00:00+00:00")));
+    assert_eq!((&stats["total"], &stats["oldestMemory"]), (&json!(5), &json!("2026-03-01T10:00:00+00:00")));
     world.api(&ada, "POST", "/memories", json!({ "user_id": "ben", "messages": "Likes tea", "infer": false })).await.ok();
     let headers =
         [("authorization", &*format!("Bearer {}", ada.key)), ("content-type", "application/json"), ("accept", "application/json")];
     let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "recall_memories", "arguments": {} } });
     let answer = world.call("POST", "/mcp", &headers, Some(&ask)).await.ok();
-    assert!(answer["result"]["content"][0]["text"].as_str().unwrap().contains("Prefers short answers"), "{answer}");
+    let recalled: Value = serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let recalled = recalled["memories"].as_array().unwrap();
+    // Apps hear when it was said, and only what is about her.
+    assert_eq!(recalled.len(), 4, "{answer}");
+    assert_eq!((&recalled[3]["memory"], &recalled[3]["stored"]), (&json!("Prefers short answers"), &json!("2026-03-02")));
 
     // Everything about a memory is still there, under its old number.
     let old = world.cortex(&ada.key, "POST", "/hydrate", json!({ "ids": [101] })).await.ok();
@@ -238,12 +248,17 @@ async fn people_are_brought_over_with_all_they_have() {
     // And in the app.
     let mine = world.app(&ada, "GET", "/memories", None).await.ok();
     let list = texts(&mine, "results");
-    assert_eq!(list[1..], ["Works as a nurse", "Has a dog", "Prefers short answers"]);
+    assert_eq!(list[1..], ["Works as a nurse", "Has a dog", "Prefers short answers", "Prefers short answers"]);
     assert_eq!(list[0].chars().count(), 8_000);
-    assert_eq!((&mine["results"][3]["source"], &mine["results"][3]["created_at"]), (&json!("import"), &json!("2026-03-01T10:00:00Z")));
-    assert_eq!(mine["results"][1]["event_date"], "2026-02-20");
+    let oldest = &mine["results"][4];
+    assert_eq!(
+        (&oldest["source"], &oldest["created_at"], &oldest["about"]),
+        (&json!("import"), &json!("2026-03-01T10:00:00Z"), &json!("ada"))
+    );
+    assert_eq!(mine["results"][3]["about"], Value::Null);
+    assert_eq!((&mine["results"][1]["event_date"], &mine["results"][2]["event_date"]), (&json!("2026-02-20"), &Value::Null));
     let usage = world.app(&ada, "GET", "/usage", None).await.ok();
-    assert_eq!((&usage["memories"]["used"], &usage["memories"]["own"]), (&json!(5), &json!(4)));
+    assert_eq!((&usage["memories"]["used"], &usage["memories"]["own"]), (&json!(6), &json!(5)));
     let keys = world.app(&ada, "GET", "/keys", None).await.ok();
     let key = &keys["results"][0];
     assert_eq!(
@@ -257,12 +272,12 @@ async fn people_are_brought_over_with_all_they_have() {
     assert_eq!(texts(&chat, "messages"), ["I live in Berlin", "Nice! And do you like tea?", "I love it"]);
 
     // Then the server does the rest: vectors, and facts from what was said, each on its day.
-    assert_eq!(world.how_many("SELECT count(*) FROM clude.memories WHERE embedding IS NULL").await, 32);
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.memories WHERE embedding IS NULL").await, 33);
     upkeep::round(&world.app).await.unwrap();
     assert_eq!(world.how_many("SELECT count(*) FROM clude.memories WHERE embedding IS NULL").await, 0);
     assert_eq!(world.how_many("SELECT (SELECT count(*) FROM clude.unread) + (SELECT count(*) FROM clude.jobs)").await, 0);
     let mine = texts(&world.app(&ada, "GET", "/memories", None).await.ok(), "results");
-    assert_eq!(mine.len(), 8);
+    assert_eq!(mine.len(), 9);
     for fact in ["Has a cat", "Lives in Lisbon", "Is allergic to nuts"] {
         assert!(mine.iter().any(|it| it == fact), "{fact}: {mine:?}");
     }
@@ -286,6 +301,8 @@ async fn whoever_has_the_wallet_gets_the_account() {
     let bo = "SELECT login_id FROM clude.accounts WHERE id = (SELECT account_id FROM clude.old_accounts WHERE old_id = 2)";
     let bo = async || world.app.db.one(bo, &[]).await.unwrap().get::<_, String>(0);
     assert_eq!(bo().await, format!("wallet:{WALLET}"));
+    // It works with its key in the meantime.
+    assert_eq!(world.cortex(&old_key(2), "GET", "/stats", None).await.ok()["total"], 2);
     let made_up = world.how_many("SELECT count(*) FROM clude.accounts WHERE login_id LIKE 'key:%'").await;
     assert_eq!(made_up, 4, "ids that were made up, or nobody at all");
     let accounts = "SELECT count(*) FROM clude.accounts";
@@ -302,7 +319,7 @@ async fn whoever_has_the_wallet_gets_the_account() {
     assert_eq!(world.how_many(accounts).await, before + 1);
     assert_eq!(bo().await, format!("wallet:{WALLET}"));
 
-    // Privy cannot be asked: better no account than a second one.
+    // Privy cannot be asked right now, or not by us. Nobody has to wait outside for that.
     link("did:privy:bo", "solana", WALLET);
     let copy = async |change: &dyn Fn(&mut clude::config::Privy)| {
         let copy = World::with(|config| {
@@ -311,19 +328,26 @@ async fn whoever_has_the_wallet_gets_the_account() {
         });
         copy.await
     };
-    let cut_off = copy(&|privy| privy.api_url = "http://127.0.0.1:9".into()).await;
-    assert_eq!(cut_off.sign_in("did:privy:bo").await.refused(503), "unavailable");
-    assert_eq!(world.how_many(accounts).await, before + 1);
-    // With the wrong secret nobody would ever get in.
     let wrong = copy(&|privy| privy.secret = Some("wrong".into())).await;
     wrong.sign_in("did:privy:zoe").await.ok();
-    assert_eq!(world.how_many(accounts).await, before + 2);
-
-    world.sign_in("did:privy:bo").await.ok();
-    assert_eq!((bo().await, world.how_many(accounts).await), ("did:privy:bo".into(), before + 2));
+    let cut_off = copy(&|privy| privy.api_url = "http://127.0.0.1:9".into()).await;
+    cut_off.sign_in("did:privy:bo").await.ok();
+    assert_eq!((bo().await, world.how_many(accounts).await), (format!("wallet:{WALLET}"), before + 3));
+    // What he does until then is not lost, and what he said once more is not there twice.
     let who = world.visitor("did:privy:bo", &old_key(2)).await;
-    assert_eq!(texts(&world.app(&who, "GET", "/memories", None).await.ok(), "results"), ["Plays chess", "Speaks Dutch"]);
-    assert_eq!(world.cortex(&who.key, "GET", "/stats", None).await.ok()["total"], 2);
+    for note in ["Has a cat", "Speaks Dutch"] {
+        world.app(&who, "POST", "/memories", json!({ "memory": note })).await.ok();
+    }
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(world.how_many(accounts).await, before + 3, "its time has not come yet");
+    world.script("UPDATE clude.jobs SET run_at = now()").await;
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!((bo().await, world.how_many(accounts).await), ("did:privy:bo".into(), before + 2));
+    let mine = world.app(&who, "GET", "/memories", None).await.ok();
+    assert_eq!(texts(&mine, "results"), ["Speaks Dutch", "Has a cat", "Plays chess"]);
+    assert_eq!(world.cortex(&who.key, "GET", "/stats", None).await.ok()["total"], 3);
+    let counted = "SELECT memories_stored = 3 AND max_memories = 10001 FROM clude.accounts WHERE id = $1";
+    assert!(world.app.db.one(counted, clude::params![who.account]).await.unwrap().get::<_, bool>(0));
 
     // Nobody is waiting any more, so Privy is not asked again.
     let asked = world.outside.seen("privy-user").len();
@@ -364,12 +388,179 @@ async fn settling_waits_until_the_services_are_back() {
         config.database_url = world.app.config.database_url.clone();
         config.embedding.as_mut().unwrap().url = "http://127.0.0.1:9/nobody".into();
     });
-    upkeep::round(&cut_off.await.app).await.unwrap();
-    assert_eq!(world.how_many(missing).await, 4);
+    let cut_off = cut_off.await;
+    let refused = upkeep::settle(&cut_off.app).await.unwrap_err();
+    assert!(refused.starts_with("The services do not work yet"), "{refused}");
+    upkeep::round(&cut_off.app).await.unwrap();
+    assert_eq!(world.how_many(missing).await, 5);
+    assert_eq!(cut_off.outside.seen("claude").len(), 1, "old chats wait until what is known can be found");
     upkeep::round(&world.app).await.unwrap();
-    assert_eq!(world.how_many(missing).await, 4, "its time has not come yet");
-    let ada = world.visitor(ADA, &old_key(1)).await;
-    world.sql(&ada, "UPDATE clude.jobs SET run_at = now() WHERE about = $1::text").await;
-    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(world.how_many(missing).await, 5, "its time has not come yet");
+    // Before the site is opened, somebody waits for it.
+    upkeep::settle(&world.app).await.unwrap();
     assert_eq!((world.how_many(missing).await, world.how_many("SELECT count(*) FROM clude.unread").await), (0, 0));
+    upkeep::settle(&world.app).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_old_question_that_cannot_be_read_does_not_hold_up_the_others() {
+    let world = World::before().await;
+    world.bring_over(1, 20).await;
+    // After each failure comes a test question: is it this text, or is it us?
+    let (fails, nothing) = (|| Planned::failed(400), || Planned::changes(json!([])));
+    for planned in [fails(), nothing(), nothing(), nothing(), nothing(), fails(), nothing(), fails(), nothing()] {
+        world.outside.plan(planned);
+    }
+    upkeep::round(&world.app).await.unwrap();
+    let asked: String = world
+        .outside
+        .seen("claude")
+        .iter()
+        .map(Value::to_string)
+        .map(|it| {
+            if it.contains("I live in Berlin") {
+                'B'
+            } else if it.contains("I live in Lisbon.") {
+                '?'
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    assert_eq!(asked, "B?...B?B?", "three times, and in between the others");
+    assert_eq!(world.how_many("SELECT (SELECT count(*) FROM clude.unread) + (SELECT count(*) FROM clude.jobs)").await, 0);
+}
+
+#[tokio::test]
+async fn no_old_question_is_given_up_when_it_is_our_fault() {
+    let world = World::before().await;
+    world.bring_over(1, 20).await;
+    for _ in 0..2 {
+        world.outside.plan(Planned::failed(400));
+    }
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(world.outside.seen("claude").len(), 2);
+    let as_before = "SELECT count(*) FROM clude.unread WHERE tries = 0";
+    assert_eq!(world.how_many(as_before).await, 4);
+    world.outside.plan(Planned::failed(400));
+    let refused = upkeep::settle(&world.app).await.unwrap_err();
+    assert_eq!(refused, "The services do not work yet: The model could not read this conversation");
+    assert_eq!(world.how_many(as_before).await, 4);
+}
+
+#[tokio::test]
+async fn old_questions_wait_until_there_is_room() {
+    let world = World::before().await;
+    world.bring_over(1, 20).await;
+    let ada = world.visitor(ADA, &old_key(1)).await;
+    world.set(&ada, "max_memories = 5").await;
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.unread").await, 4);
+    let stuck = upkeep::settle(&world.app).await.unwrap_err();
+    assert!(stuck.starts_with("1 accounts have to wait"), "{stuck}");
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.unread").await, 4);
+    assert_eq!(world.outside.seen("claude").len(), 1, "only to try it out: nobody pays for reading what cannot be kept");
+    world.set(&ada, "max_memories = 100").await;
+    upkeep::settle(&world.app).await.unwrap();
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.unread").await, 0);
+}
+
+#[tokio::test]
+async fn two_keys_for_the_same_memories_open_the_same_account() {
+    let world = World::before().await;
+    let more = |owner: &str| {
+        format!(
+            "INSERT INTO public.agent_keys (api_key, agent_id, agent_name, is_active, owner_wallet, privy_did)
+             VALUES ('{}', 'agent-8', 'Ada''s second agent', true, '{owner}', NULL)",
+            old_key(8)
+        )
+    };
+    world.script(&more("ada-wallet")).await;
+    assert_eq!(world.bring_over(1, 20).await, (1, [5, 5, 1, 1, 2, 5, 4, 1]));
+    assert_eq!(world.bring_over(50, 20).await, (5, [3, 0, 0, 0, 0, 0, 0, 1]));
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.accounts").await, 5);
+    for key in [1, 8] {
+        assert_eq!(world.cortex(&old_key(key), "GET", "/stats", None).await.ok()["total"], 5);
+    }
+    let ada = world.visitor(ADA, &old_key(1)).await;
+    assert_eq!(world.app(&ada, "GET", "/keys", None).await.ok()["results"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn somebody_with_two_old_wallets_gets_both_accounts_as_one() {
+    let world = World::before().await;
+    // The second one is larger, has a chat, a note that is also in the first, and an old question.
+    let second = format!(
+        "INSERT INTO public.agent_keys (api_key, agent_id, agent_name, is_active, owner_wallet) VALUES ('{}', 'agent-8', 'Two', true, '{OTHER_WALLET}');
+         INSERT INTO public.memories (owner_wallet, created_at, memory_type, content, summary, source) VALUES
+           ('{OTHER_WALLET}', '2026-04-01Z', 'semantic', 'Speaks Dutch', 'x', 'my-agent'),
+           ('{OTHER_WALLET}', '2026-04-02Z', 'semantic', 'Rides a bike', 'x', 'my-agent'),
+           ('{OTHER_WALLET}', '2026-04-03Z', 'semantic', 'Collects stamps', 'x', 'my-agent'),
+           ('{OTHER_WALLET}', '2026-04-04Z', 'episodic', 'User said: I live in Bern', 'x', 'chat');
+         INSERT INTO public.chat_conversations (id, owner_wallet, title) VALUES ('00000000-0000-4000-8000-000000000005', '{OTHER_WALLET}', 'Bern');
+         INSERT INTO public.chat_messages (conversation_id, role, content) VALUES ('00000000-0000-4000-8000-000000000005', 'user', 'I live in Bern');",
+        old_key(8)
+    );
+    world.script(&second).await;
+    world.bring_over(50, 100).await;
+    let accounts = world.how_many("SELECT count(*) FROM clude.accounts").await;
+    for address in [WALLET, OTHER_WALLET] {
+        world.outside.privy.link("did:privy:bo", json!({ "type": "wallet", "chain_type": "solana", "address": address }));
+    }
+    world.sign_in("did:privy:bo").await.ok();
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.accounts").await, accounts - 1);
+    let bo = world.visitor("did:privy:bo", &old_key(2)).await;
+    let notes = async || texts(&world.app(&bo, "GET", "/memories", None).await.ok(), "results");
+    assert_eq!(notes().await, ["Collects stamps", "Rides a bike", "Speaks Dutch", "Plays chess"]);
+    assert_eq!(texts(&world.app(&bo, "GET", "/chats", None).await.ok(), "results"), ["Bern"]);
+    // Both keys work, and what was still to do is done.
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(notes().await[0], "Lives in Bern");
+    for key in [2, 8] {
+        assert_eq!(world.cortex(&old_key(key), "GET", "/stats", None).await.ok()["total"], 5);
+    }
+    let counted = "SELECT memories_stored = 5 AND max_memories = 10004 FROM clude.accounts WHERE id = $1";
+    assert!(world.app.db.one(counted, clude::params![bo.account]).await.unwrap().get::<_, bool>(0));
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.jobs").await, 0);
+}
+
+#[tokio::test]
+async fn what_is_about_different_people_stays_apart() {
+    let world = World::new().await;
+    let who = world.customer().await;
+    let store = async |text: &str, about: Value| {
+        let mut body = json!({ "content": text, "summary": text });
+        body.as_object_mut().unwrap().extend(about.as_object().unwrap().clone());
+        world.cortex(&who.key, "POST", "/store", body).await.ok()["memory_id"].as_i64().unwrap()
+    };
+    let recall = async |body: Value| {
+        let mut found = texts(&world.cortex(&who.key, "POST", "/recall", body).await.ok(), "memories");
+        found.sort();
+        found
+    };
+    // The same words about three people, and about the holder of the account.
+    let ana = store("Lives in Berlin", json!({ "related_user": "ana" })).await;
+    let ben = store("Lives in Berlin", json!({ "related_user": "ben" })).await;
+    let wallet = store("Lives in Berlin", json!({ "related_user": "ana", "related_wallet": OTHER_WALLET })).await;
+    let own = store("Lives in Berlin", json!({})).await;
+    assert_eq!([ana, ben, wallet, own].iter().collect::<std::collections::HashSet<_>>().len(), 4);
+    assert_eq!(store("Lives in Berlin", json!({ "related_user": " ana " })).await, ana);
+    assert_eq!(recall(json!({ "query": "Berlin" })).await.len(), 4);
+    assert_eq!(recall(json!({ "query": "Berlin", "related_user": "ana" })).await.len(), 2);
+
+    // What the holder says is about the holder.
+    let learn = async |text: &str| world.app(&who, "POST", "/memories/learn", json!({ "text": text })).await.ok()["results"].clone();
+    let moved = learn("I moved to Porto").await;
+    assert_eq!((moved.as_array().unwrap().len(), &moved[0]["event"]), (1, &json!("UPDATE")));
+    assert_eq!(recall(json!({ "query": "Where?" })).await, ["Lives in Berlin", "Lives in Berlin", "Lives in Berlin", "Lives in Porto"]);
+    assert_eq!(learn("Forget where I live").await.as_array().unwrap().len(), 1);
+    assert_eq!(recall(json!({ "query": "Where?", "related_user": "ben" })).await, ["Lives in Berlin"]);
+
+    // The page shows everything, and says whom it is about.
+    let page = world.app(&who, "GET", "/memories", None).await.ok();
+    let mut about: Vec<_> = page["results"].as_array().unwrap().iter().map(|it| it["about"].as_str().unwrap().to_owned()).collect();
+    about.sort();
+    assert_eq!(about, ["ana".to_owned(), format!("ana, {OTHER_WALLET}"), "ben".to_owned()]);
+    assert_eq!(world.app(&who, "GET", "/usage", None).await.ok()["memories"]["own"], 3);
+    assert_eq!(world.app(&who, "DELETE", "/memories", None).await.ok()["deleted"], 3);
 }

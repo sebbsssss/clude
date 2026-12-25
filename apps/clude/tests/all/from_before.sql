@@ -65,8 +65,9 @@ SELECT 'clk_' || lpad(to_hex(n), 48, '0'), 'agent-' || n, name, '2026-02-01', us
 INSERT INTO public.memories (id, owner_wallet, created_at, memory_type, content, summary, source, tags, concepts, importance, metadata, related_user)
 VALUES
   (101, 'ada-wallet', '2026-03-01 10:00Z', 'semantic', 'Prefers short answers', 'Short answers', 'my-agent', '{style}', '{writing}', 0.8, '{"a": 1}', 'ada'),
-  -- The same again.
-  (102, 'ada-wallet', '2026-03-02 10:00Z', 'episodic', ' Prefers short answers ', 'Again', 'my-agent', '{}', '{}', 0.5, '{}', NULL);
+  -- The same about the owner, and once more.
+  (102, 'ada-wallet', '2026-03-02 10:00Z', 'episodic', ' Prefers short answers ', 'Again', 'my-agent', '{}', '{}', 0.5, '{}', NULL),
+  (115, 'ada-wallet', '2026-03-02 11:00Z', 'episodic', 'Prefers short answers', 'And again', 'my-agent', '{}', '{}', 0.5, '{}', NULL);
 INSERT INTO public.memories (id, owner_wallet, created_at, memory_type, content, summary, source)
 VALUES
   (103, 'ada-wallet', '2026-03-03 10:00Z', 'episodic', 'Has a dog', 'Dog', 'mcp:claude'),
@@ -87,6 +88,8 @@ UPDATE public.memories SET encrypted = true WHERE id = 108;
 UPDATE public.memories SET invalid_at = '2026-03-07' WHERE id = 109;
 UPDATE public.memories SET superseded_by = 'another' WHERE id = 110;
 UPDATE public.memories SET event_date = '2026-02-20 12:00Z' WHERE id = 104;
+-- No calendar goes that far.
+UPDATE public.memories SET event_date = '12026-02-20 12:00Z' WHERE id = 103;
 INSERT INTO public.memories (id, owner_wallet, memory_type, content, summary, source)
 SELECT 600 + n, 'large', 'episodic', 'Note ' || n, 'Note', 'my-agent' FROM generate_series(1, 25) n;
 

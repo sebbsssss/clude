@@ -148,7 +148,7 @@ impl Fields {
     /// Whose memory a call is about. `finish` makes sure that somebody is named.
     pub fn names(&mut self) -> Result<Names> {
         let mut name = |field: &str| {
-            let rule = "must be a text of 1 to 200 characters without a space at the start or end";
+            let rule = "must be a text of 1 to 200 characters (600 bytes) without a space at the start or end";
             let read = |value: Value| {
                 let id = match value {
                     Value::String(text) => text,
@@ -156,7 +156,8 @@ impl Fields {
                     Value::Number(number) if number.is_i64() || number.is_u64() => number.to_string(),
                     _ => return None,
                 };
-                let fine = !id.is_empty() && text::length(&id) <= 200 && id.trim() == id && !id.contains('\0');
+                // In the database there is only so much room for the names of a memory together.
+                let fine = !id.is_empty() && text::length(&id) <= 200 && id.len() <= 600 && id.trim() == id && !id.contains('\0');
                 fine.then_some(id)
             };
             Ok::<_, ApiError>(self.take(field, rule, read)?.unwrap_or_default())

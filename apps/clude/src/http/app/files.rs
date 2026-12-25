@@ -9,6 +9,8 @@ use axum::{
     routing::{delete, get, post},
 };
 
+use tracing::Instrument;
+
 use super::{gone, id_in};
 use crate::{
     accounts::Session,
@@ -39,8 +41,10 @@ async fn attach(State(app): State<Shared>, session: Session, RawQuery(query): Ra
     let largest = app.config.largest_file();
     let too_large = format!("This file is too large. {} MB are the most", largest / 1_000_000);
     let bytes = bytes_of(request, largest, too_large).await?;
-    let file = super::chats::chat(&app)?.attach(session.account, name.as_deref().unwrap_or("File"), bytes).await?;
-    Ok(Json(file))
+    let (chat, name) = (super::chats::chat(&app)?, name.unwrap_or_else(|| "File".into()));
+    // Goes on when the page is closed. Otherwise a file could be left at the provider, and nobody knows.
+    let work = tokio::spawn(async move { chat.attach(session.account, &name, bytes).await }.in_current_span());
+    Ok(Json(work.await.map_err(|_| ApiError::internal())??))
 }
 
 /// Taken off again before the message was sent.

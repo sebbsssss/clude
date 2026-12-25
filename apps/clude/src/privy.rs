@@ -115,8 +115,12 @@ impl Privy {
     }
 
     /// The Solana wallets this person has proven to be theirs.
-    pub async fn wallets(&self, login_id: &str) -> reqwest::Result<Vec<String>> {
-        let person: Person = self.about(Method::GET, login_id).send().await?.error_for_status()?.json().await?;
+    pub async fn wallets(&self, login_id: &str) -> Result<Vec<String>> {
+        let person = async { self.about(Method::GET, login_id).send().await?.error_for_status()?.json::<Person>().await };
+        let person = person.await.map_err(|error| {
+            tracing::warn!(error = %error.without_url(), "Privy does not tell us which wallets somebody has");
+            ApiError::unavailable("Privy did not answer")
+        })?;
         let solana = person.linked_accounts.into_iter().filter(|it| it.kind == "wallet" && it.chain_type.as_deref() == Some("solana"));
         Ok(solana.filter_map(|it| it.address).collect())
     }

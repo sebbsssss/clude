@@ -1,5 +1,5 @@
 //! `clude` starts the server. `clude migrate` brings the database up to date and stops. `clude stripe-setup`
-//! creates the paid plans at Stripe.
+//! creates the paid plans at Stripe. `clude settle` finishes what bring-over.sql has begun.
 
 use std::{
     io::{ErrorKind, IsTerminal},
@@ -17,7 +17,7 @@ use clude::{
 use tokio::{net::TcpListener, signal};
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "Usage: clude [serve | migrate | stripe-setup]";
+const USAGE: &str = "Usage: clude [serve | migrate | stripe-setup | settle]";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -40,6 +40,7 @@ async fn run(command: Option<&str>) -> Result<(), String> {
             migrate(&Db::new(&config.database_url, config.database_ca.as_deref(), 1)?).await
         }
         Some("stripe-setup") => set_up_stripe().await,
+        Some("settle") => upkeep::settle(&App::new(config()?)?).await,
         Some(_) => Err(USAGE.into()),
     }
 }

@@ -12,16 +12,13 @@ use anthropic::{
 use jiff::ZonedDateTime;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
-use uuid::Uuid;
 
-use super::{Chat, Event, Listener, State, Turn, kind_of, marks::Marks, request::request};
+use super::{Chat, Event, Listener, OFTEN, State, Turn, kind_of, marks::Marks, request::request};
 use crate::{
     memory::{Memory, Role, text},
     models::{Model, Spent},
 };
 
-/// So often is put down what is written so far, and looked whether the person wants to read on.
-const OFTEN: Duration = Duration::from_millis(1_200);
 /// No answer takes longer.
 const PATIENCE: Duration = Duration::from_secs(12 * 60);
 /// Claude has to begin within this time, and to say something at least this often after that.
@@ -33,6 +30,8 @@ const TOKENS_PER_SECOND: f64 = 50.0;
 #[derive(Default)]
 struct Draft {
     text: String,
+    /// Claude has got the question, which costs something from then on.
+    asked: bool,
     /// What was read for it, and since when it is written. Known once Claude has begun.
     begun: Option<(Spent, Instant)>,
 }
@@ -93,10 +92,10 @@ impl Chat {
             written = timeout(PATIENCE, self.compose(turn, model, now, &draft, listener)) => {
                 written.unwrap_or_else(|_| Written::broken(State::Failed, model, Some("The answer took too long")))
             }
-            () = self.watch(turn.answer, &draft) => Written::broken(State::Stopped, model, None),
+            () = self.watch(turn, model, &draft) => Written::broken(State::Stopped, model, None),
         };
         let draft = draft.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let spent = written.spent.unwrap_or_else(|| estimate(&written.model, &draft));
+        let spent = written.spent.unwrap_or_else(|| estimate(turn, &written.model, &draft));
         let recalled = Value::Array(written.recalled);
 
         // It is written and paid for, so do not give up on it easily.
@@ -122,11 +121,14 @@ impl Chat {
 
     /// Puts down what is written so far, again and again. Returns when nobody wants to read on: the
     /// person has stopped it or deleted the chat.
-    async fn watch(&self, answer: Uuid, draft: &Mutex<Draft>) {
+    async fn watch(&self, turn: &Turn, model: &Model, draft: &Mutex<Draft>) {
         loop {
             sleep(OFTEN).await;
-            let text = draft.lock().unwrap_or_else(PoisonError::into_inner).text.clone();
-            match self.store.save(answer, text).await {
+            let (text, spent) = {
+                let draft = draft.lock().unwrap_or_else(PoisonError::into_inner);
+                (draft.text.clone(), estimate(turn, model.id, &draft))
+            };
+            match self.store.save(turn.answer, text, spent).await {
                 Ok(Some(State::Writing)) => {}
                 Ok(_) => return,
                 Err(error) => tracing::warn!(%error, "an answer could not be saved on the way"),
@@ -163,7 +165,11 @@ impl Chat {
                 Err(problem) => problem,
             };
             tracing::warn!(kind = ?problem.kind, error = problem.text, "Claude did not answer");
-            let nothing_yet = draft.lock().unwrap_or_else(PoisonError::into_inner).text.is_empty();
+            let nothing_yet = {
+                let mut draft = draft.lock().unwrap_or_else(PoisonError::into_inner);
+                draft.asked = false;
+                draft.text.is_empty()
+            };
             let refused = matches!(problem.kind, Some(ApiErrorKind::BadRequest | ApiErrorKind::NotFound));
             if nothing_yet && with_files && refused {
                 // Perhaps one of the files is gone. The rest can be answered all the same.
@@ -190,6 +196,7 @@ impl Chat {
                 let _ = listener.send(Event::Text { text: piece });
             }
         };
+        draft.lock().unwrap_or_else(PoisonError::into_inner).asked = true;
         let call = self.claude.beta().messages().create_stream(params).timeout(SILENCE).read_timeout(SILENCE).accumulate();
         let mut stream = call.await?;
         let mut marks = Marks::default();
@@ -230,9 +237,11 @@ fn judge(answer: &BetaMessage, model: &Model, draft: &Mutex<Draft>) -> Written {
     Written { state, model: answer.model.as_ref().to_owned(), recalled: Vec::new(), without_memory: false, problem, spent }
 }
 
-/// What an answer has cost that broke off. Thinking is not shown, so the time counts too.
-fn estimate(model: &str, draft: &Draft) -> Spent {
-    let Some((read, since)) = draft.begun else { return Spent::default() };
+/// What an answer has cost that broke off, or is not done yet. Thinking is not shown, so the time counts too.
+fn estimate(turn: &Turn, model: &str, draft: &Draft) -> Spent {
+    let Some((read, since)) = draft.begun else {
+        return if draft.asked { Spent { cost: turn.asking, ..Spent::default() } } else { Spent::default() };
+    };
     let tokens = (draft.text.len() as f64 / 3.0).max(since.elapsed().as_secs_f64() * TOKENS_PER_SECOND);
     let mut spent = read;
     spent.add(Spent::of(model, 0, 0, 0, tokens as i64));

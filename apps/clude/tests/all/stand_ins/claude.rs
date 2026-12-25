@@ -65,6 +65,8 @@ fn last_text(request: &Value) -> &str {
 pub enum Step {
     /// Do not even begin: this status, with this kind of error.
     Refuse(u16, &'static str),
+    /// Only begin after this time. Until then nobody knows what the question costs.
+    Hesitate(Duration),
     Say(String),
     Wait(Duration),
     /// An error in the middle of the answer.
@@ -85,8 +87,10 @@ async fn chat(own: StandIns, request: Value) -> Response {
     let steps = own.next_speech().unwrap_or_else(|| {
         sleepy(&reply(&request), own.typing()).into_iter().chain([Step::Wait(own.typing()), Step::Stop("end_turn")]).collect()
     });
-    if let Some(Step::Refuse(status, kind)) = steps.first() {
-        return error(*status, kind);
+    match steps.first() {
+        Some(Step::Refuse(status, kind)) => return error(*status, kind),
+        Some(Step::Hesitate(time)) => sleep(*time).await,
+        _ => {}
     }
 
     let (sender, events) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
@@ -127,7 +131,7 @@ async fn chat(own: StandIns, request: Value) -> Response {
                 }
                 Step::HangUp => return,
                 Step::Stop(reason) => ended = reason,
-                Step::Refuse(..) => {}
+                Step::Refuse(..) | Step::Hesitate(_) => {}
             }
         }
         send(json!({ "type": "content_block_stop", "index": 1 }));

@@ -96,6 +96,10 @@ CREATE TABLE usage (
 -- an agent knows itself. The account holder's own memory has user_id = ' me', with a space in front.
 -- Ids that come in through the API never begin with a space, so no developer's user can be called
 -- that and get to see it.
+--
+-- What is in the account holder's own memory but about somebody else (only programs written for the
+-- Clude before this one store that, see src/http/cortex.rs) has that somebody in run_id. So it is never
+-- mixed up with what is known about the account holder.
 CREATE TABLE memories (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -108,6 +112,9 @@ CREATE TABLE memories (
   metadata   jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(metadata) = 'object'),
   -- Which door it came through: "chat", "api", "import", "you" or the name of a connected app.
   source     text NOT NULL DEFAULT '',
+  -- When the person said it. That can be long before it was stored, for example when old chats are read.
+  -- What was said earlier never changes what was said later, see `apply_changes`.
+  said_at    timestamptz NOT NULL DEFAULT now(),
   embedding  halfvec(1024),
   -- For finding exact words. Of a long text only the start, because every search reads all of them.
   words      tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(memory, 1000))) STORED,
@@ -146,23 +153,30 @@ CREATE TABLE memory_numbers (
 );
 
 -- Whose turn it is to change one person's memories. "I moved to Lisbon" followed a second later by
--- "no, Porto" must be read in that order, also when the two reach different copies of the server.
-CREATE TABLE turns (
-  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  who        text NOT NULL,
-  holder     uuid NOT NULL,
-  until      timestamptz NOT NULL,
-  PRIMARY KEY (account_id, who)
+-- "no, Porto" must be read in that order, also when the two reach different copies of the server. So
+-- everybody takes a number, and the lowest one has the turn. Whoever stands in the line gives a sign of
+-- life every few seconds. When a server dies, the next one goes on soon after.
+CREATE TABLE queue (
+  number      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  account_id  uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  -- The fingerprint of the names, because these can be long.
+  who         text NOT NULL,
+  alive_until timestamptz NOT NULL
 );
+CREATE INDEX queue_who ON queue (account_id, who, number);
 
--- "Delete everything about X", remembered for a while. A conversation that was handed in before must
--- not bring any of it back when it is done being read.
+-- What somebody has deleted, remembered for a few days. A conversation that was handed in before must not
+-- bring any of it back when it is done being read, and that can be late when a service is down.
 CREATE TABLE wipes (
   account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   user_id    text NOT NULL,
   agent_id   text NOT NULL,
   app_id     text NOT NULL,
   run_id     text NOT NULL,
+  -- The fingerprint of the one memory that was deleted, or empty: everything under these names.
+  memory     text NOT NULL DEFAULT '',
+  -- The fingerprint of all that `delete_memory` has returned, so that exactly this can be restored.
+  whole      text,
   at         timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX wipes_account ON wipes (account_id, at);
@@ -191,13 +205,17 @@ CREATE TABLE messages (
   -- declined: the model did not want to answer. failed: something broke.
   state         text NOT NULL DEFAULT 'done'
                 CHECK (state IN ('done', 'writing', 'stopped', 'cut', 'declined', 'failed')),
-  -- While an answer is written, its server says every second or two that it is still at it.
+  -- While an answer is written, its server says every second or two that it is still at it. Empty when
+  -- the answer has ended.
   alive_at      timestamptz,
   -- How many characters the person had seen when they stopped it.
   stopped_after integer,
   -- What this answer took from the memory and what was learned from the question, as it was at that moment.
   recalled      jsonb NOT NULL DEFAULT '[]',
   learned       jsonb NOT NULL DEFAULT '[]',
+  -- How learning from the question before went. later: not yet, it is tried again. full: there was no
+  -- room for all of it. failed: it was given up.
+  lesson        text NOT NULL DEFAULT 'done' CHECK (lesson IN ('done', 'later', 'full', 'failed')),
   model         text NOT NULL DEFAULT '',
   -- Millionths of a dollar.
   cost          bigint NOT NULL DEFAULT 0,
@@ -205,6 +223,20 @@ CREATE TABLE messages (
   UNIQUE (chat_id, position)
 );
 CREATE INDEX messages_writing ON messages (chat_id) WHERE state = 'writing';
+CREATE INDEX messages_with_notes ON messages (chat_id) WHERE recalled <> '[]' OR learned <> '[]';
+
+-- What is set aside for an answer while it is written, in millionths of a dollar. Its server keeps saying
+-- what it has cost so far. When that one falls silent, the rest is given back, see `let_go`. An answer can
+-- be deleted before it has ended, and is paid for all the same.
+CREATE TABLE held (
+  answer_id    uuid PRIMARY KEY,
+  account_id   uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  period_start timestamptz NOT NULL,
+  amount       bigint NOT NULL,
+  cost         bigint NOT NULL DEFAULT 0,
+  alive_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX held_account ON held (account_id);
 
 -- Attachments. The content is kept by the model provider, here is what is needed to show it again.
 CREATE TABLE files (
@@ -226,6 +258,14 @@ CREATE TABLE files (
 CREATE INDEX files_message ON files (message_id);
 CREATE INDEX files_account ON files (account_id, created_at);
 
+-- How many files somebody has handed in on a day, also those that are gone again.
+CREATE TABLE uploads (
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  day        date NOT NULL,
+  files      integer NOT NULL,
+  PRIMARY KEY (account_id, day)
+);
+
 -- What people have said in chats that were brought over from the Clude before this one (see
 -- bring-over.sql), as long as nobody has looked for facts in it.
 CREATE TABLE unread (
@@ -236,15 +276,18 @@ CREATE TABLE unread (
   said_at    timestamptz NOT NULL,
   -- The answer they had got before, because "yes, the second one" means nothing without it.
   before     text NOT NULL,
-  question   text NOT NULL
+  question   text NOT NULL,
+  -- So often the model could not read it.
+  tries      integer NOT NULL DEFAULT 0
 );
 CREATE INDEX unread_account ON unread (account_id, id);
 CREATE INDEX unread_chat ON unread (chat_id);
 
 -- Work that must not get lost when a server stops: 'learn' from the question before an answer,
--- 'delete_file' at the provider, 'delete_login' at the sign-in service, 'settle' an account that was
--- brought over. `about` is the id of the answer, the file, the login or the account. Whoever takes a
--- job puts it off for a while; when they do not finish it, its time comes again.
+-- 'delete_file' at the provider, 'delete_login' at the sign-in service. And for accounts that were brought
+-- over: give their memories 'vectors', 'read' their old chats, and 'find_old' ones that belong to a login.
+-- `about` is the id of the answer, the file, the login or the account. Whoever takes a job puts it off for
+-- a while; when they do not finish it, its time comes again.
 CREATE TABLE jobs (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind       text NOT NULL,
@@ -253,6 +296,9 @@ CREATE TABLE jobs (
   -- Somebody is working on it, until then at the latest.
   busy_until timestamptz,
   attempts   integer NOT NULL DEFAULT 0,
+  -- For 'learn': when the question was asked, and which day that was where the person is.
+  said_at    timestamptz,
+  day        date,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (kind, about)
 );
@@ -506,22 +552,38 @@ $$;
 
 -- ── Changing memories ───────────────────────────────────────────────────────────────────────────
 
--- Take the turn for one person, for at most p_seconds. false: somebody else has it.
-CREATE FUNCTION take_turn(p_account uuid, p_who text, p_holder uuid, p_seconds integer) RETURNS boolean
+-- Take a number in the line for one person. `first`: it is our turn already. Nothing comes back when
+-- p_most are standing there.
+CREATE FUNCTION get_in_line(p_account uuid, p_who text, p_most integer) RETURNS TABLE (number bigint, first boolean)
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  v_before integer;
+  v_number bigint;
+BEGIN
+  -- One at a time, so that whoever comes later also gets the higher number.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_account || ' ' || p_who, 0));
+  DELETE FROM queue q WHERE q.account_id = p_account AND q.who = p_who AND q.alive_until < clock_timestamp();
+  SELECT count(*) INTO v_before FROM queue q WHERE q.account_id = p_account AND q.who = p_who;
+  IF v_before >= p_most THEN RETURN; END IF;
+  INSERT INTO queue AS q (account_id, who, alive_until) VALUES (p_account, p_who, clock_timestamp() + interval '12 seconds')
+    RETURNING q.number INTO v_number;
+  RETURN QUERY SELECT v_number, v_before = 0;
+END
+$$;
+
+-- A sign of life from somebody in the line. Returns whether it is their turn, or nothing when they were
+-- taken for dead.
+CREATE FUNCTION still_in_line(p_number bigint) RETURNS boolean
 LANGUAGE sql SET search_path = clude AS $$
-  WITH taken AS (
-    INSERT INTO turns AS t (account_id, who, holder, until)
-      VALUES (p_account, p_who, p_holder, now() + make_interval(secs => p_seconds))
-    ON CONFLICT (account_id, who) DO UPDATE SET holder = excluded.holder, until = excluded.until
-      WHERE t.until < now() OR t.holder = excluded.holder
-    RETURNING 1
-  )
-  SELECT EXISTS (SELECT 1 FROM taken)
+  UPDATE queue SET alive_until = now() + interval '12 seconds' WHERE number = p_number AND alive_until < now() + interval '9 seconds';
+  SELECT NOT EXISTS (SELECT 1 FROM queue o WHERE o.account_id = q.account_id AND o.who = q.who AND o.number < q.number AND o.alive_until > now())
+    FROM queue q WHERE q.number = p_number
 $$;
 
 -- What an add compares a new conversation with, and may change. With a person given that is everything
 -- about this person, narrowed down by the other names given. Without a person every name has to match,
--- because two runs may well be two different visitors.
+-- because two runs may well be two different visitors. The same holds for the account holder's own
+-- memory, where a run is somebody else.
 -- Up to p_max memories: the newest, or the ones closest to the given vectors (all their numbers in one
 -- row, p_near). `more` tells the caller that there are more than p_max.
 CREATE FUNCTION known(
@@ -533,9 +595,9 @@ SET search_path = clude, public, extensions
 SET plan_cache_mode = force_custom_plan -- the best plan depends on which names are given
 AS $$
 DECLARE
-  v_any_agent boolean := p_user <> '' AND p_agent = '';
-  v_any_app   boolean := p_user <> '' AND p_app = '';
-  v_any_run   boolean := p_user <> '' AND p_run = '';
+  v_any_agent boolean := p_user NOT IN ('', ' me') AND p_agent = '';
+  v_any_app   boolean := p_user NOT IN ('', ' me') AND p_app = '';
+  v_any_run   boolean := p_user NOT IN ('', ' me') AND p_run = '';
   v_more      boolean;
 BEGIN
   SELECT count(*) > p_max INTO v_more FROM (
@@ -581,21 +643,61 @@ BEGIN
 END
 $$;
 
+-- The labels of a memory whose text was stored once more. Lists like tags are put together, everything
+-- else is as in the newer ones.
+CREATE FUNCTION merged(p_old jsonb, p_new jsonb) RETURNS jsonb
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN p_new <@ p_old OR octet_length(it::text) > 16384 THEN p_old ELSE it END FROM (
+    SELECT p_old || coalesce(jsonb_object_agg(n.key, CASE
+             WHEN jsonb_typeof(n.value) = 'array' AND jsonb_typeof(p_old->n.key) = 'array'
+             THEN (p_old->n.key) || (SELECT coalesce(jsonb_agg(e), '[]') FROM jsonb_array_elements(n.value) e WHERE NOT (p_old->n.key) @> e)
+             ELSE n.value END), '{}') AS it
+      FROM jsonb_each(p_new) n
+  ) t
+$$;
+
+-- What it takes to bring a deleted memory back as it was. Its vector can be made anew.
+CREATE FUNCTION was(m memories) RETURNS text
+LANGUAGE sql STABLE AS $$ SELECT (to_jsonb(m) - '{account_id,words,embedding}'::text[])::text $$;
+
+-- An answer in the chat keeps the notes it is based on, and what was learned from its question. A note
+-- that is deleted goes from there, too. p_memories null: all of them.
+CREATE FUNCTION forget_in_chats(p_account uuid, p_memories uuid[]) RETURNS void
+LANGUAGE sql SET search_path = clude AS $$
+  UPDATE messages m SET
+         recalled = (SELECT coalesce(jsonb_agg(e ORDER BY n), '[]') FROM jsonb_array_elements(m.recalled) WITH ORDINALITY t(e, n)
+                      WHERE NOT coalesce((e->>'id')::uuid = ANY (p_memories), true)),
+         learned  = (SELECT coalesce(jsonb_agg(e ORDER BY n), '[]') FROM jsonb_array_elements(m.learned) WITH ORDINALITY t(e, n)
+                      WHERE NOT coalesce((e->>'id')::uuid = ANY (p_memories), true))
+    FROM chats c
+   WHERE c.account_id = p_account AND m.chat_id = c.id AND (m.recalled <> '[]' OR m.learned <> '[]')
+     AND EXISTS (SELECT 1 FROM jsonb_array_elements(m.recalled || m.learned) e
+                  WHERE coalesce((e->>'id')::uuid = ANY (p_memories), true))
+$$;
+
 -- Apply a list of changes to one person's memory, all or nothing.
---   {"op":"add",     "memory", "event_date", "metadata", "vector": which of p_vectors, from 0}
---   {"op":"replace", "id", "seen", …same}   "seen" is the text the decision was based on
---   {"op":"forget",  "id"}
+--   {"op": "add",     "memory", "event_date", "metadata", "vector": which of p_vectors, from 0}
+--   {"op": "replace", "id", "seen", …same}   "seen" is the text the decision was based on
+--   {"op": "forget",  "id", "seen"}          the person wants it forgotten
+--   {"op": "undo",    "id", "seen", …same}   take back an add, or a replace: then with the text from before
 -- Only what `known` shows under the same names can be replaced or forgotten. A replace whose target
 -- has changed or gone since it was read is stored as a new memory instead, so nothing is ever
--- overwritten blindly. Nothing happens when everything about the person was deleted after p_since.
+-- overwritten blindly. And nothing that was said after p_said is changed at all: a lesson can be late,
+-- because old chats are read or a service did not answer the first time.
+-- And what somebody has deleted since p_since, when the lesson began, does not come back. Without these
+-- two it is about something that is said and done right now.
+--
+-- What is returned says what has become of each change: ADD, UPDATE, DELETE (with `was` for
+-- `restore_memory`), NONE (it was there already) or FULL (there is no room for it).
 CREATE FUNCTION apply_changes(
   p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_changes jsonb, p_vectors real[],
-  p_source text, p_since timestamptz
+  p_source text, p_since timestamptz, p_said timestamptz
 )
-RETURNS TABLE (event text, id uuid, memory text, previous_memory text, event_date date, previous_event_date date)
+RETURNS TABLE (event text, id uuid, memory text, previous_memory text, event_date date, previous_event_date date, was text)
 LANGUAGE plpgsql SET search_path = clude, public, extensions AS $$
 DECLARE
   c        jsonb;
+  v_exact  boolean := p_user IN ('', ' me'); -- as in `known`
   v_op     text;
   v_text   text;
   v_date   date;
@@ -608,15 +710,18 @@ DECLARE
   v_stored integer;
   v_max    integer;
   v_delta  integer := 0;
+  v_gone   uuid[] := '{}';
   v_now    timestamptz;
 BEGIN
+  p_since := coalesce(p_since, now());
+  p_said := coalesce(p_said, now());
   -- One writer at a time per customer: keeps the stored count exact and the checks below honest.
   SELECT a.memories_stored, a.max_memories INTO v_stored, v_max
     FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'unknown account'; END IF;
 
   IF EXISTS (SELECT 1 FROM wipes w
-              WHERE w.account_id = p_account AND w.at >= p_since AND w.user_id = p_user
+              WHERE w.account_id = p_account AND w.at >= p_since AND w.user_id = p_user AND w.memory = ''
                 AND (w.agent_id = '' OR w.agent_id = p_agent) AND (w.app_id = '' OR w.app_id = p_app)
                 AND (w.run_id = '' OR w.run_id = p_run)) THEN
     RETURN;
@@ -631,70 +736,86 @@ BEGIN
     v_place  := (c->>'vector')::integer;
     v_vector := CASE WHEN v_place IS NOT NULL THEN p_vectors[v_place * 1024 + 1 : (v_place + 1) * 1024]::halfvec(1024) END;
     v_target := NULL;
+    IF v_op NOT IN ('add', 'replace', 'forget', 'undo') THEN RAISE EXCEPTION 'unknown op %', v_op; END IF;
 
-    IF v_op IN ('replace', 'forget') THEN
+    IF v_op <> 'add' THEN
       SELECT m.* INTO v_target FROM memories m
        WHERE m.id = (c->>'id')::uuid AND m.account_id = p_account AND m.user_id = p_user
-         AND (m.agent_id = p_agent OR (p_user <> '' AND p_agent = ''))
-         AND (m.app_id = p_app OR (p_user <> '' AND p_app = ''))
-         AND (m.run_id = p_run OR (p_user <> '' AND p_run = ''));
+         AND (m.agent_id = p_agent OR (NOT v_exact AND p_agent = ''))
+         AND (m.app_id = p_app OR (NOT v_exact AND p_app = ''))
+         AND (m.run_id = p_run OR (NOT v_exact AND p_run = ''));
+      CONTINUE WHEN v_target.said_at > p_said OR (v_op <> 'replace' AND v_target.memory IS DISTINCT FROM c->>'seen');
     END IF;
 
-    IF v_op = 'forget' THEN
-      IF v_target.id IS NOT NULL THEN
-        DELETE FROM memories m WHERE m.id = v_target.id;
-        v_delta := v_delta - 1;
-        RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date;
+    IF v_op = 'forget' OR (v_op = 'undo' AND v_text IS NULL) THEN
+      DELETE FROM memories m WHERE m.id = v_target.id;
+      v_delta := v_delta - 1;
+      v_gone := v_gone || v_target.id;
+      RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, was(v_target);
+      IF v_op = 'undo' THEN
+        INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory)
+          VALUES (p_account, v_target.user_id, v_target.agent_id, v_target.app_id, v_target.run_id, md5(v_target.memory));
+      ELSIF p_user = ' me' THEN
+        -- That also holds for what they said before, when nobody has read it yet.
+        DELETE FROM unread u WHERE u.account_id = p_account AND u.said_at <= p_said;
       END IF;
       CONTINUE;
     END IF;
 
-    IF v_op = 'replace' AND v_target.id IS NOT NULL AND v_target.memory = c->>'seen' THEN
+    CONTINUE WHEN EXISTS (
+      SELECT 1 FROM wipes w WHERE w.account_id = p_account AND w.at >= p_since AND w.user_id = p_user AND w.memory = md5(v_text));
+
+    IF v_op <> 'add' AND v_target.memory = c->>'seen' THEN
       -- The new sentence may already be there as its own memory: then only the outdated one goes.
-      SELECT m.id INTO v_twin FROM memories m
+      UPDATE memories m SET said_at = GREATEST(m.said_at, p_said)
        WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = v_target.agent_id
          AND m.app_id = v_target.app_id AND m.run_id = v_target.run_id
-         AND md5(m.memory) = md5(v_text) AND m.id <> v_target.id;
+         AND md5(m.memory) = md5(v_text) AND m.id <> v_target.id
+       RETURNING m.id INTO v_twin;
       IF v_twin IS NOT NULL THEN
         DELETE FROM memories m WHERE m.id = v_target.id;
         v_delta := v_delta - 1;
-        RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date;
+        v_gone := v_gone || v_target.id;
+        RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, was(v_target);
         CONTINUE;
       END IF;
       UPDATE memories m
          SET memory = v_text, event_date = v_date, metadata = m.metadata || v_meta, embedding = v_vector,
-             updated_at = v_now
+             said_at = p_said, updated_at = v_now
        WHERE m.id = v_target.id;
       IF v_text <> v_target.memory THEN
         INSERT INTO memory_history (memory_id, old_memory, new_memory) VALUES (v_target.id, v_target.memory, v_text);
       END IF;
-      RETURN QUERY SELECT 'UPDATE'::text, v_target.id, v_text, v_target.memory, v_date, v_target.event_date;
+      RETURN QUERY SELECT 'UPDATE'::text, v_target.id, v_text, v_target.memory, v_date, v_target.event_date, NULL::text;
       CONTINUE;
     END IF;
 
-    IF v_op NOT IN ('add', 'replace') THEN RAISE EXCEPTION 'unknown op %', v_op; END IF;
+    -- The same sentence once more. It may come with labels or a day it did not have yet.
+    RETURN QUERY UPDATE memories m
+         SET metadata = merged(m.metadata, v_meta), event_date = coalesce(m.event_date, v_date), said_at = GREATEST(m.said_at, p_said)
+       WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
+         AND m.run_id = p_run AND md5(m.memory) = md5(v_text)
+       RETURNING 'NONE'::text, m.id, m.memory, NULL::text, m.event_date, NULL::date, NULL::text;
+    CONTINUE WHEN FOUND;
 
-    v_new := NULL;
-    INSERT INTO memories AS m
-        (account_id, user_id, agent_id, app_id, run_id, memory, event_date, metadata, source, embedding, created_at, updated_at)
-      VALUES (p_account, p_user, p_agent, p_app, p_run, v_text, v_date, v_meta, p_source, v_vector, v_now, v_now)
-      ON CONFLICT DO NOTHING RETURNING m.id INTO v_new;
-    IF v_new IS NOT NULL THEN
-      v_delta := v_delta + 1;
-      IF v_stored + v_delta > v_max THEN
-        RAISE EXCEPTION 'storage_full' USING ERRCODE = 'P0001';
-      END IF;
-      RETURN QUERY SELECT 'ADD'::text, v_new, v_text, NULL::text, v_date, NULL::date;
-    ELSE
-      RETURN QUERY SELECT 'NONE'::text, m.id, m.memory, NULL::text, m.event_date, NULL::date FROM memories m
-        WHERE m.account_id = p_account AND m.user_id = p_user AND m.agent_id = p_agent AND m.app_id = p_app
-          AND m.run_id = p_run AND md5(m.memory) = md5(v_text);
+    IF v_stored + v_delta >= v_max THEN
+      RETURN QUERY SELECT 'FULL'::text, NULL::uuid, v_text, NULL::text, v_date, NULL::date, NULL::text;
+      CONTINUE;
     END IF;
+    INSERT INTO memories AS m
+        (account_id, user_id, agent_id, app_id, run_id, memory, event_date, metadata, source, said_at, embedding, created_at, updated_at)
+      VALUES (p_account, p_user, p_agent, p_app, p_run, v_text, v_date, v_meta, p_source, p_said, v_vector, v_now, v_now)
+      RETURNING m.id INTO v_new;
+    v_delta := v_delta + 1;
+    RETURN QUERY SELECT 'ADD'::text, v_new, v_text, NULL::text, v_date, NULL::date, NULL::text;
   END LOOP;
 
   IF v_delta <> 0 THEN
     UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored + v_delta), updated_at = now()
      WHERE a.id = p_account;
+  END IF;
+  IF p_user = ' me' AND v_gone <> '{}' THEN
+    PERFORM forget_in_chats(p_account, v_gone);
   END IF;
 END
 $$;
@@ -709,13 +830,14 @@ LANGUAGE plpgsql SET search_path = clude, public, extensions AS $$
 DECLARE
   v_old text;
 BEGIN
-  SELECT m.memory INTO v_old FROM memories m
-   WHERE m.id = p_id AND m.account_id = p_account AND (m.user_id = ' me') = p_mine FOR UPDATE;
+  PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE; -- as everybody who writes, see `apply_changes`
+  SELECT m.memory INTO v_old FROM memories m WHERE m.id = p_id AND m.account_id = p_account AND (m.user_id = ' me') = p_mine;
   IF NOT FOUND THEN RETURN false; END IF;
   UPDATE memories m
      SET memory     = coalesce(p_memory, m.memory),
          embedding  = CASE WHEN p_memory IS NULL OR p_memory = m.memory THEN m.embedding ELSE p_embedding::halfvec(1024) END,
          metadata   = coalesce(p_metadata, m.metadata),
+         said_at    = CASE WHEN p_memory IS NULL THEN m.said_at ELSE now() END,
          updated_at = now()
    WHERE m.id = p_id;
   IF p_memory IS NOT NULL AND p_memory <> v_old THEN
@@ -725,19 +847,59 @@ BEGIN
 END
 $$;
 
--- Delete one memory. Returns how many went.
-CREATE FUNCTION delete_memory(p_account uuid, p_mine boolean, p_id uuid) RETURNS integer
+-- Delete one memory by hand. Returns what it takes to restore it, or nothing when there is no such memory.
+CREATE FUNCTION delete_memory(p_account uuid, p_mine boolean, p_id uuid) RETURNS text
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
-  v_gone integer;
+  v_gone memories%ROWTYPE;
+  v_was  text;
 BEGIN
   PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
-  DELETE FROM memories m WHERE m.id = p_id AND m.account_id = p_account AND (m.user_id = ' me') = p_mine;
-  GET DIAGNOSTICS v_gone = ROW_COUNT;
-  IF v_gone > 0 THEN
-    UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored - v_gone), updated_at = now() WHERE a.id = p_account;
+  DELETE FROM memories m WHERE m.id = p_id AND m.account_id = p_account AND (m.user_id = ' me') = p_mine
+    RETURNING m.* INTO v_gone;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored - 1), updated_at = now() WHERE a.id = p_account;
+  v_was := (to_jsonb(v_gone) - '{account_id,words}'::text[])::text; -- with its vector, so that nobody has to be asked for it
+  INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory, whole)
+    VALUES (p_account, v_gone.user_id, v_gone.agent_id, v_gone.app_id, v_gone.run_id, md5(v_gone.memory), md5(v_was));
+  IF p_mine THEN
+    PERFORM forget_in_chats(p_account, ARRAY[p_id]);
+    -- The same thing may stand in an old chat that nobody has read yet.
+    DELETE FROM unread u WHERE u.account_id = p_account;
   END IF;
-  RETURN v_gone;
+  RETURN v_was;
+END
+$$;
+
+-- Bring back a memory that was deleted by mistake, as it was. That also works when there is no room any
+-- more, but not without end. Returns its id.
+-- p_by_hand: p_was comes from somebody's browser. So it has to be exactly what `delete_memory` returned
+-- a while ago, otherwise nothing happens and nothing is returned.
+CREATE FUNCTION restore_memory(p_account uuid, p_was text, p_vector real[], p_by_hand boolean) RETURNS uuid
+LANGUAGE plpgsql SET search_path = clude, public, extensions AS $$
+DECLARE
+  v_account accounts%ROWTYPE;
+  v_was     memories%ROWTYPE;
+  v_there   uuid;
+BEGIN
+  SELECT a.* INTO v_account FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
+  IF p_by_hand THEN
+    DELETE FROM wipes w WHERE w.account_id = p_account AND w.whole = md5(p_was);
+    IF NOT FOUND THEN RETURN NULL; END IF;
+  END IF;
+  v_was := jsonb_populate_record(NULL::memories, p_was::jsonb);
+  SELECT m.id INTO v_there FROM memories m
+   WHERE m.account_id = p_account AND m.user_id = v_was.user_id AND m.agent_id = v_was.agent_id AND m.app_id = v_was.app_id
+     AND m.run_id = v_was.run_id AND md5(m.memory) = md5(v_was.memory);
+  IF FOUND THEN RETURN v_there; END IF;
+  IF v_account.memories_stored >= v_account.max_memories + 100 THEN RAISE EXCEPTION 'storage_full'; END IF;
+  IF EXISTS (SELECT 1 FROM memories m WHERE m.id = v_was.id) THEN v_was.id := gen_random_uuid(); END IF;
+  INSERT INTO memories
+      (id, account_id, user_id, agent_id, app_id, run_id, memory, event_date, metadata, source, said_at, embedding, created_at, updated_at)
+    VALUES (v_was.id, p_account, v_was.user_id, v_was.agent_id, v_was.app_id, v_was.run_id, v_was.memory, v_was.event_date, v_was.metadata,
+            v_was.source, v_was.said_at, coalesce(p_vector::halfvec(1024), v_was.embedding), v_was.created_at, v_was.updated_at);
+  UPDATE accounts a SET memories_stored = a.memories_stored + 1, updated_at = now() WHERE a.id = p_account;
+  RETURN v_was.id;
 END
 $$;
 
@@ -752,7 +914,6 @@ BEGIN
     RAISE EXCEPTION 'nothing named to delete';
   END IF;
   PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
-  DELETE FROM wipes w WHERE w.account_id = p_account AND w.at < now() - interval '1 day';
   INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id) VALUES (p_account, p_user, p_agent, p_app, p_run);
   DELETE FROM memories m
    WHERE m.account_id = p_account AND m.user_id = p_user
@@ -763,6 +924,7 @@ BEGIN
     UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored - v_gone), updated_at = now() WHERE a.id = p_account;
   END IF;
   IF p_user = ' me' AND p_agent = '' AND p_app = '' AND p_run = '' THEN
+    PERFORM forget_in_chats(p_account, NULL);
     DELETE FROM unread u WHERE u.account_id = p_account;
   END IF;
   RETURN v_gone;
@@ -803,17 +965,17 @@ LANGUAGE sql IMMUTABLE AS $$
      AND (p_importance IS NULL OR clude.importance_of(p_has->'importance') >= p_importance)
 $$;
 
--- The memories that best answer p_query. The score runs from 0 to 1: closeness in meaning, lifted
+-- The memories that best answer p_query. p_about_me: as in `list_memories`. The score runs from 0 to 1: closeness in meaning, lifted
 -- when the memory contains the question's own rare words (names, order numbers), which vectors are
 -- bad at. Words this person's memories do not know at all are left out of the word score.
 -- Measured with 10,000 memories of one person: about 25 ms.
 CREATE FUNCTION search_memories(
   p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_query text, p_embedding real[],
-  p_metadata jsonb, p_types text[], p_tags text[], p_importance float8, p_limit integer, p_min_score float8
+  p_metadata jsonb, p_types text[], p_tags text[], p_importance float8, p_about_me boolean, p_limit integer, p_min_score float8
 )
 RETURNS TABLE (
   id uuid, memory text, user_id text, agent_id text, app_id text, run_id text, event_date date,
-  metadata jsonb, source text, created_at timestamptz, updated_at timestamptz, score float8
+  metadata jsonb, source text, created_at timestamptz, updated_at timestamptz, said_at timestamptz, score float8
 )
 LANGUAGE plpgsql STABLE
 SET search_path = clude, public, extensions
@@ -836,7 +998,8 @@ BEGIN
       FROM memories m
      WHERE m.account_id = p_account AND m.user_id = p_user
        AND (p_agent = '' OR m.agent_id = p_agent) AND (p_app = '' OR m.app_id = p_app)
-       AND (p_run = '' OR m.run_id = p_run) AND wanted(m.metadata, p_metadata, p_types, p_tags, p_importance)
+       AND (p_run = '' OR m.run_id = p_run) AND (NOT p_about_me OR m.run_id = '')
+       AND wanted(m.metadata, p_metadata, p_types, p_tags, p_importance)
      -- Hardly anybody has this many. The limit keeps one search from holding up the database.
      ORDER BY m.created_at DESC, m.id DESC LIMIT 20000
   ), mixes AS MATERIALIZED ( -- the same words are often found together: count each mix once
@@ -853,7 +1016,7 @@ BEGIN
      ORDER BY 2 DESC LIMIT p_limit + 20
   )
   SELECT m.id, m.memory, m.user_id, m.agent_id, m.app_id, m.run_id, m.event_date, m.metadata, m.source,
-         m.created_at, m.updated_at, b.score
+         m.created_at, m.updated_at, m.said_at, b.score
     FROM best b JOIN memories m ON m.id = b.id
    WHERE b.score > 0 AND b.score >= p_min_score
    ORDER BY b.score DESC, m.updated_at DESC, m.id
@@ -862,14 +1025,15 @@ END
 $$;
 
 -- One page of memories, newest first. p_before + p_before_id continue after the last one seen.
+-- p_about_me: in the account holder's own memory, only what is about the account holder.
 CREATE FUNCTION list_memories(
   p_account uuid, p_user text, p_agent text, p_app text, p_run text,
-  p_metadata jsonb, p_types text[], p_tags text[], p_importance float8, p_since timestamptz,
+  p_metadata jsonb, p_types text[], p_tags text[], p_importance float8, p_about_me boolean, p_since timestamptz,
   p_limit integer, p_before timestamptz, p_before_id uuid
 )
 RETURNS TABLE (
   id uuid, memory text, user_id text, agent_id text, app_id text, run_id text, event_date date,
-  metadata jsonb, source text, created_at timestamptz, updated_at timestamptz
+  metadata jsonb, source text, created_at timestamptz, updated_at timestamptz, said_at timestamptz
 )
 LANGUAGE plpgsql STABLE
 SET search_path = clude
@@ -878,11 +1042,12 @@ AS $$
 BEGIN
   RETURN QUERY
   SELECT m.id, m.memory, m.user_id, m.agent_id, m.app_id, m.run_id, m.event_date, m.metadata, m.source,
-         m.created_at, m.updated_at
+         m.created_at, m.updated_at, m.said_at
     FROM memories m
    WHERE m.account_id = p_account AND m.user_id = p_user
      AND (p_agent = '' OR m.agent_id = p_agent) AND (p_app = '' OR m.app_id = p_app)
-     AND (p_run = '' OR m.run_id = p_run) AND wanted(m.metadata, p_metadata, p_types, p_tags, p_importance)
+     AND (p_run = '' OR m.run_id = p_run) AND (NOT p_about_me OR m.run_id = '')
+     AND wanted(m.metadata, p_metadata, p_types, p_tags, p_importance)
      AND (p_since IS NULL OR m.created_at >= p_since)
      AND (p_before IS NULL OR (m.created_at, m.id) < (p_before, p_before_id))
    ORDER BY m.created_at DESC, m.id DESC
@@ -899,6 +1064,15 @@ LANGUAGE sql SET search_path = clude AS $$
   INSERT INTO jobs (kind, about) SELECT 'delete_file', provider_id FROM gone ON CONFLICT DO NOTHING
 $$;
 
+-- Counts a file before it is handed on. Nothing comes back when it is one too many for today. The count
+-- never goes down, otherwise somebody could have us send files for ever, and delete them again.
+CREATE FUNCTION count_file(p_account uuid, p_most integer) RETURNS boolean
+LANGUAGE sql SET search_path = clude AS $$
+  INSERT INTO uploads AS u (account_id, day, files) VALUES (p_account, (now() AT TIME ZONE 'UTC')::date, 1)
+  ON CONFLICT (account_id, day) DO UPDATE SET files = u.files + 1 WHERE u.files < p_most
+  RETURNING true
+$$;
+
 -- The attachments of a message, as the program wants to have them.
 CREATE FUNCTION files_of(p_message uuid) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path = clude AS $$
@@ -911,7 +1085,22 @@ $$;
 
 -- Whether somebody is still writing this answer. When its server is gone, nobody tells us.
 CREATE FUNCTION being_written(m messages) RETURNS boolean
-LANGUAGE sql STABLE AS $$ SELECT m.state = 'writing' AND m.alive_at > now() - interval '1 minute' $$;
+LANGUAGE sql STABLE AS $$ SELECT m.state = 'writing' AND m.alive_at > now() - interval '15 seconds' $$;
+
+-- Give back what was set aside for answers whose server has fallen silent, apart from what they have cost
+-- until then. p_account null: for everybody.
+CREATE FUNCTION let_go(p_account uuid) RETURNS void
+LANGUAGE sql SET search_path = clude AS $$
+  WITH silent AS (
+    UPDATE held h SET amount = h.cost FROM held before
+     WHERE before.answer_id = h.answer_id AND (p_account IS NULL OR h.account_id = p_account)
+       AND h.alive_at < now() - interval '15 seconds' AND h.amount <> h.cost
+    RETURNING h.account_id, h.period_start, before.amount - h.cost AS rest
+  )
+  UPDATE usage u SET chat_cost = GREATEST(0, u.chat_cost - s.rest)
+    FROM (SELECT account_id, period_start, sum(rest)::bigint AS rest FROM silent GROUP BY account_id, period_start) s
+   WHERE u.account_id = s.account_id AND u.period_start = s.period_start
+$$;
 
 -- Roughly how many tokens a text has. Counted in bytes, that holds for all alphabets.
 CREATE FUNCTION tokens_of(p_text text) RETURNS integer
@@ -927,11 +1116,12 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT octet_length(p_text) / 3 + 4 $$;
 --   p_input, p_output what a token costs, in millionths of a dollar
 --   p_share           which part of the monthly budget this model may use up
 --   p_history         how many tokens of the chat to send along
+--   p_day             which day it is where the person is
 --
 -- Returns {"problem": …} when it cannot be done: gone, writing, busy, files, budget.
 CREATE FUNCTION begin_answer(
   p_account uuid, p_chat uuid, p_uses_memory boolean, p_title text, p_model text, p_question text, p_files uuid[],
-  p_again uuid, p_input float8, p_output float8, p_share float8, p_history integer
+  p_again uuid, p_input float8, p_output float8, p_share float8, p_history integer, p_day date
 ) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
@@ -940,10 +1130,14 @@ DECLARE
   q          messages%ROWTYPE;
   v_start    timestamptz;
   v_used     bigint;
+  v_asking   bigint;
   v_reserved bigint;
+  v_said     timestamptz := now();
+  v_day      date := p_day;
   v_edited   boolean := false;
   v_overdue  boolean := false;
   v_learned  jsonb := '[]';
+  v_lesson   text := 'done';
   v_history  jsonb := '[]';
   v_earlier  boolean := false;
   v_tokens   bigint := 0;
@@ -954,6 +1148,7 @@ BEGIN
   -- One at a time per account, so that nothing below can be overtaken.
   SELECT * INTO a FROM accounts WHERE id = p_account FOR NO KEY UPDATE;
   IF NOT FOUND THEN RETURN '{"problem": "gone"}'; END IF;
+  PERFORM let_go(p_account);
 
   IF p_chat IS NOT NULL THEN
     SELECT * INTO c FROM chats WHERE id = p_chat AND account_id = p_account;
@@ -962,8 +1157,7 @@ BEGIN
       RETURN '{"problem": "writing"}';
     END IF;
   END IF;
-  IF (SELECT count(*) FROM messages m JOIN chats ON chats.id = m.chat_id
-       WHERE being_written(m) AND chats.account_id = p_account) >= 3 THEN
+  IF (SELECT count(*) FROM held WHERE account_id = p_account AND alive_at > now() - interval '15 seconds') >= 3 THEN
     RETURN '{"problem": "busy"}';
   END IF;
 
@@ -976,8 +1170,10 @@ BEGIN
       RETURN '{"problem": "writing"}';
     END IF;
     v_edited := p_question IS NOT NULL AND p_question <> q.content;
-    SELECT learned INTO v_learned FROM messages WHERE chat_id = c.id AND position = q.position + 1 AND role = 'assistant';
+    SELECT learned, lesson INTO v_learned, v_lesson FROM messages
+     WHERE chat_id = c.id AND position = q.position + 1 AND role = 'assistant';
     v_learned := coalesce(v_learned, '[]');
+    v_lesson := coalesce(v_lesson, 'done');
     q.content := coalesce(p_question, q.content);
   ELSE
     q.id := gen_random_uuid();
@@ -1016,12 +1212,15 @@ BEGIN
       FROM told;
   END IF;
 
-  -- Most of what was said before comes from the cache, for a small part of the price. 2,000 are our own
-  -- rules and what is taken from the memory, 800 an answer of common length.
+  -- Most of what was said before comes from the cache, for a small part of the price. Unless that is
+  -- empty: it is kept for five minutes, and every model has its own. Then it has to be filled again.
+  -- 2,000 are our own rules and what is taken from the memory, 800 an answer of common length.
   v_new := tokens_of(q.content) + 2000 + (
     SELECT coalesce(sum(tokens), 0) FROM files
      WHERE CASE WHEN p_again IS NULL THEN id = ANY (p_files) ELSE message_id = q.id END);
-  v_reserved := ceil(p_input * (v_tokens * 0.3 + v_new) + p_output * 800);
+  v_asking := ceil(p_input * (v_new + v_tokens * CASE WHEN c.updated_at > now() - interval '5 minutes' AND c.model = p_model
+                                                     THEN 0.3 ELSE 1.25 END));
+  v_reserved := v_asking + ceil(p_output * 800);
   v_start := period_start(a.usage_anchor, now());
   SELECT coalesce((SELECT chat_cost FROM usage WHERE account_id = p_account AND period_start = v_start), 0) INTO v_used;
   IF v_used + v_reserved > a.chat_budget * p_share THEN
@@ -1030,10 +1229,10 @@ BEGIN
   END IF;
 
   -- From here on it is certain. Nothing has been changed before.
-  UPDATE messages SET state = 'failed' WHERE chat_id = c.id AND state = 'writing';
   INSERT INTO usage AS u (account_id, period_start, chat_messages, chat_cost) VALUES (p_account, v_start, 1, v_reserved)
   ON CONFLICT ON CONSTRAINT usage_pkey
   DO UPDATE SET chat_messages = u.chat_messages + 1, chat_cost = u.chat_cost + v_reserved;
+  UPDATE messages SET state = 'failed' WHERE chat_id = c.id AND state = 'writing';
 
   IF p_chat IS NULL THEN
     INSERT INTO chats (account_id, title, uses_memory, model)
@@ -1048,69 +1247,106 @@ BEGIN
   ELSE
     PERFORM drop_files(ARRAY(
       SELECT f.id FROM files f JOIN messages m ON m.id = f.message_id WHERE m.chat_id = c.id AND m.position > q.position));
-    -- Nobody got to learning from it the first time.
-    DELETE FROM jobs j USING messages m WHERE j.kind = 'learn' AND m.id::text = j.about AND m.chat_id = c.id AND m.position = q.position + 1;
+    -- Nobody got to learning from it the first time. When it is the same question, it still was said then.
+    DELETE FROM jobs j USING messages m WHERE j.kind = 'learn' AND m.id::text = j.about AND m.chat_id = c.id AND m.position = q.position + 1
+      RETURNING CASE WHEN v_edited THEN v_said ELSE j.said_at END, CASE WHEN v_edited THEN v_day ELSE j.day END INTO v_said, v_day;
     v_overdue := FOUND;
+    IF NOT v_overdue THEN v_said := now(); v_day := p_day; END IF;
     DELETE FROM messages WHERE chat_id = c.id AND position > q.position;
     UPDATE messages SET content = q.content WHERE id = q.id;
   END IF;
-  INSERT INTO messages (chat_id, position, role, state, alive_at, model, learned)
-    VALUES (c.id, q.position + 1, 'assistant', 'writing', now(), p_model, CASE WHEN v_edited THEN '[]' ELSE v_learned END)
-    RETURNING id INTO v_answer;
 
   -- The same question again teaches nothing new. Normally this is done while the answer is written, and
   -- the job is for the case that the server stops before that.
   v_learns := c.uses_memory AND q.content <> '' AND (p_again IS NULL OR v_edited OR v_overdue);
+  v_lesson := CASE WHEN v_learns THEN 'later' WHEN v_edited THEN 'done' ELSE v_lesson END;
+  INSERT INTO messages (chat_id, position, role, state, alive_at, model, learned, lesson)
+    VALUES (c.id, q.position + 1, 'assistant', 'writing', now(), p_model, CASE WHEN v_edited THEN '[]' ELSE v_learned END, v_lesson)
+    RETURNING id INTO v_answer;
+  INSERT INTO held (answer_id, account_id, period_start, amount) VALUES (v_answer, p_account, v_start, v_reserved);
   IF v_learns THEN
-    INSERT INTO jobs (kind, about, run_at, busy_until)
-      VALUES ('learn', v_answer::text, now() + interval '5 minutes', now() + interval '1 minute');
+    INSERT INTO jobs (kind, about, run_at, busy_until, said_at, day)
+      VALUES ('learn', v_answer::text, now() + interval '5 minutes', now() + interval '1 minute', v_said, v_day);
   END IF;
 
   RETURN jsonb_build_object(
     'account', p_account, 'chat', c.id, 'new', p_chat IS NULL, 'title', c.title, 'uses_memory', c.uses_memory,
-    'question', q.id, 'text', q.content, 'asked_at', q.created_at, 'files', files_of(q.id), 'answer', v_answer,
+    'question', q.id, 'text', q.content, 'files', files_of(q.id), 'answer', v_answer,
     'history', v_history, 'earlier', v_earlier, 'instructions', a.instructions,
-    'learns', v_learns, 'learned', CASE WHEN v_edited THEN '[]' ELSE v_learned END,
+    'learns', v_learns, 'learned', CASE WHEN v_edited THEN '[]' ELSE v_learned END, 'lesson', v_lesson,
     'taken_back', CASE WHEN v_edited THEN v_learned ELSE '[]' END,
-    'reserved', v_reserved, 'left', GREATEST(0, floor(a.chat_budget * p_share)::bigint - v_used - v_reserved),
-    'period', v_start, 'opened_at', now());
+    'said_at', v_said, 'day', v_day,
+    'asking', v_asking, 'left', GREATEST(0, floor(a.chat_budget * p_share)::bigint - v_used - v_reserved),
+    'period', v_start);
 END
 $$;
 
--- Keep what is written so far, and hear whether the person has stopped it. Nothing comes back when the
--- chat was deleted in the meantime.
-CREATE FUNCTION save_answer(p_answer uuid, p_content text) RETURNS text
+-- Keep what is written so far and what it has cost, and hear whether the person has stopped it. Nothing
+-- comes back when the chat was deleted in the meantime. An answer that was given up because its server had
+-- fallen silent goes on.
+CREATE FUNCTION save_answer(p_answer uuid, p_content text, p_cost bigint) RETURNS text
 LANGUAGE sql SET search_path = clude AS $$
+  UPDATE held SET alive_at = now(), cost = GREATEST(cost, p_cost) WHERE answer_id = p_answer;
   UPDATE messages SET alive_at = now(),
+         state = CASE WHEN state = 'stopped' THEN 'stopped' ELSE 'writing' END,
          content = CASE WHEN state = 'stopped' THEN left(p_content, stopped_after) ELSE p_content END
-   WHERE id = p_answer AND state IN ('writing', 'stopped') RETURNING state
+   WHERE id = p_answer AND alive_at IS NOT NULL RETURNING state
 $$;
 
--- What the chat has cost. p_reserved is what was set aside for it before.
-CREATE FUNCTION charge_chat(p_account uuid, p_period timestamptz, p_answer uuid, p_cost bigint, p_reserved bigint) RETURNS void
+-- What the chat has cost apart from the answer itself.
+CREATE FUNCTION charge_chat(p_account uuid, p_period timestamptz, p_answer uuid, p_cost bigint) RETURNS void
 LANGUAGE sql SET search_path = clude AS $$
-  UPDATE messages SET cost = cost + p_cost WHERE id = p_answer;
-  UPDATE usage SET chat_cost = GREATEST(0, chat_cost + p_cost - p_reserved)
-   WHERE account_id = p_account AND period_start = p_period
+  UPDATE usage SET chat_cost = chat_cost + p_cost WHERE account_id = p_account AND period_start = p_period;
+  UPDATE messages SET cost = cost + p_cost WHERE id = p_answer
+$$;
+
+-- Without the notes that were deleted in the meantime. That one was forgotten is no such note.
+CREATE FUNCTION still_there(p_notes jsonb) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path = clude AS $$
+  SELECT coalesce(jsonb_agg(e ORDER BY n), '[]') FROM jsonb_array_elements(p_notes) WITH ORDINALITY t(e, n)
+   WHERE e->>'event' = 'DELETE' OR EXISTS (SELECT 1 FROM memories m WHERE m.id = (e->>'id')::uuid)
 $$;
 
 -- The answer is written, one way or the other. Returns how it ended.
 CREATE FUNCTION finish_answer(
-  p_account uuid, p_period timestamptz, p_answer uuid, p_state text, p_content text, p_model text, p_recalled jsonb,
-  p_cost bigint, p_reserved bigint
+  p_account uuid, p_period timestamptz, p_answer uuid, p_state text, p_content text, p_model text, p_recalled jsonb, p_cost bigint
 ) RETURNS text
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
+  v_held  bigint;
   v_state text;
 BEGIN
+  -- So that nobody deletes a note between the look at it and the writing.
+  PERFORM 1 FROM accounts WHERE id = p_account FOR SHARE;
+  DELETE FROM held WHERE answer_id = p_answer RETURNING amount INTO v_held;
   -- Asked again because our first reply got lost.
-  SELECT state INTO v_state FROM messages WHERE id = p_answer AND state NOT IN ('writing', 'stopped');
-  IF FOUND THEN RETURN v_state; END IF;
-  v_state := save_answer(p_answer, p_content);
-  UPDATE messages SET state = CASE WHEN v_state = 'stopped' THEN 'stopped' ELSE p_state END, model = p_model, recalled = p_recalled
-   WHERE id = p_answer AND v_state IS NOT NULL RETURNING state INTO v_state;
-  PERFORM charge_chat(p_account, p_period, p_answer, p_cost, p_reserved);
+  IF NOT FOUND THEN RETURN (SELECT state FROM messages WHERE id = p_answer); END IF;
+  UPDATE usage SET chat_cost = GREATEST(0, chat_cost + p_cost - v_held) WHERE account_id = p_account AND period_start = p_period;
+  UPDATE messages
+     SET state = CASE WHEN state = 'stopped' THEN 'stopped' ELSE p_state END,
+         content = CASE WHEN state = 'stopped' THEN left(p_content, stopped_after) ELSE p_content END,
+         alive_at = NULL, model = p_model, recalled = still_there(p_recalled), cost = cost + p_cost
+   WHERE id = p_answer RETURNING state INTO v_state;
   RETURN v_state;
+END
+$$;
+
+-- What was learned from a question, which is added to what is there, and how the lesson has ended, see
+-- `messages`. Unless it is tried again later, that was it. Returns all that was learned from it, or
+-- nothing when the chat is gone.
+CREATE FUNCTION note_lesson(p_account uuid, p_answer uuid, p_learned jsonb, p_lesson text) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  v_learned jsonb;
+BEGIN
+  PERFORM 1 FROM accounts WHERE id = p_account FOR SHARE;
+  UPDATE messages SET learned = learned || still_there(p_learned), lesson = p_lesson WHERE id = p_answer RETURNING learned INTO v_learned;
+  IF FOUND AND p_lesson = 'later' THEN
+    UPDATE jobs SET busy_until = NULL WHERE kind = 'learn' AND about = p_answer::text;
+  ELSE
+    DELETE FROM jobs WHERE kind = 'learn' AND about = p_answer::text;
+  END IF;
+  RETURN v_learned;
 END
 $$;
 
@@ -1143,16 +1379,69 @@ LANGUAGE sql SET search_path = clude AS $$
   SELECT drop_files(ARRAY(SELECT id FROM files WHERE account_id = p_account));
   INSERT INTO jobs (kind, about) SELECT 'delete_login', login_id FROM accounts WHERE id = p_account AND p_login
       ON CONFLICT DO NOTHING;
+  DELETE FROM jobs WHERE kind = 'find_old' AND about = (SELECT login_id FROM accounts WHERE id = p_account);
   DELETE FROM accounts WHERE id = p_account;
 $$;
 
+-- Accounts that were brought over and only know the wallet of their owner, whose login is known now. When
+-- there is no account with that login yet, the largest of them becomes it. All that is in the others moves
+-- there. What they have used this month is forgotten. Returns how many there were. All these accounts come
+-- from bring-over.sql, and so does the table old_accounts.
+CREATE FUNCTION hand_over(p_login text, p_waiting text[]) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  v_old   uuid;
+  v_home  uuid;
+  v_moved integer;
+  v_many  integer := 0;
+BEGIN
+  -- Whoever comes at the same moment waits here, and then finds nothing left to do.
+  FOR v_old IN SELECT id FROM accounts WHERE login_id = ANY (p_waiting) ORDER BY memories_stored DESC, id FOR UPDATE LOOP
+    v_many := v_many + 1;
+    SELECT id INTO v_home FROM accounts WHERE login_id = p_login FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+      UPDATE accounts SET login_id = p_login, updated_at = now() WHERE id = v_old;
+      CONTINUE;
+    END IF;
+    UPDATE memories m SET account_id = v_home
+     WHERE m.account_id = v_old AND NOT EXISTS ( -- the same text about the same person
+       SELECT 1 FROM memories o WHERE o.account_id = v_home AND o.user_id = m.user_id AND o.agent_id = m.agent_id AND o.app_id = m.app_id
+          AND o.run_id = m.run_id AND md5(o.memory) = md5(m.memory));
+    GET DIAGNOSTICS v_moved = ROW_COUNT;
+    UPDATE accounts SET memories_stored = memories_stored + v_moved, max_memories = max_memories + v_moved, updated_at = now()
+     WHERE id = v_home;
+    UPDATE chats SET account_id = v_home WHERE account_id = v_old;
+    UPDATE files SET account_id = v_home WHERE account_id = v_old;
+    UPDATE unread SET account_id = v_home WHERE account_id = v_old;
+    UPDATE api_keys SET account_id = v_home WHERE account_id = v_old;
+    UPDATE old_accounts SET account_id = v_home WHERE account_id = v_old;
+    INSERT INTO jobs (kind, about) SELECT kind, v_home::text FROM jobs WHERE kind IN ('vectors', 'read') AND about = v_old::text
+        ON CONFLICT DO NOTHING;
+    DELETE FROM jobs WHERE kind IN ('vectors', 'read') AND about = v_old::text;
+    DELETE FROM accounts WHERE id = v_old;
+  END LOOP;
+  RETURN v_many;
+END
+$$;
+
+-- Whether a job can be done now. Old chats are not read before the memories that came along with them can be
+-- found, otherwise the same facts would be stored twice. Unless those do not get their vectors for long.
+CREATE FUNCTION is_due(j jobs) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT j.run_at <= now() AND NOT (j.kind = 'read' AND EXISTS (
+    SELECT 1 FROM clude.jobs v WHERE v.kind = 'vectors' AND v.about = j.about AND v.attempts < 5))
+$$;
+
 -- The next job whose time has come. Unless it is deleted before, it comes again: first in ten minutes,
--- then after ever longer pauses, at most a day.
+-- then after ever longer pauses, at most a day. What accounts have brought along waits until nothing else
+-- is left to do.
 CREATE FUNCTION take_job() RETURNS TABLE (id bigint, kind text, about text, attempts integer)
 LANGUAGE sql SET search_path = clude AS $$
   UPDATE jobs j SET run_at = now() + LEAST(interval '10 minutes' * power(2, LEAST(j.attempts, 10)), interval '1 day'),
          busy_until = now() + interval '1 minute', attempts = j.attempts + 1
-   WHERE j.id = (SELECT due.id FROM jobs due WHERE due.run_at <= now() ORDER BY due.run_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+   WHERE j.id = (SELECT due.id FROM jobs due WHERE is_due(due)
+                  ORDER BY CASE due.kind WHEN 'vectors' THEN 1 WHEN 'read' THEN 2 ELSE 0 END, due.run_at
+                  LIMIT 1 FOR UPDATE OF due SKIP LOCKED)
   RETURNING j.id, j.kind, j.about, j.attempts
 $$;
 
@@ -1168,11 +1457,14 @@ LANGUAGE sql SET search_path = clude AS $$
   -- Apps that introduced themselves and then never got to see anybody.
   DELETE FROM oauth_clients o WHERE created_at < now() - interval '90 days'
     AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.client_id = o.id);
-  DELETE FROM turns WHERE until < now() - interval '1 hour';
-  DELETE FROM wipes WHERE at < now() - interval '1 day';
+  DELETE FROM queue WHERE alive_until < now() - interval '1 hour';
+  DELETE FROM wipes WHERE at < now() - interval '3 days';
   -- Attached, but the message was never sent.
   SELECT drop_files(ARRAY(SELECT id FROM files WHERE message_id IS NULL AND created_at < now() - interval '1 day'));
-  -- The server that wrote these is gone.
+  DELETE FROM uploads WHERE day < now() - interval '2 days';
+  -- The server that wrote these is gone. Should it come back all the same, it can still go on.
+  SELECT let_go(NULL);
+  DELETE FROM held WHERE alive_at < now() - interval '1 day';
   UPDATE messages m SET state = 'failed' WHERE m.state = 'writing' AND NOT being_written(m);
 $$;
 

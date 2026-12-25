@@ -22,7 +22,7 @@ use crate::{
 const MAX_TOKENS: i64 = 150_000;
 const MAX_TEXT: usize = 400_000;
 const MAX_PREVIEW: usize = 200_000;
-const PER_DAY: i64 = 100;
+const PER_DAY: i32 = 100;
 
 /// What it is, by its first bytes. The name can say anything.
 pub fn look(bytes: &[u8]) -> Option<(FileKind, &'static str)> {
@@ -59,7 +59,7 @@ impl Chat {
         if kind == FileKind::Text && bytes.len() > MAX_TEXT {
             return Err(too_long());
         }
-        if self.store.files_today(account).await? >= PER_DAY {
+        if !self.store.count_file(account, PER_DAY).await? {
             return Err(ApiError::too_many(format!("{PER_DAY} files a day are the most you can attach")).retry_after(3_600));
         }
 
@@ -80,7 +80,13 @@ impl Chat {
         });
         match (checked, uploaded) {
             (Ok(tokens), Ok(id)) => {
-                Ok(self.store.add_file(account, &id, name, kind, bytes.len() as i32, tokens.clamp(1, MAX_TOKENS) as i32).await?)
+                let (size, tokens) = (bytes.len() as i32, tokens.clamp(1, MAX_TOKENS) as i32);
+                let added = self.store.add_file(account, &id, name, kind, size, tokens).await;
+                if added.is_err() {
+                    // Nobody would know of it any more.
+                    self.store.delete_later(&id).await?;
+                }
+                Ok(added?)
             }
             (Err(error), Ok(id)) => {
                 self.store.delete_later(&id).await?;

@@ -245,30 +245,23 @@ impl Accounts {
         Err(ApiError::unavailable("Signing in did not work. Try again in a moment"))
     }
 
-    /// Whether somebody is here for the first time, and there are accounts that wait for their wallet.
-    pub async fn may_have_old(&self, login_id: &str) -> Result<bool> {
-        let sql = "SELECT NOT EXISTS (SELECT 1 FROM clude.accounts WHERE login_id = $1)
-                      AND EXISTS (SELECT 1 FROM clude.accounts WHERE login_id LIKE 'wallet:%')";
-        Ok(self.db.one(sql, params![login_id]).await?.get(0))
+    /// Some accounts that were brought over only know the wallet of their owner. Whether any still wait.
+    pub async fn any_waiting(&self) -> Result<bool> {
+        Ok(self.db.one("SELECT EXISTS (SELECT 1 FROM clude.accounts WHERE login_id LIKE 'wallet:%')", &[]).await?.get(0))
     }
 
-    /// The account that was brought over for one of these wallets belongs to this login from now on.
+    /// The accounts that wait for one of these wallets belong to this login from now on.
     pub async fn hand_over(&self, wallets: &[String], login_id: &str) -> Result<()> {
-        let old: Vec<String> = wallets.iter().map(|address| format!("wallet:{address}")).collect();
-        let done = self
-            .db
-            .rows(
-                "UPDATE clude.accounts SET login_id = $1, updated_at = now()
-                  WHERE id = (SELECT id FROM clude.accounts WHERE login_id = ANY ($2) ORDER BY memories_stored DESC, id LIMIT 1)
-                    AND NOT EXISTS (SELECT 1 FROM clude.accounts WHERE login_id = $1)",
-                params![login_id, old],
-            )
-            .await;
-        match done {
-            // They sign in twice at the same moment, and the other one was faster.
-            Ok(_) | Err(DbError::Duplicate) => Ok(()),
-            Err(error) => Err(error.into()),
+        if wallets.is_empty() {
+            return Ok(());
         }
+        let waiting: Vec<String> = wallets.iter().map(|address| format!("wallet:{address}")).collect();
+        let row = self.db.one("SELECT clude.hand_over($1, $2)", params![login_id, waiting]).await?;
+        let many: i32 = row.get(0);
+        if many > 0 {
+            tracing::info!(many, "accounts that were brought over have found their owner");
+        }
+        Ok(())
     }
 
     /// Who a cookie belongs to. Each visit after a day keeps the session alive for another 30.
