@@ -13,7 +13,7 @@ import { getDb } from '@clude/shared/core/database';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import {
   getRecentMemories,
-  getMemoryStats,
+  scopeToOwner,
   storeMemory,
   recallMemorySummaries,
   createMemoryLink,
@@ -25,8 +25,31 @@ import { createChildLogger } from '@clude/shared/core/logger';
 const log = createChildLogger('hosted-dreams');
 
 const MIN_EPISODIC_FOR_DREAM = 20; // Don't dream if agent has < 20 episodic memories
+const MIN_RECENT_EPISODIC = 5;     // ...or < 5 of them within the recent window
+const RECENT_WINDOW_HOURS = 168;   // 7 days
 const MAX_AGENTS_PER_RUN = 50;     // Process at most 50 agents per cron run
 const DREAM_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours between dreams per agent
+
+/**
+ * Count the episodic memories of the owner in scope, but stop at `limit`:
+ * the dream thresholds only ask "at least N?", so N ids are enough.
+ * A failed query counts as 0, which skips the agent for this run.
+ */
+async function countEpisodicUpTo(limit: number, agentName: string, since?: string): Promise<number> {
+  let query = getDb()
+    .from('memories')
+    .select('id')
+    .eq('memory_type', 'episodic');
+  if (since) query = query.gte('created_at', since);
+  query = scopeToOwner(query);
+
+  const { data, error } = await query.limit(limit);
+  if (error) {
+    log.warn({ agentName, error: error.message }, 'Failed to count episodic memories — skipping dream');
+    return 0;
+  }
+  return data?.length ?? 0;
+}
 
 /**
  * Run a lightweight dream cycle for a single agent (by owner_wallet).
@@ -38,19 +61,26 @@ async function dreamForAgent(ownerWallet: string, agentName: string): Promise<{ 
   let procedural = 0;
 
   await withOwnerWallet(ownerWallet, async () => {
-    const stats = await getMemoryStats();
-    const episodicCount = stats.byType?.episodic || 0;
+    // Both thresholds must hold. Recent memories first: an idle agent is skipped after one small query.
+    const since = new Date(Date.now() - RECENT_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
+    const recentCount = await countEpisodicUpTo(MIN_RECENT_EPISODIC, agentName, since);
+    if (recentCount < MIN_RECENT_EPISODIC) {
+      log.debug({ agentName, recent: recentCount }, 'Skipping dream — too few recent episodic memories');
+      return;
+    }
 
+    const episodicCount = await countEpisodicUpTo(MIN_EPISODIC_FOR_DREAM, agentName);
     if (episodicCount < MIN_EPISODIC_FOR_DREAM) {
       log.debug({ agentName, episodicCount }, 'Skipping dream — too few episodic memories');
       return;
     }
 
     // Get recent episodic memories (last 7 days)
-    const recentEpisodic = (await getRecentMemories(168, ['episodic' as any], 50))
+    const recentEpisodic = (await getRecentMemories(RECENT_WINDOW_HOURS, ['episodic' as any], 50))
       .filter(m => m.memory_type === 'episodic');
 
-    if (recentEpisodic.length < 5) {
+    // Checked again on the loaded rows: getRecentMemories returns [] when its query fails
+    if (recentEpisodic.length < MIN_RECENT_EPISODIC) {
       log.debug({ agentName, recent: recentEpisodic.length }, 'Skipping dream — too few recent episodic memories');
       return;
     }
