@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use jiff::{
-    SignedDuration, Timestamp,
+    Timestamp,
     civil::{Date, DateTime},
     tz::TimeZone,
 };
@@ -150,8 +150,7 @@ fn words_in(sent: &Value, role: Role, at: &str) -> Result<String> {
 const TIMESTAMP_RULE: &str = "must be a date such as \"2026-05-08T14:30:00+02:00\" or a number of seconds since 1970";
 
 /// The calendar day where the conversation took place: "2026-05-08T23:30:00-07:00" is the 8th. And the
-/// moment. Without a time zone that is the latest it can have been anywhere, so that a conversation is
-/// never taken for an older one than it is.
+/// moment: without a time zone the time in London, and without a time the end of the day.
 fn when(timestamp: Value) -> Option<(Date, Timestamp)> {
     match timestamp {
         Value::String(text) => {
@@ -159,10 +158,8 @@ fn when(timestamp: Value) -> Option<(Date, Timestamp)> {
             if let Ok(moment) = text.parse::<Timestamp>() {
                 return Some((day, moment));
             }
-            let local = if text.len() == 10 { day.tomorrow().ok()?.into() } else { text.parse::<DateTime>().ok()? };
-            // Where a day ends last, it is twelve hours earlier than in London.
-            let moment = local.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp() + SignedDuration::from_hours(12);
-            Some((day, moment))
+            let local = if text.len() == 10 { day.at(23, 59, 59, 0) } else { text.parse::<DateTime>().ok()? };
+            Some((day, local.to_zoned_datetime(TimeZone::UTC).ok()?.timestamp()))
         }
         Value::Number(number) => {
             // Seconds since 1970, or milliseconds when the number is too large for seconds.
@@ -251,8 +248,8 @@ mod tests {
         for (timestamp, moment) in [
             (json!("2026-05-08T23:30:00-07:00"), "2026-05-09T06:30:00Z"),
             (json!("2026-05-08T23:30:00Z"), "2026-05-08T23:30:00Z"),
-            (json!("2026-05-08T23:30"), "2026-05-09T11:30:00Z"),
-            (json!("2026-05-08"), "2026-05-09T12:00:00Z"),
+            (json!("2026-05-08T23:30"), "2026-05-08T23:30:00Z"),
+            (json!("2026-05-08"), "2026-05-08T23:59:59Z"),
             (json!(1_778_283_000), "2026-05-08T23:30:00Z"),
             (json!(1_778_283_000.25), "2026-05-08T23:30:00.25Z"),
             (json!(1_778_283_000_000_i64), "2026-05-08T23:30:00Z"),

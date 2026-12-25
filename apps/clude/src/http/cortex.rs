@@ -80,7 +80,7 @@ async fn look_through(app: &Shared, key: KeyHash, sql: &str) -> Result<(Uuid, Ve
 // ── Storing ──────────────────────────────────────────────────────────────────────────────────────
 
 async fn store(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Json<Value>> {
-    let related = related(&body);
+    let related = related(&body)?;
     let needed = |name: &str| some_text(&body[name]).ok_or_else(|| ApiError::refused(format!("{name} is required (string)")));
     let (content, summary) = (needed("content")?, needed("summary")?);
     let kind = some_text(&body["type"]).unwrap_or("episodic");
@@ -125,10 +125,21 @@ async fn store(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Res
     Ok(Json(json!({ "stored": number.is_some(), "memory_id": number })))
 }
 
-/// Whom a memory is about, if a program says so.
-fn related(body: &Value) -> Map<String, Value> {
-    let names = ["related_user", "related_wallet"].into_iter();
-    names.filter_map(|name| Some((name.into(), text::storable(text::cut(some_text(&body[name])?, 200)).into()))).collect()
+/// Whom a memory is about, if a program says so. What we cannot read must not pass for "the account holder".
+fn related(body: &Value) -> Result<Map<String, Value>> {
+    let mut about = Map::new();
+    for name in ["related_user", "related_wallet"] {
+        let who = match &body[name] {
+            Value::Null => continue,
+            Value::String(text) => text.trim().to_owned(),
+            Value::Number(number) => number.to_string(),
+            _ => return Err(ApiError::refused(format!("{name} must be a text"))),
+        };
+        if !who.is_empty() {
+            about.insert(name.into(), text::storable(text::cut(&who, 200)).into());
+        }
+    }
+    Ok(about)
 }
 
 /// Memories are no longer linked by hand. It does no harm that a program still does it.
@@ -146,10 +157,10 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn read(body: &Value) -> Self {
-        let about = related(body);
+    fn read(body: &Value) -> Result<Self> {
+        let about = related(body)?;
         let list = |name: &str| Some(words(&body[name])).filter(|it| !it.is_empty());
-        Self {
+        Ok(Self {
             query: some_text(&body["query"]).map(|it| text::storable(text::cut(it, 2_000))),
             filter: Filter {
                 metadata: (!about.is_empty()).then_some(Value::Object(about)),
@@ -158,7 +169,7 @@ impl Wanted {
                 importance: body["min_importance"].as_f64().filter(|it| *it > 0.0),
                 ..Filter::default()
             },
-        }
+        })
     }
 }
 
@@ -191,7 +202,7 @@ fn limit_in(body: &Value, otherwise: u64, max: u64) -> usize {
 }
 
 async fn recall(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Json<Value>> {
-    let wanted = Wanted::read(&body);
+    let wanted = Wanted::read(&body)?;
     if wanted.query.is_none() && wanted.filter.tags.is_none() && wanted.filter.types.is_none() {
         return Err(ApiError::refused("At least one of query, tags, or memory_types is required"));
     }
@@ -200,7 +211,7 @@ async fn recall(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
 }
 
 async fn summaries(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Json<Value>> {
-    let found = find(&app, key, Wanted::read(&body), limit_in(&body, 20, 100)).await?;
+    let found = find(&app, key, Wanted::read(&body)?, limit_in(&body, 20, 100)).await?;
     let numbers = numbers(&app, found.iter().map(|(memory, _)| memory.id).collect()).await?;
     let mut list: Vec<Value> = found.iter().filter_map(|(memory, score)| shown(&numbers, memory, *score)).collect();
     for summary in list.iter_mut().filter_map(Value::as_object_mut) {
@@ -364,16 +375,16 @@ mod tests {
     fn reads_what_a_program_wants() {
         let types = json!(["episodic", "opinion", "semantic"]);
         let Wanted { query, filter } =
-            Wanted::read(&json!({ "memory_types": types, "tags": ["a", "b"], "related_user": "mia", "min_importance": 0.7 }));
+            Wanted::read(&json!({ "memory_types": types, "tags": ["a", "b"], "related_user": "mia", "min_importance": 0.7 })).unwrap();
         assert_eq!((query, filter.metadata), (None, Some(json!({ "related_user": "mia" }))));
         assert_eq!((filter.types.unwrap(), filter.tags.unwrap()), (vec!["episodic".into(), FACT.into()], vec!["a".into(), "b".into()]));
         assert_eq!(filter.importance, Some(0.7));
 
-        let simple = Wanted::read(&json!({ "query": " x ", "tags": [], "memory_types": null, "min_importance": 0 }));
+        let simple = Wanted::read(&json!({ "query": " x ", "tags": [], "memory_types": null, "min_importance": 0 })).unwrap();
         assert_eq!(simple.query.as_deref(), Some("x"));
         assert!(!simple.filter.looks_inside());
         // Not the same as no types at all.
-        assert_eq!(Wanted::read(&json!({ "memory_types": ["opinion"] })).filter.types, Some(vec![]));
+        assert_eq!(Wanted::read(&json!({ "memory_types": ["opinion"] })).unwrap().filter.types, Some(vec![]));
     }
 
     #[test]

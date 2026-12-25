@@ -75,6 +75,8 @@ pub enum MemoryError {
     StorageFull,
     #[error("Another memory of this person already says exactly this")]
     Duplicate,
+    #[error("A text must not contain the character U+0000")]
+    Unstorable,
     /// This server was started without a model, so it cannot learn from conversations.
     #[error("Learning from conversations is not set up on this server")]
     NotSetUp,
@@ -345,8 +347,8 @@ impl Engine {
     }
 
     /// Store what is new, replace what is outdated, forget what was asked, and keep what was said if that is
-    /// wanted. `report` is filled on the way,
-    /// so it also says what was done and used when the lesson fails in the end.
+    /// wanted. `report` is filled on the way, so it also says what was done and used when the lesson fails in
+    /// the end.
     ///
     /// Run it in a task of its own: when a caller hangs up, the work is finished all the same.
     pub async fn learn(&self, account: Uuid, lesson: &Lesson, report: &mut Report) -> Result<(), MemoryError> {
@@ -453,7 +455,7 @@ impl Engine {
             let mut topics = check::topics(&proposal.changes);
             topics.retain(|topic| !forgotten.contains(topic));
             if !topics.is_empty() {
-                self.forget_topics(account, &lesson.names, &topics).await?;
+                self.forget_topics(account, lesson, &topics).await?;
                 forgotten.append(&mut topics);
             }
             let forgets = changes.iter().any(|c| matches!(c, Change::Forget { .. }));
@@ -473,12 +475,12 @@ impl Engine {
     }
 
     /// Deletes what was said about this. The memories about it are deleted one by one, see `write`.
-    async fn forget_topics(&self, account: Uuid, names: &Names, topics: &[String]) -> Result<(), MemoryError> {
+    async fn forget_topics(&self, account: Uuid, lesson: &Lesson, topics: &[String]) -> Result<(), MemoryError> {
         let vectors = match &self.vectors {
             Some(vectors) => vectors.of_questions(&topics.iter().map(String::as_str).collect::<Vec<_>>()).await?,
             None => Vec::new(),
         };
-        self.store.forget_topics(account, names, topics, vectors).await
+        self.store.forget_topics(account, lesson, topics, vectors).await
     }
 
     async fn write(

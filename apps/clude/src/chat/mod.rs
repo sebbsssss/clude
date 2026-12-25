@@ -34,6 +34,8 @@ use crate::{
 const OFTEN: Duration = Duration::from_millis(1_200);
 /// Vectors are filled in for so long before other work gets its turn.
 const PIECE: Duration = Duration::from_secs(30);
+/// So long an answer waits for the vectors of notes that came back.
+const MENDING: Duration = Duration::from_secs(5);
 /// So long somebody may think about a title. Until then nobody can tell that everything is done.
 const TITLE: Duration = Duration::from_secs(20);
 /// An old question the model could not read so often is left alone.
@@ -168,8 +170,8 @@ pub struct Turn {
     /// What it has taught already, when it is only answered once more.
     pub learned: Vec<Learned>,
     pub lesson: Outcome,
-    /// What the question had taught before it was put differently.
-    pub taken_back: Vec<Learned>,
+    /// The question was put differently, and what it had changed is as before. Some of that has no vector yet.
+    pub mended: bool,
     /// When the question was asked, by the clock of the database, and which day that was for the person.
     pub said_at: Timestamp,
     pub day: Date,
@@ -241,22 +243,22 @@ impl Chat {
             learned: turn.learned.clone(),
             lesson: turn.lesson,
         });
-        if !turn.taken_back.is_empty() {
+        if turn.mended {
             tokio::select! {
-                () = self.take_back(turn) => {}
+                () = self.mend(turn.account) => {}
                 never = self.stay_alive(turn) => match never {},
             }
         }
         tokio::join!(self.write(turn, model, now, listener), self.learn(turn, listener), self.find_title(turn, listener));
     }
 
-    /// The question was put differently, so what it taught before does not hold any more. Backwards,
-    /// because a later change can build on an earlier one.
-    async fn take_back(&self, turn: &Turn) {
-        for old in turn.taken_back.iter().rev().filter(|old| !old.undone) {
-            if let Err(error) = self.engine.take_back(turn.account, &old.change).await {
-                tracing::warn!(%error, "something learned from an old question stays");
-            }
+    /// What came back has no vectors, and without them it is hardly found. When this does not work now, there
+    /// is a job for it.
+    async fn mend(&self, account: Uuid) {
+        match tokio::time::timeout(MENDING, self.engine.fill_in_vectors(account)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "what came back has no vectors yet"),
+            Err(_) => tracing::warn!("what came back did not get its vectors in time"),
         }
     }
 
@@ -298,7 +300,7 @@ impl Chat {
         let outcome = match result {
             Ok(()) if left_out > 0 => Outcome::Full,
             Ok(()) => Outcome::Done,
-            Err(MemoryError::Declined | MemoryError::TooLong(_)) => Outcome::Failed,
+            Err(MemoryError::Declined | MemoryError::TooLong(_) | MemoryError::Unstorable) => Outcome::Failed,
             Err(_) => otherwise,
         };
         if spent != Spent::default()
@@ -374,7 +376,8 @@ impl Chat {
     pub async fn undo(&self, account: Uuid, chat: Uuid, answer: Uuid, memory: Uuid) -> Result<Vec<Learned>> {
         let gone = || ApiError::not_found("This no longer exists");
         let mut learned = self.store.learned_from(account, chat, answer).await?.ok_or_else(gone)?;
-        let one = learned.iter_mut().find(|l| l.change.id == memory && !l.undone).ok_or_else(gone)?;
+        // One question can change the same note twice. The last change goes first.
+        let one = learned.iter_mut().rfind(|l| l.change.id == memory && !l.undone).ok_or_else(gone)?;
         if !self.engine.take_back(account, &one.change).await? {
             let text = "This memory has changed since. You can correct it on the page \"Memory\"";
             return Err(ApiError::new(axum::http::StatusCode::CONFLICT, "changed_since", text));

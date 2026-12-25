@@ -66,18 +66,25 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
             let learned = app.engine.learn(account, &lesson, &mut report).await;
             let Report { applied, left_out, passages, spent } = report;
             let read = spent != Spent::default();
-            if read {
-                match app.accounts.count_reading(&began, spent).await {
-                    Ok(now) => used = now,
-                    Err(_) => tracing::error!(%account, "what a lesson used could not be counted"),
-                }
-            }
-            match learned {
+            let result = match learned {
                 Ok(()) if applied.is_empty() && left_out > 0 => Err(if read { storage_full().counted() } else { storage_full() }),
+                // Word for word, and then nothing is there.
+                Ok(()) if applied.is_empty() && !read && !lesson.conversation.is_empty() => Err(just_deleted()),
                 Ok(()) => Ok(Learned { applied, left_out, passages }),
                 Err(error) if applied.is_empty() => Err(error.into()),
                 Err(error) => Err(ApiError::from(error).after(&applied)),
+            };
+            if read {
+                let counted = if result.as_ref().is_err_and(|error| !error.counts) {
+                    app.accounts.count_loss(&began, spent).await
+                } else {
+                    app.accounts.count_reading(&began, spent).await.map(|now| used = now)
+                };
+                if counted.is_err() {
+                    tracing::error!(%account, "what a lesson used could not be counted");
+                }
             }
+            result
         })
         .await;
         // It took more than one, or it was given back since.
@@ -85,6 +92,10 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
         (caller, result)
     };
     tokio::spawn(work.in_current_span()).await.unwrap_or_else(|_| (before, Err(ApiError::internal())))
+}
+
+fn just_deleted() -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "just_deleted", "Exactly this is being deleted at the same moment. Try again")
 }
 
 fn used_up(kind: Kind, caller: &Caller) -> ApiError {

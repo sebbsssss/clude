@@ -3,7 +3,7 @@
 
 use axum::{
     Json, Router,
-    extract::{Path, RawQuery, State},
+    extract::{Path, RawQuery, Request, State},
     http::StatusCode,
     routing::{get, patch, post},
 };
@@ -20,10 +20,13 @@ use crate::{
         Shared,
         calls::{self, Learned},
         conversation::MAX_MEMORY,
-        fields::{Body, Fields, cursor},
+        fields::{Body, Fields, body_of, cursor},
     },
     memory::{Before, Filter, How, Lesson, ME, Memory, Message, Names, Search, Whose, check::clean_date, instructions::FROM_A_PASTED_TEXT},
 };
+
+/// A note that was deleted comes back with its last twenty versions, which can have 8,000 characters each.
+const MAX_DELETED: usize = 8 * 1024 * 1024;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -167,11 +170,11 @@ async fn forget(State(app): State<Shared>, session: Session, Path(id): Path<Stri
 }
 
 /// It was deleted by mistake. `undo` is what the call above has answered.
-async fn bring_back(State(app): State<Shared>, session: Session, RawQuery(query): RawQuery, Body(body): Body) -> Result<Json<Value>> {
+async fn bring_back(State(app): State<Shared>, session: Session, RawQuery(query): RawQuery, request: Request) -> Result<Json<Value>> {
     let mut address = Fields::of_query(query.as_deref())?;
     let (_, whose) = whose(&mut address)?;
     address.done()?;
-    let mut fields = Fields::of(body)?;
+    let mut fields = Fields::of(body_of(request, MAX_DELETED, "This is larger than any note").await?)?;
     let rule = "must be what deleting the note has answered";
     let deleted = fields.take("undo", rule, |value| Some(value.as_str()?.to_owned()))?;
     let deleted = Fields::needed("undo", deleted, rule)?;

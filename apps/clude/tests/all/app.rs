@@ -141,12 +141,15 @@ async fn a_note_deleted_by_mistake_comes_back_as_it_was() {
         world.app(&ana, "PATCH", &path, json!({ "memory": now })).await.ok();
     }
     world.sql(&ana, "UPDATE clude.memories SET created_at = '2025-01-01Z', updated_at = '2025-01-02Z', said_at = '2025-01-01Z' WHERE account_id = $1").await;
-    let all = "SELECT coalesce(jsonb_agg(to_jsonb(m) || jsonb_build_object('before', (
+    // Who brings something back says it now. Everything else is as it was, also its number in the old API.
+    let all = "SELECT coalesce(jsonb_agg(to_jsonb(m) - 'said_at' || jsonb_build_object('before', (
                         SELECT jsonb_agg(to_jsonb(h) - 'id' ORDER BY h.id) FROM clude.memory_history h WHERE h.memory_id = m.id
-                      )) ORDER BY memory), '[]') FROM clude.memories m WHERE account_id = $1";
+                      ), 'number', (SELECT number FROM clude.memory_numbers n WHERE n.memory_id = m.id)) ORDER BY memory), '[]')
+                 FROM clude.memories m WHERE account_id = $1";
     let all = async || -> Value { world.app.db.one(all, clude::params![ana.account]).await.unwrap().get(0) };
     let before = all().await;
     assert_eq!(before[0]["before"].as_array().unwrap().len(), 2);
+    assert!(before[1]["number"].is_i64());
     // Also when there is no room for anything new.
     world.set(&ana, "max_memories = 1").await;
 
@@ -166,6 +169,34 @@ async fn a_note_deleted_by_mistake_comes_back_as_it_was() {
     let usage = world.app(&ana, "GET", "/usage", None).await.ok();
     assert_eq!((&usage["adds"]["used"], &usage["memories"]["used"]), (&json!(4), &json!(2)), "bringing back costs nothing");
     assert_eq!(world.app(&eve, "GET", "/usage", None).await.ok()["memories"]["used"], 0);
+}
+
+#[tokio::test]
+async fn a_long_note_with_a_long_past_comes_back_too() {
+    let world = World::new().await;
+    let ana = world.customer().await;
+    let note = world.app(&ana, "POST", "/memories", json!({ "memory": "😀".repeat(8_000) })).await.ok()["note"].clone();
+    let path = format!("/memories/{}", note["id"].as_str().unwrap());
+    for n in 0..20 {
+        world.app(&ana, "PATCH", &path, json!({ "memory": format!("{n}{}", "😀".repeat(7_990)) })).await.ok();
+    }
+    let undo = world.app(&ana, "DELETE", &path, None).await.ok()["undo"].clone();
+    assert!(undo.as_str().unwrap().len() > 1_100_000);
+    assert_eq!(world.app(&ana, "POST", "/memories/undo", json!({ "undo": undo })).await.ok()["note"]["id"], note["id"]);
+    // A character the database cannot keep.
+    assert_eq!(world.app(&ana, "POST", "/memories/undo", json!({ "undo": "a\u{0}b" })).await.refused(400), "invalid_request");
+}
+
+#[tokio::test]
+async fn a_note_deleted_at_the_same_moment_is_not_added_and_costs_nothing() {
+    let world = World::new().await;
+    let ana = world.customer().await;
+    // As if the deletion came between the beginning of the call and the writing.
+    let deleted = "INSERT INTO clude.wipes (account_id, user_id, agent_id, app_id, run_id, memory, at)
+                     VALUES ($1, ' me', '', '', '', md5('Has a dog'), now() + interval '2 seconds')";
+    world.sql(&ana, deleted).await;
+    assert_eq!(world.app(&ana, "POST", "/memories", json!({ "memory": "Has a dog" })).await.refused(409), "just_deleted");
+    assert_eq!(world.app(&ana, "GET", "/usage", None).await.ok()["adds"]["used"], 0);
 }
 
 #[tokio::test]

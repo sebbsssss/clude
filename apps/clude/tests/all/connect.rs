@@ -215,6 +215,8 @@ async fn a_code_works_once_and_only_for_the_app_that_asked() {
     assert_eq!(refused(app.redeem(&world, &code, "a guess").await), (400, "invalid_grant".into()));
     let other = register(&world).await;
     assert_eq!(refused(other.redeem(&world, &code, VERIFIER).await), (400, "invalid_grant".into()));
+    let unwritable = App { id: "mcp_\u{0}".into() };
+    assert_eq!(unwritable.redeem(&world, &code, VERIFIER).await.status, 400);
     let stranger = App { id: "mcp_from_before".into() };
     assert_eq!(refused(stranger.redeem(&world, &code, VERIFIER).await), (401, "invalid_client".into()));
 

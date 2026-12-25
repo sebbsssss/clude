@@ -365,6 +365,134 @@ async fn a_question_put_differently_replaces_what_the_first_one_taught() {
 }
 
 #[tokio::test]
+async fn an_edited_question_loses_nothing() {
+    let world = World::new().await;
+    let ana = world.customer().await;
+    world.remember(&ana, "Lives in Lisbon").await;
+    let first = world.ask(&ana, "/chats", json!({ "text": "My name is Ana and I moved to Porto and I have a cat." })).await;
+    assert_eq!(world.known(&ana).await, ["Lives in Porto", "Is called Ana", "Has a cat"]);
+
+    // Before anything is learned from it, everything is as it was before the question.
+    let retry = format!("{}/retry", first.chat());
+    let change = async |answer: &Reading, text: &str, found: Value| {
+        world.outside.plan(Planned::changes(found).after(Duration::from_millis(400)));
+        let mut reading = world.begin(&ana, &retry, json!({ "question": answer.id("question"), "text": text })).await;
+        reading.next().await.unwrap();
+        let known = world.known(&ana).await;
+        (reading.whole().await, known)
+    };
+    let found = json!([
+        { "action": "add", "number": null, "memory": "Is called Ana", "date": null },
+        { "action": "replace", "number": 1, "memory": "Lives in Faro", "date": null },
+        { "action": "add", "number": null, "memory": "Has a cat", "date": null },
+    ]);
+    let (second, between) = change(&first, "My name is Ana and I moved to Faro and I have a cat.", found).await;
+    assert_eq!(between, ["Lives in Lisbon"]);
+    // Most of the question was right the first time, too.
+    let learned = |answer: &Reading| answer.learned().into_iter().map(|(_, text)| text).collect::<Vec<_>>();
+    assert_eq!(learned(&second), ["Is called Ana", "Lives in Faro", "Has a cat"]);
+    assert_eq!(second.one("learned")["learned"][1]["previous_memory"], "Lives in Lisbon");
+    let found = world.app(&ana, "POST", "/memories/search", json!({ "query": "Which town?" })).await.ok();
+    assert_eq!(found["results"][0]["memory"], "Lives in Faro");
+
+    // What was also typed in by hand stays. What had come back is found, so it has its numbers.
+    world.remember(&ana, "Has a cat").await;
+    let (third, between) = change(&second, "Hello!", json!([])).await;
+    assert_eq!((between.as_slice(), learned(&third).len()), (&["Lives in Lisbon".to_owned(), "Has a cat".to_owned()][..], 0));
+    let bare = "SELECT count(*) FROM clude.memories WHERE account_id = $1 AND embedding IS NULL";
+    assert_eq!(world.number(&ana, bare).await, 0);
+}
+
+#[tokio::test]
+async fn an_edited_wish_to_forget_gives_the_note_back_also_without_vectors() {
+    let world = World::alone().await;
+    let eli = world.customer().await;
+    world.remember(&eli, "Has a dog called Rex").await;
+    let first = world.ask(&eli, "/chats", json!({ "text": "Please forget my dog." })).await;
+    assert!(world.known(&eli).await.is_empty());
+
+    let same = world.app.config.database_url.clone();
+    let broken = World::with(|config| {
+        config.database_url = same;
+        config.embedding.as_mut().unwrap().url = "http://127.0.0.1:9".into();
+    })
+    .await;
+    let body = json!({ "question": first.id("question"), "text": "Please say hello to my dog." });
+    broken.ask(&eli, &format!("{}/retry", first.chat()), body).await;
+    assert_eq!(world.known(&eli).await, ["Has a dog called Rex"]);
+    let bare = "SELECT count(*) FROM clude.memories WHERE account_id = $1 AND embedding IS NULL";
+    assert_eq!(world.number(&eli, bare).await, 1);
+    world.app.db.rows("UPDATE clude.jobs SET run_at = now()", &[]).await.unwrap();
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!((world.number(&eli, bare).await, world.known(&eli).await.len()), (0, 1));
+}
+
+/// A lesson that got something done and then failed is given once more, now.
+async fn once_more(world: &World, who: &Customer, answer: &Reading) {
+    let sql = "WITH again AS (UPDATE clude.messages m SET lesson = 'later' FROM clude.chats c
+                               WHERE m.id = $2 AND c.id = m.chat_id AND c.account_id = $1 RETURNING m.id)
+               INSERT INTO clude.jobs (kind, about, run_at) SELECT 'learn', id::text, now() FROM again";
+    let id: uuid::Uuid = answer.id("answer").as_str().unwrap().parse().unwrap();
+    world.app.db.rows(sql, clude::params![who.account, id]).await.unwrap();
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(world.messages(who, &answer.chat()).await[1]["lesson"], "done");
+}
+
+#[tokio::test]
+async fn what_somebody_undoes_is_not_done_again() {
+    let world = World::alone().await;
+    let eli = world.customer().await;
+    world.remember(&eli, "Has a dog").await;
+    let answer = world.ask(&eli, "/chats", json!({ "text": "Please forget my dog." })).await;
+    let undo = async |place: usize| {
+        let learned = world.messages(&eli, &answer.chat()).await[1]["learned"].clone();
+        let body = json!({ "answer": answer.id("answer"), "memory": learned[place]["id"] });
+        world.app(&eli, "POST", &format!("{}/undo", answer.chat()), body).await.ok()["learned"].clone()
+    };
+    undo(0).await;
+    once_more(&world, &eli, &answer).await;
+    assert_eq!(world.known(&eli).await, ["Has a dog"]);
+}
+
+#[tokio::test]
+async fn what_changed_twice_is_undone_step_by_step() {
+    let world = World::alone().await;
+    let dora = world.customer().await;
+    let answer = world.ask(&dora, "/chats", json!({ "text": "I live in Porto." })).await;
+    world.outside.plan(Planned::changes(json!([{ "action": "replace", "number": 1, "memory": "Lives in Faro", "date": null }])));
+    once_more(&world, &dora, &answer).await;
+    assert_eq!(world.known(&dora).await, ["Lives in Faro"]);
+    let id = world.messages(&dora, &answer.chat()).await[1]["learned"][0]["id"].clone();
+    let undo = async || {
+        let body = json!({ "answer": answer.id("answer"), "memory": id });
+        world.app(&dora, "POST", &format!("{}/undo", answer.chat()), body).await.ok()["learned"].clone()
+    };
+    let left = undo().await;
+    assert_eq!((&left[0]["undone"], &left[1]["undone"]), (&Value::Null, &json!(true)));
+    assert_eq!(world.known(&dora).await, ["Lives in Porto"]);
+    undo().await;
+    assert!(world.known(&dora).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_wish_to_forget_holds_against_earlier_lessons() {
+    let world = World::alone().await;
+    let ida = world.customer().await;
+    world.outside.plan(Planned::failed(400));
+    let first = world.ask(&ida, "/chats", json!({ "text": "I have a dog and I love jam." })).await;
+    assert_eq!(first.lesson(), "later");
+    world.remember(&ida, "Has a dog").await;
+    world.ask(&ida, "/chats", json!({ "text": "Please forget my dog." })).await;
+    world.app.db.rows("UPDATE clude.jobs SET run_at = now()", &[]).await.unwrap();
+    upkeep::round(&world.app).await.unwrap();
+    assert_eq!(world.messages(&ida, &first.chat()).await[1]["lesson"], "done");
+    assert_eq!(world.known(&ida).await, ["Loves jam"]);
+    // Whoever says it again wants it known again.
+    world.ask(&ida, "/chats", json!({ "text": "I have a dog." })).await;
+    assert_eq!(world.known(&ida).await, ["Loves jam", "Has a dog"]);
+}
+
+#[tokio::test]
 async fn an_answer_can_be_stopped() {
     let world = World::new().await;
     let gwen = world.customer().await;
@@ -483,6 +611,46 @@ async fn the_budget_holds_and_only_real_costs_count() {
     assert_eq!(refused.refused(402), "chat_used_up");
     // Nothing was put down for the refused ones.
     assert_eq!(world.messages(&kim, &answer.chat()).await.len(), 4);
+}
+
+#[tokio::test]
+async fn three_answers_at_once_cannot_use_more_than_there_is() {
+    let world = World::new().await;
+    let kim = world.customer().await;
+    world.set(&kim, "chat_budget = 300000").await;
+    for _ in 0..3 {
+        world.outside.say([Step::Hesitate(Duration::from_millis(500)), Step::Say("Yes.".into()), Step::Stop("end_turn")]);
+    }
+    let ask = || async { world.ask(&kim, "/chats", json!({ "text": "Hi", "memory": false })).await };
+    tokio::join!(ask(), ask(), ask());
+    let allowed = world.outside.seen("chat").iter().map(|asked| asked["max_tokens"].as_i64().unwrap()).collect::<Vec<_>>();
+    // Four fifths of 0.30 dollars, at 20 dollars for a million, are 12,000.
+    assert_eq!(allowed.len(), 3);
+    assert!(allowed.iter().sum::<i64>() <= 12_000, "{allowed:?}");
+}
+
+#[tokio::test]
+async fn what_a_silent_answer_has_cost_is_counted_once() {
+    let world = World::alone().await;
+    let kai = world.customer().await;
+    let chat = world.ask(&kai, "/chats", json!({ "text": "Hello", "memory": false })).await.chat();
+    let day = async || world.app.db.one("SELECT sum(cost)::bigint FROM clude.free_days", &[]).await.unwrap().get::<_, i64>(0);
+    let before = day().await;
+    let wait = Step::Wait(Duration::from_millis(1_500));
+    world.outside.say([Step::Say("Still ".into()), wait, Step::Say("here.".into()), Step::Stop("end_turn")]);
+    let mut reading = world.begin(&kai, &chat, json!({ "text": "Are you there?" })).await;
+    while reading.text().is_empty() {
+        reading.next().await.unwrap();
+    }
+    world.sql(&kai, "UPDATE clude.held h SET alive_at = now() - interval '1 minute', cost = 7 WHERE h.account_id = $1").await;
+    for _ in 0..2 {
+        world.app.db.rows("SELECT clude.clean()", &[]).await.unwrap();
+        assert_eq!(day().await, before + 7);
+    }
+    reading.whole().await;
+    let last =
+        "SELECT cost FROM clude.messages m JOIN clude.chats c ON c.id = m.chat_id WHERE account_id = $1 ORDER BY position DESC LIMIT 1";
+    assert_eq!(day().await, before + world.number(&kai, last).await);
 }
 
 #[tokio::test]

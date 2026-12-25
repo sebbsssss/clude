@@ -341,12 +341,16 @@ export function civil(date: string): string {
 /** At the end of a list: fetches more as soon as somebody gets there. */
 export function More({ load }: { load: () => Promise<unknown> }) {
   const [busy, setBusy] = useState(false);
+  // Then only the button helps. Otherwise it would be asked for again and again.
+  const [failed, setFailed] = useState(false);
   const end = useRef<HTMLButtonElement>(null);
   const go = async () => {
     setBusy(true);
     try {
       await load();
+      setFailed(false);
     } catch (error) {
+      setFailed(true);
       tell(said(error));
     }
     setBusy(false);
@@ -354,14 +358,14 @@ export function More({ load }: { load: () => Promise<unknown> }) {
   const now = useRef(go);
   now.current = go;
   useEffect(() => {
-    if (busy || !end.current) return;
+    if (busy || failed || !end.current) return;
     const eye = new IntersectionObserver(([it]) => it?.isIntersecting && now.current(), { rootMargin: '300px' });
     eye.observe(end.current);
     return () => eye.disconnect();
-  }, [busy]);
+  }, [busy, failed]);
   return (
     <button type="button" class="button quiet small more" ref={end} onClick={go} disabled={busy}>
-      {busy ? <Waiting /> : 'Show more'}
+      {busy ? <Waiting /> : failed ? 'Try again' : 'Show more'}
     </button>
   );
 }

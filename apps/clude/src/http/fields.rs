@@ -31,12 +31,17 @@ impl<S: Send + Sync> FromRequest<S> for Body {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, _: &S) -> Result<Self> {
-        let bytes = bytes_of(request, MAX_BODY, "The request is larger than 1 MB. Send the conversation in parts").await?;
-        if bytes.is_empty() {
-            return Ok(Self(Value::Null));
-        }
-        serde_json::from_slice(&bytes).map(Self).map_err(|_| ApiError::refused("The body is not valid JSON"))
+        body_of(request, MAX_BODY, "The request is larger than 1 MB. Send the conversation in parts").await.map(Self)
     }
+}
+
+/// The JSON of a request, as long as it is not more than `max` bytes.
+pub async fn body_of(request: Request, max: usize, too_large: &'static str) -> Result<Value> {
+    let bytes = bytes_of(request, max, too_large).await?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::refused("The body is not valid JSON"))
 }
 
 /// Everything that was sent, as long as it is not more than `max` bytes.

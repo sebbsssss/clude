@@ -299,6 +299,7 @@ impl Billing {
         let plan = current.as_ref().map_or(plans::free().id.as_str(), |it| it.plan);
         // Copied only when the plan changes, so a bigger allowance given by hand is kept.
         let new = plans::find(plan).filter(|_| plan != known.plan);
+        let room_before = plans::find(&known.plan).map_or(i32::MAX, |it| it.memories);
         if new.is_some() {
             tracing::info!(account = %known.account, from = known.plan, to = plan, "the plan changes");
         }
@@ -311,7 +312,8 @@ impl Billing {
                 "UPDATE clude.accounts
                     SET plan = $3, stripe_subscription_id = $4, subscription_status = $5, subscription_ends_at = $6,
                         adds_per_month = coalesce($7, adds_per_month), searches_per_month = coalesce($8, searches_per_month),
-                        max_memories = coalesce($9, max_memories), chat_budget = coalesce($10, chat_budget),
+                        -- What was given on top of the plan goes along: old accounts brought more memories with them.
+                        max_memories = coalesce($9 + GREATEST(0, max_memories - $12), max_memories), chat_budget = coalesce($10, chat_budget),
                         usage_anchor = coalesce($11, usage_anchor), billing_version = billing_version + 1, updated_at = now()
                   WHERE stripe_customer_id = $1 AND billing_version = $2 RETURNING 1",
                 params![
@@ -325,7 +327,8 @@ impl Billing {
                     new.map(|it| it.searches),
                     new.map(|it| it.memories),
                     new.map(Plan::chat_budget),
-                    anchor
+                    anchor,
+                    room_before
                 ],
             )
             .await?;

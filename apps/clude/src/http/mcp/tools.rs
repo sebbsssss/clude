@@ -4,7 +4,7 @@
 use std::sync::LazyLock;
 
 use axum::http::StatusCode;
-use futures_util::future::try_join_all;
+use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -222,15 +222,31 @@ async fn forget(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
     })?;
     let ids = Fields::needed("ids", ids, rule)?;
     fields.done()?;
-    let deleted = try_join_all(ids.iter().map(async |id| match id.parse() {
+    let deleted = join_all(ids.iter().map(async |id| match id.parse() {
         Ok(id) => Ok::<_, ApiError>(app.engine.delete(guest.account, Whose::Mine, id).await?.is_some()),
         Err(_) => Ok(false),
     }))
-    .await?;
-    let missing: Vec<&String> = ids.iter().zip(&deleted).filter(|(_, deleted)| !**deleted).map(|(id, _)| id).collect();
-    let mut answer = json!({ "forgotten": ids.len() - missing.len() });
+    .await;
+    let (mut forgotten, mut missing, mut failed, mut problem) = (0, Vec::new(), Vec::new(), None);
+    for (id, deleted) in ids.iter().zip(deleted) {
+        match deleted {
+            Ok(true) => forgotten += 1,
+            Ok(false) => missing.push(id),
+            Err(error) => {
+                failed.push(id);
+                problem = Some(error);
+            }
+        }
+    }
+    if let Some(error) = problem.filter(|_| failed.len() == ids.len()) {
+        return Err(error);
+    }
+    let mut answer = json!({ "forgotten": forgotten });
     if !missing.is_empty() {
         answer["not_found"] = json!(missing);
+    }
+    if !failed.is_empty() {
+        answer["not_forgotten_try_again"] = json!(failed);
     }
     Ok(answer)
 }

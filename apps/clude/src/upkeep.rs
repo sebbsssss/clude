@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use futures_util::future::try_join_all;
+use futures_util::future::join_all;
 use rand::RngExt;
 use tokio::time::{Instant, sleep};
 
@@ -23,8 +23,13 @@ const SHIFT: Duration = Duration::from_secs(50);
 pub async fn round(app: &Shared) -> Result<(), DbError> {
     app.db.rows("SELECT clude.clean()", &[]).await?;
     let end = Instant::now() + SHIFT;
-    let (jobs, ()) = tokio::join!(try_join_all((0..HANDS).map(|_| work(app, end))), compare_plans(app, end));
-    jobs.map(drop)
+    let (jobs, ()) = tokio::join!(all_hands(app, HANDS, end), compare_plans(app, end));
+    jobs
+}
+
+/// When one of them fails, the others still finish what they have begun.
+async fn all_hands(app: &Shared, hands: usize, end: Instant) -> Result<(), DbError> {
+    join_all((0..hands).map(|_| work(app, end))).await.into_iter().collect()
 }
 
 /// For the day when people are brought over from the Clude before this one: gives all their memories vectors
@@ -49,7 +54,7 @@ pub async fn settle(app: &Shared) -> Result<(), String> {
             _ => {}
         }
         let end = Instant::now() + SHIFT;
-        try_join_all((0..HANDS * 2).map(|_| work(app, end))).await.map_err(failed)?;
+        all_hands(app, HANDS * 2, end).await.map_err(failed)?;
     }
 }
 

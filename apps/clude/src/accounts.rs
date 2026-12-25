@@ -172,6 +172,12 @@ impl Accounts {
         Ok(self.db.one("SELECT clude.count_reading($1, $2, $3, $4, $5, $6)", params).await?.get(0))
     }
 
+    /// The same for a conversation that failed on our side. That is our loss.
+    pub async fn count_loss(&self, caller: &Caller, spent: Spent) -> Result<()> {
+        self.db.rows("SELECT clude.note_cost($1, $2)", params![caller.account, spent.cost]).await?;
+        Ok(())
+    }
+
     pub async fn standing(&self, account: Uuid) -> Result<Standing> {
         let row = self
             .db

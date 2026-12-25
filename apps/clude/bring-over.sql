@@ -182,6 +182,8 @@ LANGUAGE sql SET search_path = clude AS $$
   WITH waiting AS MATERIALIZED (
     SELECT k.id,
            CASE WHEN k.privy_did <> '' THEN k.privy_did
+                -- Another key of the same owner knows it. All their keys open the same account.
+                WHEN o.privy_did <> '' THEN o.privy_did
                 -- 44 characters that are only digits and a to f are not a wallet but an id the old Clude had made up.
                 WHEN k.owner_wallet ~ '^[1-9A-HJ-NP-Za-km-z]{32,44}$' AND k.owner_wallet !~ '^[0-9a-f]{44}$'
                 THEN 'wallet:' || k.owner_wallet
@@ -189,6 +191,8 @@ LANGUAGE sql SET search_path = clude AS $$
            (SELECT count(*) FROM (SELECT 1 FROM public.memories m WHERE m.owner_wallet = k.owner_wallet LIMIT p_largest + 1) t)
              > p_largest AS large
       FROM public.agent_keys k
+      LEFT JOIN LATERAL (SELECT b.privy_did FROM public.agent_keys b
+                          WHERE b.is_active AND b.owner_wallet = k.owner_wallet AND b.privy_did <> '' ORDER BY b.id LIMIT 1) o ON true
      WHERE k.is_active AND NOT EXISTS (SELECT 1 FROM old_accounts o WHERE o.old_id = k.id)
   ), next AS MATERIALIZED (
     SELECT * FROM waiting WHERE NOT large ORDER BY id LIMIT p_many

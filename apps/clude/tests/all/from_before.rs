@@ -369,6 +369,18 @@ async fn what_was_deleted_is_not_read_afterwards() {
     let unread = async || world.how_many("SELECT count(*) FROM clude.unread").await;
     let chats = world.app(&ada, "GET", "/chats", None).await.ok();
     assert_eq!(unread().await, 4);
+    // A note goes, and with it the question it could come from: "I moved to Lisbon and I have a cat".
+    let gone = async |text: &str| {
+        let note = world.app(&ada, "POST", "/memories", json!({ "memory": text })).await.ok()["note"]["id"].as_str().unwrap().to_owned();
+        world.app(&ada, "DELETE", &format!("/memories/{note}"), None).await.ok();
+        unread().await
+    };
+    assert_eq!(gone("Likes Berlin's trams, but would like to live somewhere else").await, 3);
+    assert_eq!(gone("Owns a bike").await, 3);
+    let again = "INSERT INTO clude.unread (account_id, chat_id, said_at, before, question)
+                 SELECT account_id, chat_id, '2026-02-02Z', '', 'I live in Berlin' FROM clude.unread WHERE question = 'I love it'";
+    world.script(again).await;
+    assert_eq!(unread().await, 4);
     let path = format!("/chats/{}", chats["results"][1]["id"].as_str().unwrap());
     assert_eq!(world.app(&ada, "DELETE", &path, None).await.status, 204);
     assert_eq!(unread().await, 2);
@@ -377,6 +389,22 @@ async fn what_was_deleted_is_not_read_afterwards() {
     upkeep::round(&world.app).await.unwrap();
     assert!(texts(&world.app(&ada, "GET", "/memories", None).await.ok(), "results").is_empty());
     assert!(world.outside.seen("claude").is_empty());
+}
+
+#[tokio::test]
+async fn an_old_question_that_is_corrected_is_not_learned_as_it_was() {
+    let world = World::before().await;
+    world.bring_over(50, 20).await;
+    let ada = world.visitor(ADA, &old_key(1)).await;
+    let chats = world.app(&ada, "GET", "/chats", None).await.ok();
+    let chat = format!("/chats/{}", chats["results"][0]["id"].as_str().unwrap());
+    let question = world.app(&ada, "GET", &chat, None).await.ok()["messages"][0].clone();
+    assert_eq!(question["content"], "I moved to\n Lisbon and I have a cat");
+    let body = json!({ "question": question["id"], "text": "I moved to Porto" });
+    assert_eq!(world.app(&ada, "POST", &format!("{chat}/retry"), body).await.status, 200);
+    upkeep::round(&world.app).await.unwrap();
+    let known = texts(&world.app(&ada, "GET", "/memories", None).await.ok(), "results");
+    assert!(known.contains(&"Lives in Porto".to_owned()) && !known.iter().any(|it| it.contains("cat")), "{known:?}");
 }
 
 #[tokio::test]
@@ -487,6 +515,20 @@ async fn two_keys_for_the_same_memories_open_the_same_account() {
 }
 
 #[tokio::test]
+async fn it_is_enough_when_one_of_the_keys_knows_the_login() {
+    let world = World::before().await;
+    let known = format!(
+        "INSERT INTO public.agent_keys (api_key, agent_id, agent_name, is_active, owner_wallet, privy_did)
+         VALUES ('{}', 'agent-8', 'Bo''s second agent', true, '{WALLET}', 'did:privy:bo')",
+        old_key(8)
+    );
+    world.script(&known).await;
+    world.bring_over(50, 20).await;
+    let bo = world.visitor("did:privy:bo", &old_key(2)).await;
+    assert_eq!(texts(&world.app(&bo, "GET", "/memories", None).await.ok(), "results"), ["Plays chess", "Speaks Dutch"]);
+}
+
+#[tokio::test]
 async fn somebody_with_two_old_wallets_gets_both_accounts_as_one() {
     let world = World::before().await;
     // The second one is larger, has a chat, a note that is also in the first, and an old question.
@@ -545,6 +587,21 @@ async fn what_is_about_different_people_stays_apart() {
     let own = store("Lives in Berlin", json!({})).await;
     assert_eq!([ana, ben, wallet, own].iter().collect::<std::collections::HashSet<_>>().len(), 4);
     assert_eq!(store("Lives in Berlin", json!({ "related_user": " ana " })).await, ana);
+    // An id can be a number. What we cannot read is refused, otherwise it would be about the holder.
+    assert_eq!(
+        store("Lives in Berlin", json!({ "related_user": 42 })).await,
+        store("Lives in Berlin", json!({ "related_user": "42" })).await
+    );
+    for (path, about) in [("/store", json!({ "id": 7 })), ("/store", json!(["ana"])), ("/recall", json!(true))] {
+        let body = json!({ "content": "Lives in Rome", "summary": "Rome", "query": "Rome", "related_user": about });
+        assert_eq!(world.cortex(&who.key, "POST", path, body).await.refused(400), "invalid_request");
+    }
+    world
+        .app
+        .db
+        .rows("DELETE FROM clude.memories WHERE account_id = $1 AND metadata->>'related_user' = '42'", clude::params![who.account])
+        .await
+        .unwrap();
     assert_eq!(recall(json!({ "query": "Berlin" })).await.len(), 4);
     assert_eq!(recall(json!({ "query": "Berlin", "related_user": "ana" })).await.len(), 2);
 

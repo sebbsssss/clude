@@ -156,11 +156,15 @@ async fn changing_and_cancelling() {
         assert_eq!(world.tell("customer.subscription.updated", &bank.get(&subscription).unwrap()).await, 204);
         world.app(&who, "GET", "/usage", None).await.ok()
     };
+    // They came with more notes than the plan has room for. What was given for that goes along.
+    world.set(&who, "max_memories = max_memories + 5000").await;
+    let room = |plan: &str| plans::find(plan).unwrap().memories + 5_000;
     // The payment for a bigger plan fails: they keep what they had.
     let usage = after(json!({ "items": on("pro"), "status": "past_due" })).await;
     assert_eq!((&usage["plan"], &usage["subscription"]["status"]), (&json!("starter"), &json!("past_due")));
     let usage = after(json!({ "status": "active" })).await;
     assert_eq!((&usage["plan"], &usage["adds"]["limit"]), (&json!("pro"), &json!(plans::find("pro").unwrap().adds)));
+    assert_eq!(usage["memories"]["limit"], room("pro"));
 
     // A better deal made by hand survives as long as the plan stays the same.
     world.set(&who, "adds_per_month = 500000").await;
@@ -171,7 +175,7 @@ async fn changing_and_cancelling() {
 
     let usage = after(json!({ "status": "canceled" })).await;
     assert_eq!((&usage["plan"], &usage["subscription"]), (&json!("free"), &Value::Null));
-    assert_eq!(usage["adds"]["limit"], plans::free().adds);
+    assert_eq!((&usage["adds"]["limit"], &usage["memories"]["limit"]), (&json!(plans::free().adds), &json!(room("free"))));
     // They can come back.
     assert!(world.checkout(&who, "pro").await.starts_with("cs_"));
 

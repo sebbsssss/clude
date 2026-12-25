@@ -59,6 +59,9 @@ pub enum DbError {
     /// The same thing is there already.
     #[error("already exists")]
     Duplicate,
+    /// There is a U+0000 in a text, which the database cannot keep.
+    #[error("a text with U+0000")]
+    Unstorable,
     /// Raised by our own functions.
     #[error("{0}")]
     Raised(String),
@@ -71,6 +74,7 @@ impl From<tokio_postgres::Error> for DbError {
         let Some(db) = error.as_db_error() else { return Self::Failed(error.to_string()) };
         match *db.code() {
             SqlState::UNIQUE_VIOLATION => Self::Duplicate,
+            SqlState::CHARACTER_NOT_IN_REPERTOIRE | SqlState::UNTRANSLATABLE_CHARACTER => Self::Unstorable,
             SqlState::RAISE_EXCEPTION => Self::Raised(db.message().to_owned()),
             // Not `db.detail()`: it can quote what is stored.
             _ => Self::Failed(format!("{} ({})", db.message(), db.code().code())),
@@ -147,6 +151,10 @@ macro_rules! params {
 /// The address without the extras that only other programs know. Vercel, for example, ends it with
 /// `?sslmode=require&supa=base-pooler.x`.
 fn without_strangers(url: &str) -> String {
+    // There is also "host=… user=…", which has no such extras.
+    if !url.contains("://") {
+        return url.into();
+    }
     let host = url.rfind('@').unwrap_or(0); // a password may contain a question mark
     let Some(end) = url[host..].find('?').map(|at| host + at) else { return url.into() };
     let known = |extra: &&str| format!("postgres://a@b/c?{extra}").parse::<tokio_postgres::Config>().is_ok();
@@ -311,6 +319,7 @@ mod tests {
         assert_eq!(address.get_ssl_mode(), SslMode::Require);
         assert_eq!(read("postgres://a@localhost/b").get_dbname(), Some("b"));
         assert_eq!(read("postgres://a@localhost/b?supa=x").get_dbname(), Some("b"));
-        assert_eq!(read("host=localhost user=a").get_user(), Some("a"));
+        let address = read("host=localhost password=a?b user=c");
+        assert_eq!((address.get_user(), address.get_password()), (Some("c"), Some(&b"a?b"[..])));
     }
 }

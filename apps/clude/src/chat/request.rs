@@ -148,7 +148,7 @@ mod tests {
             "account": Uuid::nil(), "chat": Uuid::nil(), "new": false, "title": "", "uses_memory": true, "question": Uuid::nil(),
             "text": "What now?",
             "files": [], "answer": Uuid::nil(), "history": [], "earlier": false, "instructions": "", "learns": true, "learned": [],
-            "lesson": "later", "taken_back": [], "said_at": Timestamp::UNIX_EPOCH, "day": "1970-01-01", "asking": 0, "left": 1_000_000,
+            "lesson": "later", "mended": false, "said_at": Timestamp::UNIX_EPOCH, "day": "1970-01-01", "asking": 0, "left": 1_000_000,
             "period": Timestamp::UNIX_EPOCH
         }))
         .unwrap()

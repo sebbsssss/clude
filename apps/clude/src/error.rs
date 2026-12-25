@@ -95,6 +95,9 @@ impl IntoResponse for ApiError {
 
 impl From<DbError> for ApiError {
     fn from(error: DbError) -> Self {
+        if matches!(error, DbError::Unstorable) {
+            return MemoryError::Unstorable.into();
+        }
         tracing::error!(%error, "the database refused");
         Self::unavailable("Clude cannot answer right now. Try again in a moment")
     }
@@ -111,6 +114,7 @@ impl From<MemoryError> for ApiError {
             MemoryError::TooLong(text) => Self::new(StatusCode::UNPROCESSABLE_ENTITY, "too_long", text).counted(),
             MemoryError::StorageFull => storage_full().counted(),
             MemoryError::Duplicate => Self::new(StatusCode::CONFLICT, "duplicate", error.to_string()).counted(),
+            MemoryError::Unstorable => Self::refused(error.to_string()),
             MemoryError::NotSetUp => Self::not_set_up(error.to_string()),
         }
     }

@@ -229,14 +229,15 @@ impl Store {
         row.map(|row| read(row.get(0))).transpose()
     }
 
-    /// Mark one of them as undone, unless it has gone from there together with its note.
+    /// Mark the last of them about this note as undone, unless it has gone from there together with it.
     pub async fn undone(&self, answer: Uuid, memory: Uuid) -> Result<(), DbError> {
         self.db
             .rows(
-                "UPDATE clude.messages SET learned = (
-                   SELECT jsonb_agg(CASE WHEN e->>'id' = $2::uuid::text THEN e || '{\"undone\": true}' ELSE e END ORDER BY n)
-                     FROM jsonb_array_elements(learned) WITH ORDINALITY AS t(e, n))
-                  WHERE id = $1 AND learned <> '[]'",
+                "UPDATE clude.messages m SET learned = jsonb_set(m.learned, ARRAY[l.place::text, 'undone'], 'true')
+                   FROM (SELECT max(n) - 1 AS place
+                           FROM clude.messages, jsonb_array_elements(learned) WITH ORDINALITY AS t(e, n)
+                          WHERE id = $1 AND e->>'id' = $2::uuid::text AND e->'undone' IS DISTINCT FROM 'true') l
+                  WHERE m.id = $1 AND l.place IS NOT NULL",
                 params![answer, memory],
             )
             .await?;

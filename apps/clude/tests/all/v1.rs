@@ -244,6 +244,23 @@ async fn only_calls_that_worked_count() {
 }
 
 #[tokio::test]
+async fn what_fails_on_our_side_is_our_loss() {
+    let world = World::alone().await;
+    let dev = world.customer().await;
+    // The first answer cannot be used, and then the service is gone.
+    world.outside.plan(Planned::text("Sure! Here are the facts:"));
+    for _ in 0..3 {
+        world.outside.plan(Planned::failed(500));
+    }
+    assert_eq!(world.api(&dev, "POST", "/memories", say("I live in Berlin")).await.refused(503), "unavailable");
+    let used = "SELECT adds, read_cost FROM clude.usage WHERE account_id = $1";
+    let row = world.app.db.one(used, clude::params![dev.account]).await.unwrap();
+    assert_eq!((row.get::<_, i32>(0), row.get::<_, i64>(1)), (0, 0));
+    let day: i64 = world.app.db.one("SELECT sum(cost)::bigint FROM clude.free_days", &[]).await.unwrap().get(0);
+    assert_eq!(day, 20);
+}
+
+#[tokio::test]
 async fn very_long_conversations_take_more_than_one() {
     let world = World::new().await;
     let dev = world.customer().await;
@@ -330,6 +347,8 @@ async fn refuses_what_it_does_not_understand() {
     assert_eq!(send("{".into()).await.text().await.unwrap(), r#"{"error":"The body is not valid JSON","code":"invalid_request"}"#);
     let large = send(format!("{{\"messages\":\"{}\"}}", "x".repeat(1_100_000))).await;
     assert_eq!(large.status(), 413);
+    // "a", then a character no text in the database can have, then "b".
+    assert_eq!(world.api(&dev, "GET", "/users?cursor=ImFcdTAwMDBiIg", None).await.refused(400), "invalid_request");
     for (method, path) in [("GET", "/nothing"), ("PUT", "/memories"), ("GET", "/memories/search")] {
         assert_eq!(world.api(&dev, method, path, None).await.refused(404), "not_found", "{method} {path}");
     }
@@ -395,6 +414,41 @@ async fn a_single_memory_deleted_meanwhile_does_not_come_back_either() {
     assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), ["Has a dog"]);
     // Said again, it is stored again.
     assert_eq!(events(&world.api(&dev, "POST", "/memories", kept).await), ["ADD"]);
+}
+
+#[tokio::test]
+async fn what_was_deleted_meanwhile_does_not_come_back_inside_another_sentence() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let kept = json!({ "user_id": "mia", "infer": false, "messages": "Has a dog called Rex" });
+    let id = world.api(&dev, "POST", "/memories", kept).await.ok()["results"][0]["id"].as_str().unwrap().to_owned();
+    let found = json!([{ "action": "replace", "number": 1, "memory": "Has a dog called Rex and a cat", "date": null }]);
+    world.outside.plan(Planned::changes(found).after(Duration::from_millis(500)));
+    let reading = world.api(&dev, "POST", "/memories", say("I have a cat"));
+    let deleting = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        world.api(&dev, "DELETE", &format!("/memories/{id}"), None).await.ok()
+    };
+    let (reading, _) = tokio::join!(reading, deleting);
+    assert_eq!(events(&reading), [""; 0]);
+    assert_eq!(texts(&world.api(&dev, "GET", "/memories?user_id=mia", None).await.ok()), [""; 0]);
+}
+
+#[tokio::test]
+async fn what_is_deleted_for_one_agent_is_still_learned_by_another() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let kept = json!({ "user_id": "mia", "agent_id": "shop", "infer": false, "messages": "Lives in Lisbon" });
+    let id = world.api(&dev, "POST", "/memories", kept).await.ok()["results"][0]["id"].as_str().unwrap().to_owned();
+    let found = json!([{ "action": "add", "number": null, "memory": "Lives in Lisbon", "date": null }]);
+    world.outside.plan(Planned::changes(found).after(Duration::from_millis(500)));
+    let reading = world.api(&dev, "POST", "/memories", json!({ "user_id": "mia", "agent_id": "bank", "messages": "I live in Lisbon" }));
+    let deleting = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        world.api(&dev, "DELETE", &format!("/memories/{id}"), None).await.ok()
+    };
+    let (reading, _) = tokio::join!(reading, deleting);
+    assert_eq!(events(&reading), ["ADD"]);
 }
 
 #[tokio::test]

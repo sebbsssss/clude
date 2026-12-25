@@ -34,6 +34,7 @@ impl From<DbError> for MemoryError {
             DbError::Raised(text) if text == "storage_full" => Self::StorageFull,
             DbError::Raised(text) if text == "too_late" => Self::Busy("This add took too long and lost its turn. Try again"),
             DbError::Duplicate => Self::Duplicate,
+            DbError::Unstorable => Self::Unstorable,
             other => {
                 tracing::error!(error = %other, "the database refused");
                 Self::Unavailable("The database did not answer")
@@ -260,7 +261,7 @@ impl Store {
 
     /// See `restore_memory` in the database script.
     pub async fn restore(&self, account: Uuid, was: &str, vector: Option<Vec<f32>>, by_hand: bool) -> Result<Option<Uuid>, MemoryError> {
-        Ok(self.db.one("SELECT clude.restore_memory($1, $2, $3, $4)", params![account, was, vector, by_hand]).await?.get(0))
+        Ok(self.db.one("SELECT clude.restore_memory($1, $2, $3, now(), $4)", params![account, was, vector, by_hand]).await?.get(0))
     }
 
     pub async fn wipe(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
@@ -398,11 +399,12 @@ impl Store {
     }
 
     /// Deletes what was said about these topics. `vectors` are those of questions, all in one row.
-    pub async fn forget_topics(&self, account: Uuid, names: &Names, topics: &[String], vectors: Vec<f32>) -> Result<(), MemoryError> {
+    pub async fn forget_topics(&self, account: Uuid, lesson: &Lesson, topics: &[String], vectors: Vec<f32>) -> Result<(), MemoryError> {
+        let names = &lesson.names;
         self.db
             .one(
-                "SELECT clude.forget_topics($1, $2, $3, $4, $5, $6, $7)",
-                params![account, names.user, names.agent, names.app, names.run, topics.to_vec(), vectors],
+                "SELECT clude.forget_topics($1, $2, $3, $4, $5, $6, $7, $8)",
+                params![account, names.user, names.agent, names.app, names.run, topics.to_vec(), vectors, lesson.since],
             )
             .await?;
         Ok(())
