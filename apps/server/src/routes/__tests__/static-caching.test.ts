@@ -14,6 +14,7 @@ import { staticRoutes } from '../static.routes.js';
 
 const FILES = [
   'dashboard/dist/index.html',
+  'dashboard/dist/guest.html',
   'dashboard/dist/favicon.svg',
   'dashboard/dist/assets/index-B2IAIO7A.css',
   'dashboard/dist/assets/index-BenIOR2V.js',
@@ -73,15 +74,21 @@ describe('Cache-Control of static files', () => {
   });
 
   it.each([
-    ['/dashboard/', 'dashboard'],
-    ['/dashboard/setup', 'dashboard'],
-    ['/dashboard/assets/index-gone1234.js', 'dashboard'],
-    ['/chat/', 'chat'],
-    ['/chat/some-conversation', 'chat'],
-    ['/chat/assets/index-gone1234.js', 'chat'],
-  ])('%s answers with the index page, which is never stored', async (url, name) => {
+    ['/dashboard/', 'dashboard/dist/index.html'],
+    ['/dashboard/setup', 'dashboard/dist/index.html'],
+    ['/dashboard/explore', 'dashboard/dist/index.html'],
+    ['/dashboard/assets/index-gone1234.js', 'dashboard/dist/index.html'],
+    // The public pages have a page file without the login code.
+    ['/ansem', 'dashboard/dist/guest.html'],
+    ['/lotr', 'dashboard/dist/guest.html'],
+    ['/dashboard/ansem', 'dashboard/dist/guest.html'],
+    ['/dashboard/lotr', 'dashboard/dist/guest.html'],
+    ['/chat/', 'chat/dist/index.html'],
+    ['/chat/some-conversation', 'chat/dist/index.html'],
+    ['/chat/assets/index-gone1234.js', 'chat/dist/index.html'],
+  ])('%s answers with %s, which is never stored', async (url, page) => {
     const res = await request(app).get(url);
-    expect(res.text).toContain(`${name}/dist/index.html`);
+    expect(res.text).toContain(page);
     expect(res.headers['cache-control']).toBe(NO_STORE);
   });
 

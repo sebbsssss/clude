@@ -94,6 +94,12 @@ export function staticRoutes(
 
   // Dashboard SPA at /dashboard
   const dashboardDir = path.join(monorepoRoot, 'apps', 'dashboard', 'dist');
+  // Public pages "Speak to Ansem" and LOTR (campaign, temporary): a page file of their own, without
+  // the login code. Must stay above '/dashboard/*'.
+  router.get(['/ansem', '/lotr', '/dashboard/ansem', '/dashboard/lotr'], (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(path.join(dashboardDir, 'guest.html'));
+  });
   router.use('/dashboard/assets', express.static(path.join(dashboardDir, 'assets'), HASHED_ASSETS));
   router.use('/dashboard', express.static(dashboardDir, { maxAge: '1h', setHeaders: (res, filePath) => { if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate'); } }));
   router.get('/dashboard/*', (_req: Request, res: Response) => {
@@ -102,22 +108,6 @@ export function staticRoutes(
   });
   router.get('/dashboard', (_req: Request, res: Response) => {
     res.redirect('/dashboard/');
-  });
-
-  // LOTR guest page — serve dashboard SPA at /lotr (campaign, temporary)
-  router.get('/lotr', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.sendFile(path.join(dashboardDir, 'index.html'));
-  });
-
-  // Ansem experience — public "Speak to Ansem" page; serve dashboard SPA at /ansem
-  router.get('/ansem', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.sendFile(path.join(dashboardDir, 'index.html'));
-  });
-  router.get('/dashboard/ansem', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-    res.sendFile(path.join(dashboardDir, 'index.html'));
   });
 
   // Chat SPA at /chat
