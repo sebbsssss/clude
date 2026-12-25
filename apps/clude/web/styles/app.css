@@ -603,20 +603,18 @@ dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 2px;
-  min-height: 36px;
-  opacity: 0;
-  transition: opacity 0.12s;
 }
 .question .tools {
-  margin: -4px 0 -20px;
+  height: 36px;
+  margin: -6px 0 -30px;
 }
-article:hover > .tools,
-article:focus-within > .tools,
-.tools.stay {
-  opacity: 1;
-}
-@media (hover: none) {
-  .tools {
+@media (hover: hover) {
+  .question .tools {
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .question:hover .tools,
+  .question:focus-within .tools {
     opacity: 1;
   }
 }
@@ -629,7 +627,7 @@ article:focus-within > .tools,
   min-width: 0;
 }
 .answer .tools {
-  margin: -4px 0 0 -8px;
+  margin: -6px 0 -8px -9px;
 }
 
 /* The mark of Clude, waiting for the first word. */
@@ -1142,8 +1140,6 @@ article:focus-within > .tools,
 }
 .steps > li {
   position: relative;
-  display: grid;
-  gap: 10px;
   padding-left: 32px;
   counter-increment: step;
 }
@@ -1154,8 +1150,9 @@ article:focus-within > .tools,
   color: var(--blue-text);
   font-weight: 500;
 }
-.steps .button {
-  justify-self: start;
+.steps > li > * + :not(a, code),
+.steps > li > .copy-line {
+  margin-top: 10px;
 }
 .steps blockquote {
   max-height: 150px;
@@ -1449,9 +1446,12 @@ progress::-moz-progress-bar {
     height: 44px;
     color: var(--ink);
   }
-  .bar span {
+  .bar > span {
     min-width: 44px;
     font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .side li > a {
     min-height: 44px;
@@ -1488,6 +1488,9 @@ progress::-moz-progress-bar {
   }
   .above .button {
     flex: 1;
+  }
+  .tabs {
+    border-bottom: 0;
   }
   .meter {
     grid-template-columns: 1fr auto;

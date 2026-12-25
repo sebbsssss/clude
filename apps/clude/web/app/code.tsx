@@ -37,7 +37,7 @@ export function pieces(text: string, language: string): [string, string?][] {
   let at = 0;
   for (const it of text.matchAll(all)) {
     const { remark, quoted, number, word } = it.groups!;
-    const kind = remark ? 'remark' : quoted ? 'quoted' : number ? 'number' : word && known.has(word) ? 'word' : undefined;
+    const kind = remark ? 'remark' : quoted ? 'quoted' : number ? 'number' : word && known.has(word) && text[it.index - 1] !== '.' ? 'word' : undefined;
     if (!kind) continue;
     if (it.index > at) found.push([text.slice(at, it.index)]);
     found.push([it[0], kind]);

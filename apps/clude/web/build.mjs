@@ -57,6 +57,17 @@ function places(metafile) {
   return found;
 }
 
+/** Everything that `path` cannot start without. */
+function needed(metafile, path, found = []) {
+  for (const it of metafile.outputs[`dist${path}`].imports) {
+    const part = it.path.replace(/^dist/, '');
+    if (it.kind !== 'import-statement' || found.includes(part)) continue;
+    found.push(part);
+    needed(metafile, part, found);
+  }
+  return found;
+}
+
 function pages(metafile) {
   const place = places(metafile);
   const plans = JSON.parse(readFileSync(at('..', 'plans.json'), 'utf8'));
@@ -67,6 +78,8 @@ function pages(metafile) {
     siteScript: place['site/site.ts'],
     appLook: place['styles/app.css'],
     appScript: place['app/main.tsx'],
+    // Without these a browser finds out about the parts of the app only after reading the first one.
+    appParts: needed(metafile, place['app/main.tsx']).map((path) => `<link rel="modulepreload" href="${path}">`).join('\n'),
     font: place['fonts/funnel-sans.woff2'],
     year: String(new Date().getFullYear()),
   };

@@ -2,7 +2,7 @@ import { signal } from '@preact/signals';
 import { type ComponentType, render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { call } from './api';
-import { fresh } from './chats';
+import { conversation, fresh } from './chats';
 import { take } from './first';
 import { Waiting } from './icons';
 import { ChatPage } from './pages/chat';
@@ -43,10 +43,17 @@ const PAGES: Record<string, [string, ComponentType]> = {
 
 const unreachable = signal(false);
 
+/** The page asks for this before the app has even arrived. */
+declare global {
+  var asked: Promise<Response | null> | undefined;
+}
+
 async function begin(): Promise<void> {
   unreachable.value = false;
   try {
-    welcome(await call<Start>('GET', '/start'));
+    const early = await self.asked;
+    self.asked = undefined;
+    welcome(early?.ok ? await early.json() : await call<Start>('GET', '/start'));
   } catch {
     unreachable.value = true;
   }
@@ -89,7 +96,7 @@ function Inside() {
     <div class="inside">
       <Sidebar />
       <div class="main">
-        <Bar title={title} />
+        <Bar title={title || (at.startsWith('/app/chat/') ? conversation(at.slice(10)).title.value : '')} />
         <Page key={at.startsWith('/app/chat') ? 'chat' : at} />
       </div>
     </div>

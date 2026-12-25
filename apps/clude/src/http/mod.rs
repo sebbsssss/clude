@@ -8,6 +8,7 @@ mod fields;
 mod guard;
 mod mcp;
 mod oauth;
+mod site;
 mod v1;
 
 use std::{any::Any, net::SocketAddr, sync::Arc, time::Duration};
@@ -22,7 +23,10 @@ use axum::{
 };
 use serde_json::json;
 use tokio::net::TcpListener;
-use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::{
+    catch_panic::CatchPanicLayer,
+    compression::{CompressionLayer, DefaultPredicate, Predicate, predicate::SizeAbove},
+};
 use tracing::Instrument;
 use uuid::Uuid;
 
@@ -49,6 +53,7 @@ pub struct App {
     pub chat: Option<Arc<Chat>>,
     pub privy: Option<Privy>,
     pub limits: guard::Limits,
+    pub site: Arc<site::Site>,
 }
 
 pub type Shared = Arc<App>;
@@ -62,7 +67,12 @@ impl App {
         let reader = claude.clone().map(|client| Reader { client, model: models::HELPER.into() });
         let vectors = config.embedding.clone().map(|settings| Vectors::new(http.clone(), settings));
         let engine = Arc::new(Engine::new(db.clone(), reader, vectors));
+        let site = Arc::new(site::Site::new(&config)?);
+        if site.is_empty() {
+            tracing::warn!("this program was built without its pages: there is no website and no app");
+        }
         Ok(Arc::new(Self {
+            site,
             chat: claude.map(|claude| Arc::new(Chat { store: Store { db: db.clone() }, claude, engine: engine.clone() })),
             engine,
             privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
@@ -97,7 +107,8 @@ pub fn router(app: Shared) -> Router {
         .route("/health", get(health))
         .route("/internal/cron", get(cron::round))
         .merge(api.merge(for_apps).layer(from_fn(no_store)))
-        .fallback(|| async { ApiError::not_found("There is nothing at this address") })
+        .fallback(get(site::page).fallback(site::nothing))
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(SizeAbove::new(600))))
         .layer(CatchPanicLayer::custom(panicked))
         .layer(from_fn(traced))
         .layer(from_fn_with_state(app.clone(), security_headers))

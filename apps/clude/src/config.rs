@@ -115,7 +115,13 @@ impl Config {
                 }),
                 None => None,
             },
-            support_email: text("SUPPORT_EMAIL"),
+            support_email: match text("SUPPORT_EMAIL") {
+                // It is put into the pages as it is.
+                Some(it) if !it.contains('@') || it.contains(['<', '>', '"', '\'', '&', ' ']) => {
+                    return Err(ConfigError("SUPPORT_EMAIL is not an email address".into()));
+                }
+                it => it,
+            },
             cron_secret: text("CRON_SECRET"),
             address_header: text("CLIENT_ADDRESS_HEADER").or_else(|| text("VERCEL").map(|_| "x-real-ip".into())),
             on_vercel: text("VERCEL").is_some(),

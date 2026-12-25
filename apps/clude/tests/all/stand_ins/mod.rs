@@ -90,7 +90,6 @@ impl StandIns {
             .route("/claude/v1/files", post(claude::keep_file))
             .route("/claude/v1/files/{id}", delete(claude::drop_file))
             .route("/vectors", post(vectors::answer))
-            .route("/privy/api/v1/apps/{app}", get(privy::about))
             .route("/privy/api/v1/apps/{app}/jwks.json", get(privy::keys))
             .nest("/privy/api/v1", privy::routes())
             .route("/apps/{name}", get(published))

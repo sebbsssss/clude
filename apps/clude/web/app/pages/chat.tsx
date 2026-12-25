@@ -281,8 +281,9 @@ const Answer = memo(function Answer({ it, chat, question, last }: { it: Message;
       {it.state === 'failed' && <p class="hint">{it.problem ?? 'The answer broke off. Try again in a moment'}.</p>}
       {it.without_memory && <p class="hint">Your notes could not be reached just now, so this answer was written without them.</p>}
       {it.recalled.length > 0 && <Based notes={it.recalled} />}
+      <Learned it={it} chat={chat} />
       {!writing && (
-        <div class={`tools ${last ? 'stay' : ''}`}>
+        <div class="tools">
           {it.content && <Copy text={it.content} class="tool" />}
           {question && last && <Tool icon="again" label="Another answer" onClick={again} disabled={chat.writing.value} />}
           {last && broken && question && (
@@ -292,7 +293,6 @@ const Answer = memo(function Answer({ it, chat, question, last }: { it: Message;
           )}
         </div>
       )}
-      <Learned it={it} chat={chat} />
     </article>
   );
 });

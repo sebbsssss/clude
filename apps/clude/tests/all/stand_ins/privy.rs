@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{Next, from_fn},
     response::{IntoResponse, Response},
-    routing::post,
+    routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jiff::Timestamp;
@@ -73,16 +73,16 @@ pub async fn keys(State(own): State<StandIns>) -> Json<Value> {
     Json(json!({ "keys": [key] }))
 }
 
-pub async fn about() -> Response {
-    let about = json!({
+async fn about() -> Json<Value> {
+    Json(json!({
         "id": APP, "email_auth": true, "wallet_auth": true, "solana_wallet_auth": true, "custom_api_url": null,
         "enabled_captcha_provider": null, "captcha_site_key": ""
-    });
-    ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(about)).into_response()
+    }))
 }
 
 pub fn routes() -> Router<StandIns> {
     Router::new()
+        .route("/apps/{app}", get(about).options(async || ()))
         .route("/passwordless/init", post(send_code).options(async || ()))
         .route("/passwordless/authenticate", post(check_code).options(async || ()))
         .route("/siws/init", post(nonce).options(async || ()))

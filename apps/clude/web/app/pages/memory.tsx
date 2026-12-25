@@ -175,9 +175,15 @@ export function MemoryPage() {
   );
 }
 
+interface Version {
+  memory: string;
+  previous_memory: string | null;
+  at: string;
+}
+
 function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory) => Memory | null) => void; back: (note: Memory) => void }) {
   const [editing, setEditing] = useState(false);
-  const [history, setHistory] = useState<{ event: string; memory: string; previous_memory: string | null; at: string }[] | null>(null);
+  const [history, setHistory] = useState<Version[] | null>(null);
   const changed = note.updated_at !== note.created_at;
   if (editing) {
     return (
@@ -213,8 +219,8 @@ function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory)
                 onClick={() =>
                   history
                     ? setHistory(null)
-                    : call<{ results: NonNullable<typeof history> }>('GET', `/memories/${note.id}/history`).then(
-                        (it) => setHistory(it.results),
+                    : call<{ results: Version[] }>('GET', `/memories/${note.id}/history`).then(
+                        ({ results }) => (results.some((it) => it.previous_memory) ? setHistory(results) : tell('Only the date was changed')),
                         (error) => tell(said(error)),
                       )
                 }

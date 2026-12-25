@@ -47,8 +47,18 @@ export function forget(name: string): void {
 export type Theme = 'auto' | 'light' | 'dark';
 export const theme = signal<Theme>((recall('clude:theme') as Theme) ?? 'auto');
 
+/** Around the page, where a phone shows its own colour. */
+const AROUND = { light: '#ffffff', dark: '#0d0f18' };
+function around(value: Theme): void {
+  for (const it of document.querySelectorAll<HTMLMetaElement>('meta[name=theme-color]')) {
+    it.content = AROUND[value === 'auto' ? (it.media.includes('dark') ? 'dark' : 'light') : value];
+  }
+}
+around(theme.value);
+
 export function setTheme(value: Theme): void {
   theme.value = value;
+  around(value);
   if (value === 'auto') {
     forget('clude:theme');
     delete document.documentElement.dataset.theme;

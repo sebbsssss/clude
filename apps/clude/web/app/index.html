@@ -5,13 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Clude</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0f18" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="preload" href="{{font}}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{appLook}}">
-<script>try{const t=localStorage.getItem('clude:theme');if(t)document.documentElement.dataset.theme=t}catch{}</script>
+<script>try{const t=localStorage.getItem('clude:theme');if(t)document.documentElement.dataset.theme=t}catch{}self.asked=fetch('/api/app/start').catch(()=>null)</script>
+{{appParts}}
 <script type="module" src="{{appScript}}"></script>
 </head>
 <body>

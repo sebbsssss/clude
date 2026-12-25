@@ -575,6 +575,7 @@ DECLARE
   v_stored integer;
   v_max    integer;
   v_delta  integer := 0;
+  v_now    timestamptz;
 BEGIN
   -- One writer at a time per customer: keeps the stored count exact and the checks below honest.
   SELECT a.memories_stored, a.max_memories INTO v_stored, v_max
@@ -589,6 +590,7 @@ BEGIN
   END IF;
 
   FOR c IN SELECT value FROM jsonb_array_elements(p_changes) LOOP
+    v_now    := clock_timestamp(); -- not now(), so that they keep their order
     v_op     := c->>'op';
     v_text   := c->>'memory';
     v_date   := (c->>'event_date')::date;
@@ -628,7 +630,7 @@ BEGIN
       END IF;
       UPDATE memories m
          SET memory = v_text, event_date = v_date, metadata = m.metadata || v_meta, embedding = v_vector,
-             updated_at = now()
+             updated_at = v_now
        WHERE m.id = v_target.id;
       IF v_text <> v_target.memory THEN
         INSERT INTO memory_history (memory_id, old_memory, new_memory) VALUES (v_target.id, v_target.memory, v_text);
@@ -641,8 +643,8 @@ BEGIN
 
     v_new := NULL;
     INSERT INTO memories AS m
-        (account_id, user_id, agent_id, app_id, run_id, memory, event_date, metadata, source, embedding)
-      VALUES (p_account, p_user, p_agent, p_app, p_run, v_text, v_date, v_meta, p_source, v_vector)
+        (account_id, user_id, agent_id, app_id, run_id, memory, event_date, metadata, source, embedding, created_at, updated_at)
+      VALUES (p_account, p_user, p_agent, p_app, p_run, v_text, v_date, v_meta, p_source, v_vector, v_now, v_now)
       ON CONFLICT DO NOTHING RETURNING m.id INTO v_new;
     IF v_new IS NOT NULL THEN
       v_delta := v_delta + 1;
