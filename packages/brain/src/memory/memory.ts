@@ -432,55 +432,78 @@ function isDuplicateWrite(source: string, summary: string): boolean {
 
 // ─────────── Installed wiki packs cache ───────────
 //
-// storeMemory() runs on every memory write. Querying wiki_pack_installations
-// every time would be wasteful — pack lists change rarely. Cache per wallet
-// for 60s. Workspace pack is implicit so a missing/empty cache still
-// triggers default-pack categorisation.
+// storeMemory() needs the owner's packs before it can insert, and pack lists
+// change rarely. A list is used for 60s without asking again. After that it is
+// still used at once, and one refresh runs in the background. Without a list,
+// or with one older than 24h, the store waits for the database. Workspace pack
+// is implicit, so a failed lookup still triggers default-pack categorisation.
 
 interface InstalledPacksCacheEntry {
   ids: string[];
-  expiresAt: number;
+  freshUntil: number;
+  usableUntil: number;
+  refreshing: boolean;
 }
+/** Oldest list first: every new answer moves its owner to the end. */
 const installedPacksCache = new Map<string, InstalledPacksCacheEntry>();
-const INSTALLED_PACKS_TTL_MS = 60_000;
+const INSTALLED_PACKS_FRESH_MS = 60_000;
+const INSTALLED_PACKS_MAX_AGE_MS = 24 * 60 * 60_000;
+const INSTALLED_PACKS_MAX_OWNERS = 200;
+/** Goes up with every invalidation, so that a lookup already running then does not write its old answer. */
+let installedPacksInvalidations = 0;
 
 async function getInstalledPackIdsCached(ownerWallet: string | null): Promise<string[]> {
-  const key = ownerWallet ?? '__no_owner__';
+  if (!ownerWallet) return [DEFAULT_PACK_ID];
   const now = Date.now();
-  const cached = installedPacksCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.ids;
+  const cached = installedPacksCache.get(ownerWallet);
+  if (!cached || cached.usableUntil <= now) return lookUpInstalledPacks(ownerWallet, now);
 
+  if (cached.freshUntil <= now && !cached.refreshing) {
+    cached.refreshing = true;
+    void lookUpInstalledPacks(ownerWallet, now).then(() => { cached.refreshing = false; });
+  }
+  return cached.ids;
+}
+
+/** Asks the database and remembers the answer. Never rejects. */
+async function lookUpInstalledPacks(ownerWallet: string, now: number): Promise<string[]> {
+  const invalidations = installedPacksInvalidations;
   let ids: string[] = [DEFAULT_PACK_ID];
-  if (ownerWallet) {
-    try {
-      const db = getDb();
-      const { data, error } = await db
-        .from('wiki_pack_installations')
-        .select('pack_id')
-        .eq('owner_wallet', ownerWallet);
-      if (!error && data) {
-        const fromDb = data.map((r) => r.pack_id);
-        ids = Array.from(new Set([DEFAULT_PACK_ID, ...fromDb]));
-      }
-    } catch (err) {
-      log.debug({ err }, 'Failed to fetch installed packs (using default only)');
-    }
+  let maxAge = INSTALLED_PACKS_MAX_AGE_MS;
+  try {
+    const { data, error } = await getDb()
+      .from('wiki_pack_installations')
+      .select('pack_id')
+      .eq('owner_wallet', ownerWallet);
+    if (error) throw error;
+    ids = Array.from(new Set([DEFAULT_PACK_ID, ...data.map((r) => r.pack_id)]));
+  } catch (err) {
+    log.debug({ err }, 'Failed to fetch installed packs');
+    // A failure never replaces a list that is still usable; the next store asks again.
+    const known = installedPacksCache.get(ownerWallet);
+    if (known && known.usableUntil > now) return known.ids;
+    maxAge = INSTALLED_PACKS_FRESH_MS;
   }
 
-  installedPacksCache.set(key, { ids, expiresAt: now + INSTALLED_PACKS_TTL_MS });
-
-  // Bound cache size — evict expired entries when we cross 200 wallets.
-  if (installedPacksCache.size > 200) {
-    for (const [k, v] of installedPacksCache) {
-      if (v.expiresAt <= now) installedPacksCache.delete(k);
+  if (invalidations === installedPacksInvalidations) {
+    installedPacksCache.delete(ownerWallet);
+    installedPacksCache.set(ownerWallet, {
+      ids,
+      freshUntil: now + INSTALLED_PACKS_FRESH_MS,
+      usableUntil: now + maxAge,
+      refreshing: false,
+    });
+    if (installedPacksCache.size > INSTALLED_PACKS_MAX_OWNERS) {
+      const [oldest] = installedPacksCache.keys();
+      installedPacksCache.delete(oldest);
     }
   }
-
   return ids;
 }
 
-/** Test/admin helper: clear the installed-packs cache (e.g. after install/uninstall). */
+/** Clear the installed-packs cache (after install/uninstall, and in tests). */
 export function invalidateInstalledPacksCache(ownerWallet?: string): void {
+  installedPacksInvalidations++;
   if (ownerWallet) installedPacksCache.delete(ownerWallet);
   else installedPacksCache.clear();
 }
