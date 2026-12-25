@@ -209,7 +209,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     try {
       final dio = Dio();
       final res = await dio.get(
-        '${Env.apiBaseUrl}/api/cortex/stats',
+        '${Env.apiBaseUrl}/api/cortex/stats?check=1',
         options: Options(
           headers: {'Authorization': 'Bearer $key'},
           validateStatus: (status) => true,
