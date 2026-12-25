@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::world::World;
 
 const HOME: &str = "<!doctype html><title>Home</title><link rel=canonical href=\"https://clude.io/\"><script>let a = 1</script>\
-                    <!--help--><a href=\"mailto:support@example.invalid\">Help</a><!--/help--><p>End";
+                    <!--help--><a href=\"mailto:support@example.invalid\">Help</a><!--/help-->\
+                    <p>By <!--company-->Example Company<!--/company--><!--no-company-->nobody<!--/no-company--><p>End";
 
 /// A small website.
 struct Pages(PathBuf);
@@ -38,9 +39,14 @@ impl Pages {
         Self(folder)
     }
 
-    async fn world(&self, help: Option<&str>) -> World {
-        let (folder, help) = (self.0.to_str().unwrap().to_owned(), help.map(str::to_owned));
-        World::with(move |config| (config.web_dir, config.support_email) = (Some(folder), help)).await
+    async fn world(&self, help: Option<&str>, company: Option<&str>) -> World {
+        let folder = self.0.to_str().unwrap().to_owned();
+        World::with(|config| {
+            config.web_dir = Some(folder);
+            config.support_email = help.map(str::to_owned);
+            config.company = company.map(str::to_owned);
+        })
+        .await
     }
 }
 
@@ -64,24 +70,25 @@ async fn untouched(world: &World, path: &str, takes: &str) -> String {
 #[tokio::test]
 async fn pages_carry_the_address_of_this_server() {
     let pages = Pages::new();
-    let world = pages.world(Some("help@clude.test")).await;
+    let world = pages.world(Some("help@clude.test"), Some("Clude & <Sons>, 1 Main St")).await;
     let home = world.call("GET", "/", &[], None).await;
     assert_eq!((home.status, home.header("content-type")), (200, "text/html; charset=utf-8"));
     assert!(home.text.contains(&format!("href=\"{}/\"", world.site)) && !home.text.contains("clude.io"), "{}", home.text);
     assert!(home.text.contains("mailto:help@clude.test"), "{}", home.text);
+    assert!(home.text.ends_with("<p>By Clude &amp; &lt;Sons&gt;, 1 Main St<p>End"), "{}", home.text);
     let docs = world.call("GET", "/docs.md", &[], None).await;
     assert_eq!((docs.text.as_str(), docs.header("content-type")), (&*format!("See {}/docs\n", world.site), "text/markdown; charset=utf-8"));
 
-    // Nobody has said where people get help: then no page talks about it.
-    let world = pages.world(None).await;
+    // Nobody has said who runs this and where people get help.
+    let world = pages.world(None, None).await;
     let home = world.call("GET", "/", &[], None).await;
-    assert!(!home.text.contains("Help") && home.text.ends_with("<p>End"), "{}", home.text);
+    assert!(!home.text.contains("Help") && home.text.ends_with("<p>By nobody<p>End"), "{}", home.text);
 }
 
 #[tokio::test]
 async fn pages_run_only_what_is_ours() {
     let pages = Pages::new();
-    let world = pages.world(None).await;
+    let world = pages.world(None, None).await;
     let home = world.call("GET", "/", &[], None).await;
     let script = STANDARD.encode(Sha256::digest("let a = 1"));
     let policy = home.header("content-security-policy");
@@ -102,7 +109,7 @@ async fn pages_run_only_what_is_ours() {
 #[tokio::test]
 async fn every_page_has_one_address() {
     let pages = Pages::new();
-    let world = pages.world(None).await;
+    let world = pages.world(None, None).await;
     for (from, to) in [
         ("/index.html", "/"),
         ("/docs/", "/docs"),
@@ -127,7 +134,7 @@ async fn every_page_has_one_address() {
 #[tokio::test]
 async fn what_does_not_exist() {
     let pages = Pages::new();
-    let world = pages.world(None).await;
+    let world = pages.world(None, None).await;
     let page = world.call("GET", "/nothing", &[], None).await;
     assert!(page.status == 404 && page.text.contains("Nothing here"), "{}", page.text);
     assert_eq!(world.call("GET", "/not-found", &[], None).await.status, 404);
@@ -145,7 +152,7 @@ async fn what_does_not_exist() {
 #[tokio::test]
 async fn nothing_is_sent_twice_or_bigger_than_needed() {
     let pages = Pages::new();
-    let world = pages.world(None).await;
+    let world = pages.world(None, None).await;
     let plain = ("accept-encoding", "identity");
     let docs = world.call("GET", "/docs", &[plain], None).await;
     let tag = docs.header("etag").to_owned();

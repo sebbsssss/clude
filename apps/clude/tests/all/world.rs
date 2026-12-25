@@ -131,6 +131,7 @@ impl World {
                 url: format!("{}/stripe", outside.url),
             }),
             support_email: None,
+            company: None,
             cron_secret: None,
             address_header: None,
             on_vercel: false,

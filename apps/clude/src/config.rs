@@ -27,6 +27,9 @@ pub struct Config {
     pub stripe: Option<Stripe>,
     /// `SUPPORT_EMAIL`: shown to customers.
     pub support_email: Option<String>,
+    /// `COMPANY`: name and address of whoever runs this. Without it the privacy page and the terms say
+    /// that they are not finished.
+    pub company: Option<String>,
     /// `CRON_SECRET`: whoever calls the clean-up address has to know it.
     pub cron_secret: Option<String>,
     /// `CLIENT_ADDRESS_HEADER`: the header in which the host in front of us says who is calling, for
@@ -132,6 +135,7 @@ impl Config {
                 }
                 it => it,
             },
+            company: text("COMPANY"),
             cron_secret: text("CRON_SECRET"),
             address_header: text("CLIENT_ADDRESS_HEADER").or_else(|| text("VERCEL").map(|_| "x-real-ip".into())),
             on_vercel: text("VERCEL").is_some(),

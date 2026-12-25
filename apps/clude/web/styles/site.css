@@ -527,6 +527,14 @@ details p {
   letter-spacing: -0.04em;
   line-height: 1;
 }
+.plain .part {
+  padding-top: 0;
+  padding-bottom: clamp(56px, 7vw, 104px);
+}
+.plain .part h2 {
+  font-size: clamp(28px, 2.8vw, 40px);
+  letter-spacing: -0.03em;
+}
 .page > p {
   max-width: 34em;
   margin-top: 20px;
@@ -588,6 +596,29 @@ details p {
 }
 .text pre code {
   font-size: inherit;
+}
+.code {
+  position: relative;
+}
+.code .button {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: #2b3166;
+}
+.code .button:hover {
+  background: var(--blue);
+}
+/* Where there is a pointer, the button only shows up when it can be wanted. */
+@media (hover: hover) {
+  .code .button {
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .code:hover .button,
+  .code:focus-within .button {
+    opacity: 1;
+  }
 }
 .text .table {
   overflow-x: auto;

@@ -109,13 +109,14 @@ function pages(metafile) {
   };
 
   for (const file of readdirSync(at('site/pages'))) {
-    const [about, body] = head(read('site/pages', file));
+    const [about, content] = head(read('site/pages', file));
     if (file.endsWith('.md')) {
-      const { html, contents } = document(body);
-      page(file.replace(/\.md$/, '.html'), { ...about, body: read('site/document.html').replace('{{contents}}', contents).replace('{{text}}', () => html) });
-      if (about.raw) put(file, `# ${about.title}\n\n${body.trim()}\n`);
+      const { html, contents } = document(content);
+      const body = fill(read('site/document.html'), { title: about.title, contents, text: html });
+      page(file.replace(/\.md$/, '.html'), { ...about, body });
+      if (about.raw) put(file, `# ${about.title}\n\n${content.trim()}\n`);
     } else {
-      page(file, { ...about, body, listed: about.listed !== 'no' });
+      page(file, { ...about, body: content, listed: about.listed !== 'no' });
     }
   }
 
@@ -166,6 +167,10 @@ function document(text) {
     table(token) {
       return `<div class="table">${Renderer.prototype.table.call(this, token)}</div>`;
     },
+    code(token) {
+      const html = Renderer.prototype.code.call(this, token).trim().replace('<pre>', '<pre tabindex="0">');
+      return `<div class="code">${html}<button class="button small" data-copy>Copy</button></div>\n`;
+    },
   };
   const html = new Marked({ renderer }).parse(text);
   return { html, contents: contents.join('') };
@@ -174,7 +179,8 @@ function document(text) {
 function planTable() {
   const count = (n) => n.toLocaleString('en-US');
   // What the month's chat is enough for, roughly: about 2.2 cents for an answer of the big model with
-  // its history, and a tenth of a cent for one of the fast model.
+  // its history, and a tenth of a cent for one of the fast model. The big one may use four fifths of it,
+  // see src/models.rs.
   const about = (n) => count(Number(n.toPrecision(n < 1000 ? 1 : 2)));
   return plans
     .map(
@@ -182,7 +188,7 @@ function planTable() {
   <h3>${plan.name}</h3>
   <p class="price"><b>$${plan.monthly_usd}</b> ${plan.monthly_usd ? 'a month' : 'for as long as you like'}</p>
   <ul>
-    <li><b>Chat</b> about ${about(plan.chat_usd / 0.022)} answers a month from Opus, or about ${about(plan.chat_usd / 0.001)} from Haiku</li>
+    <li><b>Chat</b> about ${about((plan.chat_usd * 0.8) / 0.022)} answers a month from Opus, or about ${about(plan.chat_usd / 0.001)} from Haiku</li>
     <li><b>Memory</b> ${count(plan.memories)} notes</li>
     <li><b>Apps and API</b> ${count(plan.adds)} additions and ${count(plan.searches)} searches a month</li>
   </ul>

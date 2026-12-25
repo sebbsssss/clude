@@ -25,8 +25,7 @@ include!(concat!(env!("OUT_DIR"), "/pages.rs"));
 /// What the builder of the pages writes, because it does not know where they will be.
 const SITE: &str = "https://clude.io";
 const HELP: &str = "support@example.invalid";
-/// What stands between these is left out when nobody has said where people get help.
-const IF_HELP: (&str, &str) = ("<!--help-->", "<!--/help-->");
+const COMPANY: &str = "Example Company";
 
 /// Pages of the old website, and where people find the same now. Anything below them goes there too.
 const MOVED: &[(&str, &str)] = &[
@@ -108,14 +107,24 @@ fn read(folder: &Path, inside: &str) -> std::io::Result<Vec<(String, Bytes)>> {
 }
 
 fn adapted(text: &str, config: &Config) -> String {
-    let text = if config.site == SITE { text.to_owned() } else { text.replace(SITE, &config.site) };
-    if let Some(address) = &config.support_email {
-        return text.replace(HELP, address);
+    let mut text = if config.site == SITE { text.to_owned() } else { text.replace(SITE, &config.site) };
+    let (help, company) = (config.support_email.as_deref(), config.company.as_deref());
+    for (name, shown) in [("help", help.is_some()), ("company", company.is_some()), ("no-company", company.is_none())] {
+        text = only_if(&text, name, shown);
     }
-    let (mut kept, mut rest) = (String::with_capacity(text.len()), text.as_str());
-    while let Some((before, after)) = rest.split_once(IF_HELP.0) {
+    let company = company.unwrap_or_default().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    text.replace(HELP, help.unwrap_or_default()).replace(COMPANY, &company)
+}
+
+/// What stands between `<!--name-->` and `<!--/name-->` depends on a setting.
+fn only_if(text: &str, name: &str, shown: bool) -> String {
+    let (begin, end) = (format!("<!--{name}-->"), format!("<!--/{name}-->"));
+    let (mut kept, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some((before, after)) = rest.split_once(&begin) {
+        let (inside, after) = after.split_once(&end).unwrap_or((after, ""));
         kept += before;
-        rest = after.split_once(IF_HELP.1).map_or("", |(_, after)| after);
+        kept += if shown { inside } else { "" };
+        rest = after;
     }
     kept + rest
 }

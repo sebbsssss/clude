@@ -1,5 +1,5 @@
 //! The memory for developers: `/api/v1`, opened with an API key. Described for them in the docs page
-//! (`web/site/docs.md`).
+//! (`web/site/pages/docs.md`).
 //!
 //! What was sent is read before the key is looked up, so a mistake in it costs nobody anything.
 //! There are no CORS headers: a key must never be used from a web page.
