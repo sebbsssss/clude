@@ -4,6 +4,7 @@
 //! database name. Each run makes its own database there.
 
 mod app;
+mod busy;
 mod chat;
 mod connect;
 mod from_before;

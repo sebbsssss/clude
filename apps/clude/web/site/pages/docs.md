@@ -154,7 +154,7 @@ Every call says whose memory it is about, with at least one of these names. They
 | --- | --- |
 | `messages` | A text, or a list of up to 200 messages with `role` and `content`, as you send them to a model. Up to 32,000 characters together. |
 | `user_id`, `agent_id`, `app_id`, `run_id` | Whose memory it is. At least one. |
-| `metadata` | An object of your own, up to 4 KB, stored with every new memory. You can search by it. |
+| `metadata` | An object of your own, up to 4 KB and 200 values, stored with every new memory. You can search by it. |
 | `timestamp` | When the conversation took place, in the person's own time and with its offset, such as `2026-05-08T18:30:00-07:00`. “Yesterday” is counted from this day. Without it, Clude takes today's date in UTC, which in an American evening is already tomorrow. |
 | `instructions` | Your own rules for what is worth keeping, up to 1,500 characters. |
 | `infer` | Set it to `false` to store every message word for word, without a model. A message can then have 8,000 characters. |
@@ -218,7 +218,7 @@ This is how you tell Clude what matters to you:
 | `user_id`, `agent_id`, `app_id`, `run_id` | Whose memory to search. At least one. |
 | `limit` | How many to return, 1 to 100. Without it, 10. |
 | `min_score` | Leave out anything below this score, 0 to 1. Without it, everything comes back, best first. |
-| `metadata` | Only memories whose metadata contains these values, for example `{"source": "training-app"}`. |
+| `metadata` | Only memories whose metadata contains these values, for example `{"source": "training-app"}`. Up to 10 values. |
 
 Each result is a memory with a `score`. Clude compares the meaning of your question with the memories and lifts those that share its rare words, such as a name or an order number.
 
@@ -250,7 +250,7 @@ Two limits for large collections: a search looks at the newest 20,000 memories o
 
 | Call | What it does |
 | --- | --- |
-| `GET /memories?user_id=mia` | The memories of a person, newest first, 50 per page. `limit` goes up to 100. Pass `next_cursor` as `cursor` for the next page. |
+| `GET /memories?user_id=mia` | The memories of a person, newest first, 50 per page. `limit` goes up to 100. Pass `next_cursor` as `cursor` for the next page. `metadata` works as in a search. |
 | `GET /memories/{id}` | One memory |
 | `GET /memories/{id}/history` | What it said before, and when it changed |
 | `PATCH /memories/{id}` | Change `memory`, `metadata` or both. New metadata takes the place of the old. |
@@ -273,7 +273,7 @@ Deleted memories leave our database at once, together with their history, and ca
 Your plan sets how many conversations you can add and how many searches you can make in a month, and how many memories you can store. [See the plans](/pricing).
 
 - One add is one conversation, however many facts come out of it. It also counts when there was nothing to remember, because the model has read it.
-- Changing the text of a memory counts as an add. Reading, listing, deleting and changing metadata cost nothing.
+- Changing the text of a memory counts as an add, and listing by `metadata` as a search. Reading, listing without it, deleting and changing metadata cost nothing.
 - Keys that begin with `clk_` and the earlier calls under `/api/cortex` keep working. New programs should use the calls on this page.
 - What connected apps look up and add counts too. The chat in Clude has its own allowance.
 - A call that fails on our side does not count.

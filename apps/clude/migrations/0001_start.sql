@@ -785,14 +785,31 @@ $$;
 
 -- ── Finding memories ────────────────────────────────────────────────────────────────────────────
 
+-- What a program has written under "importance", see src/http/cortex.rs.
+CREATE FUNCTION importance_of(p_value jsonb) RETURNS float8
+LANGUAGE sql IMMUTABLE AS $$ SELECT CASE WHEN jsonb_typeof(p_value) = 'number' THEN p_value::float8 ELSE 0.5 END $$;
+
+-- Whether a memory with this metadata is wanted. NULL: that does not matter.
+--   p_metadata    it contains this
+--   p_types, p_tags, p_importance   only for programs that were written for the Clude before this one:
+--                 of one of these types, with at least one of these tags, at least this important
+CREATE FUNCTION wanted(
+  p_has jsonb, p_metadata jsonb, p_types text[], p_tags text[], p_importance float8
+) RETURNS boolean
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT (p_metadata IS NULL OR p_has @> p_metadata)
+     AND (p_types IS NULL OR coalesce(p_has->>'type', 'semantic') = ANY (p_types))
+     AND (p_tags IS NULL OR coalesce(p_has->'tags' ?| p_tags, false))
+     AND (p_importance IS NULL OR clude.importance_of(p_has->'importance') >= p_importance)
+$$;
+
 -- The memories that best answer p_query. The score runs from 0 to 1: closeness in meaning, lifted
 -- when the memory contains the question's own rare words (names, order numbers), which vectors are
 -- bad at. Words this person's memories do not know at all are left out of the word score.
--- With p_metadata, only memories that contain one of these.
 -- Measured with 10,000 memories of one person: about 25 ms.
 CREATE FUNCTION search_memories(
-  p_account uuid, p_user text, p_agent text, p_app text, p_run text,
-  p_query text, p_embedding real[], p_metadata jsonb[], p_limit integer, p_min_score float8
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_query text, p_embedding real[],
+  p_metadata jsonb, p_types text[], p_tags text[], p_importance float8, p_limit integer, p_min_score float8
 )
 RETURNS TABLE (
   id uuid, memory text, user_id text, agent_id text, app_id text, run_id text, event_date date,
@@ -819,8 +836,7 @@ BEGIN
       FROM memories m
      WHERE m.account_id = p_account AND m.user_id = p_user
        AND (p_agent = '' OR m.agent_id = p_agent) AND (p_app = '' OR m.app_id = p_app)
-       AND (p_run = '' OR m.run_id = p_run)
-       AND (cardinality(p_metadata) = 0 OR m.metadata @> ANY (p_metadata))
+       AND (p_run = '' OR m.run_id = p_run) AND wanted(m.metadata, p_metadata, p_types, p_tags, p_importance)
      -- Hardly anybody has this many. The limit keeps one search from holding up the database.
      ORDER BY m.created_at DESC, m.id DESC LIMIT 20000
   ), mixes AS MATERIALIZED ( -- the same words are often found together: count each mix once
@@ -847,24 +863,31 @@ $$;
 
 -- One page of memories, newest first. p_before + p_before_id continue after the last one seen.
 CREATE FUNCTION list_memories(
-  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_metadata jsonb[], p_limit integer,
-  p_before timestamptz, p_before_id uuid
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text,
+  p_metadata jsonb, p_types text[], p_tags text[], p_importance float8, p_since timestamptz,
+  p_limit integer, p_before timestamptz, p_before_id uuid
 )
 RETURNS TABLE (
   id uuid, memory text, user_id text, agent_id text, app_id text, run_id text, event_date date,
   metadata jsonb, source text, created_at timestamptz, updated_at timestamptz
 )
-LANGUAGE sql STABLE SET search_path = clude AS $$
+LANGUAGE plpgsql STABLE
+SET search_path = clude
+SET plan_cache_mode = force_custom_plan -- the best plan depends on which names are given
+AS $$
+BEGIN
+  RETURN QUERY
   SELECT m.id, m.memory, m.user_id, m.agent_id, m.app_id, m.run_id, m.event_date, m.metadata, m.source,
          m.created_at, m.updated_at
     FROM memories m
    WHERE m.account_id = p_account AND m.user_id = p_user
      AND (p_agent = '' OR m.agent_id = p_agent) AND (p_app = '' OR m.app_id = p_app)
-     AND (p_run = '' OR m.run_id = p_run)
-     AND (cardinality(p_metadata) = 0 OR m.metadata @> ANY (p_metadata))
+     AND (p_run = '' OR m.run_id = p_run) AND wanted(m.metadata, p_metadata, p_types, p_tags, p_importance)
+     AND (p_since IS NULL OR m.created_at >= p_since)
      AND (p_before IS NULL OR (m.created_at, m.id) < (p_before, p_before_id))
    ORDER BY m.created_at DESC, m.id DESC
-   LIMIT p_limit
+   LIMIT p_limit;
+END
 $$;
 
 -- ── Writing answers in the chat ─────────────────────────────────────────────────────────────────

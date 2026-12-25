@@ -14,6 +14,7 @@ use axum::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
+use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
@@ -25,15 +26,14 @@ use super::{
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result},
-    memory::{How, Lesson, ME, Memory, Message, Names, Search, Whose, text},
+    memory::{Filter, How, Lesson, ME, Memory, Message, Names, Search, Whose, text},
     params,
 };
 
 const TYPES: &[&str] = &["episodic", FACT, "procedural", "self_model", "introspective"];
-/// What Clude finds out by itself has no type of its own. For these programs it is one of these.
+/// What Clude finds out by itself has no type of its own. For these programs it is one of these. The
+/// function `wanted` in the database says the same.
 const FACT: &str = "semantic";
-/// How much is looked through when a condition can only be checked here.
-const MANY: i32 = 500;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -62,6 +62,15 @@ async fn register(State(app): State<Shared>) -> ApiError {
 
 async fn open(app: &Shared, KeyHash(hash): KeyHash, kind: Kind) -> Result<Caller> {
     app.accounts.open_with_key(&hash, kind).await?.ok_or_else(wrong_key)
+}
+
+/// Runs a query of ours over all of somebody's own memories, with the account as $1 and `ME` as $2. That
+/// takes one search from the allowance.
+async fn look_through(app: &Shared, key: KeyHash, sql: &str) -> Result<(Uuid, Vec<Row>)> {
+    let mut caller = open(app, key, Kind::Search).await?;
+    let account = caller.account;
+    let work = async { Ok(app.db.look_through(account, sql, params![account, ME]).await?) };
+    Ok((account, calls::counted(app, &mut caller, Kind::Search, work).await?))
 }
 
 // ── Storing ──────────────────────────────────────────────────────────────────────────────────────
@@ -116,84 +125,51 @@ async fn link(State(app): State<Shared>, key: KeyHash) -> Result<Json<Value>> {
 
 // ── Finding ──────────────────────────────────────────────────────────────────────────────────────
 
-/// What a program is looking for.
-#[derive(Default)]
+/// What a program is looking for: with a query the best ones first, otherwise the newest.
 struct Wanted {
     query: Option<String>,
-    /// One of these. Without any: of every type.
-    types: Vec<String>,
-    /// At least one of these.
-    tags: Vec<String>,
-    /// Exactly these.
-    about: Map<String, Value>,
-    min_importance: f64,
+    filter: Filter,
 }
 
 impl Wanted {
     fn read(body: &Value) -> Self {
         let about = ["related_user", "related_wallet"].into_iter().filter_map(|name| Some((name.into(), some_text(&body[name])?.into())));
+        let about: Map<String, Value> = about.collect();
+        let list = |name: &str| Some(words(&body[name])).filter(|it| !it.is_empty());
         Self {
             query: some_text(&body["query"]).map(|it| text::storable(text::cut(it, 2_000))),
-            types: words(&body["memory_types"]),
-            tags: words(&body["tags"]),
-            about: about.collect(),
-            min_importance: body["min_importance"].as_f64().unwrap_or(0.0),
+            filter: Filter {
+                metadata: (!about.is_empty()).then_some(Value::Object(about)),
+                types: list("memory_types").map(known),
+                tags: list("tags"),
+                importance: body["min_importance"].as_f64().filter(|it| *it > 0.0),
+                since: None,
+            },
         }
-    }
-
-    /// The database cannot look for memories without a type, and these are facts, too.
-    fn checks_types_here(&self) -> bool {
-        self.types.iter().any(|it| it == FACT)
-    }
-
-    /// What the database looks for: a memory has to have everything in one of these.
-    fn conditions(&self) -> Vec<Value> {
-        let any = |list: &[String]| -> Vec<Option<String>> {
-            if list.is_empty() { vec![None] } else { list.iter().cloned().map(Some).collect() }
-        };
-        let mut all = Vec::new();
-        for kind in any(if self.checks_types_here() { &[] } else { &self.types }) {
-            for tag in any(&self.tags) {
-                let mut one = self.about.clone();
-                one.extend(kind.iter().map(|it| ("type".into(), json!(it))));
-                one.extend(tag.map(|it| ("tags".into(), json!([it]))));
-                all.push(Value::Object(one));
-            }
-        }
-        all.retain(|it| it != &json!({}));
-        all
-    }
-
-    /// The rest.
-    fn fits(&self, memory: &Memory) -> bool {
-        (self.types.is_empty() || self.types.iter().any(|it| it == type_of(memory))) && importance_of(memory) >= self.min_importance
-    }
-
-    /// How many to ask the database for, so that enough of them fit.
-    fn look_through(&self, limit: usize) -> i32 {
-        if self.checks_types_here() || self.min_importance > 0.0 { MANY } else { limit as i32 }
     }
 }
 
-/// With a query the best ones first, otherwise the newest. Only a search counts.
-async fn find(app: &Shared, key: KeyHash, wanted: &Wanted, limit: usize) -> Result<Vec<(Memory, Option<f64>)>> {
-    let me = Names::me();
-    let (metadata, many) = (wanted.conditions(), wanted.look_through(limit));
-    let kind = if wanted.query.is_some() { Kind::Search } else { Kind::Nothing };
+/// When none of these types exists, nothing is left, and nothing will be found.
+fn known(mut types: Vec<String>) -> Vec<String> {
+    types.retain(|it| TYPES.contains(&it.as_str()));
+    types
+}
+
+/// Counts as a search when the memories have to be looked through, also without a query.
+async fn find(app: &Shared, key: KeyHash, wanted: Wanted, limit: usize) -> Result<Vec<(Memory, Option<f64>)>> {
+    let Wanted { query, filter } = wanted;
+    let kind = if query.is_some() || filter.looks_inside() { Kind::Search } else { Kind::Nothing };
     let mut caller = open(app, key, kind).await?;
-    let mut found: Vec<(Memory, Option<f64>)> = match &wanted.query {
-        Some(query) => {
-            let search = Search { names: &me, query, metadata: &metadata, limit: many, min_score: 0.0 };
-            let account = caller.account;
-            let work = async { Ok(app.engine.search(account, search).await?) };
-            let found = calls::counted(app, &mut caller, kind, work).await?;
-            found.into_iter().map(|(memory, score)| (memory, Some(score))).collect()
-        }
-        None => app.engine.list(caller.account, &me, &metadata, many, None).await?.into_iter().map(|memory| (memory, None)).collect(),
+    let (account, me, limit) = (caller.account, Names::me(), limit as i32);
+    let work = async {
+        let Some(query) = &query else {
+            let newest = app.engine.list(account, &me, &filter, limit, None).await?;
+            return Ok(newest.into_iter().map(|memory| (memory, None)).collect());
+        };
+        let found = app.engine.search(account, Search { names: &me, query, filter, limit, min_score: 0.0 }).await?;
+        Ok(found.into_iter().map(|(memory, score)| (memory, Some(score))).collect())
     };
-    found.retain(|(memory, _)| wanted.fits(memory));
-    found.truncate(limit);
-    Ok(found)
+    calls::counted(app, &mut caller, kind, work).await
 }
 
 /// At most `max`, `otherwise` when nothing sensible was asked for.
@@ -203,15 +179,15 @@ fn limit_in(body: &Value, otherwise: u64, max: u64) -> usize {
 
 async fn recall(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Json<Value>> {
     let wanted = Wanted::read(&body);
-    if wanted.query.is_none() && wanted.tags.is_empty() && wanted.types.is_empty() {
+    if wanted.query.is_none() && wanted.filter.tags.is_none() && wanted.filter.types.is_none() {
         return Err(ApiError::refused("At least one of query, tags, or memory_types is required"));
     }
-    let found = find(&app, key, &wanted, limit_in(&body, 10, 50)).await?;
+    let found = find(&app, key, wanted, limit_in(&body, 10, 50)).await?;
     in_full(&app, found).await
 }
 
 async fn summaries(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Json<Value>> {
-    let found = find(&app, key, &Wanted::read(&body), limit_in(&body, 20, 100)).await?;
+    let found = find(&app, key, Wanted::read(&body), limit_in(&body, 20, 100)).await?;
     let numbers = numbers(&app, found.iter().map(|(memory, _)| memory.id).collect()).await?;
     let mut list: Vec<Value> = found.iter().filter_map(|(memory, score)| shown(&numbers, memory, *score)).collect();
     for summary in list.iter_mut().filter_map(Value::as_object_mut) {
@@ -245,50 +221,66 @@ async fn recent(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQue
         sent.get(name).and_then(|it| it.parse().ok()).filter(|n| *n > 0).unwrap_or(otherwise).min(max)
     };
     let since = Timestamp::now() - SignedDuration::from_hours(number("hours", 6, 168));
-    let types = sent.get("types").map(|it| it.split(',').filter(|it| !it.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
-    let mut found = find(&app, key, &Wanted { types, ..Wanted::default() }, number("limit", 20, 100) as usize).await?;
-    found.retain(|(memory, _)| memory.created_at >= since);
+    let types = sent.get("types").map(|it| it.split(',').filter(|it| !it.is_empty()).map(str::to_owned).collect::<Vec<_>>());
+    let types = types.filter(|it| !it.is_empty()).map(known);
+    let wanted = Wanted { query: None, filter: Filter { since: Some(since), types, ..Filter::default() } };
+    let found = find(&app, key, wanted, number("limit", 20, 100) as usize).await?;
     in_full(&app, found).await
 }
 
 /// The most important things a program has noted about itself.
 async fn self_model(State(app): State<Shared>, key: KeyHash) -> Result<Json<Value>> {
-    let wanted = Wanted { types: vec!["self_model".into()], ..Wanted::default() };
-    let mut found = find(&app, key, &wanted, MANY as usize).await?;
-    found.sort_by(|(a, _), (b, _)| importance_of(b).total_cmp(&importance_of(a)));
-    found.truncate(5);
-    in_full(&app, found).await
+    let sql = "SELECT id FROM (
+                 SELECT id, created_at, metadata FROM clude.memories WHERE account_id = $1 AND user_id = $2
+                  ORDER BY created_at DESC, id DESC LIMIT 20000
+               ) mine
+                WHERE metadata->>'type' = 'self_model' ORDER BY clude.importance_of(metadata->'importance') DESC, created_at DESC LIMIT 5";
+    let (account, rows) = look_through(&app, key, sql).await?;
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    let mut found = app.engine.some(account, Whose::Mine, ids.clone()).await?;
+    found.sort_by_key(|memory| ids.iter().position(|id| *id == memory.id));
+    in_full(&app, found.into_iter().map(|memory| (memory, None)).collect()).await
 }
 
+/// `total` and the oldest are about all memories, the rest about the newest 20,000, and the most frequent
+/// words about the newest 2,000.
 async fn stats(State(app): State<Shared>, key: KeyHash) -> Result<Json<Value>> {
-    let account = open(&app, key, Kind::Nothing).await?.account;
     let sql = "WITH mine AS MATERIALIZED (
-                 SELECT m.*, coalesce(metadata->>'type', $3) AS type,
-                        CASE WHEN jsonb_typeof(metadata->'importance') = 'number' THEN (metadata->>'importance')::float8 ELSE 0.5 END AS importance
-                   FROM clude.memories m WHERE account_id = $1 AND user_id = $2
+                 SELECT coalesce(about.type, 'semantic') AS type, clude.importance_of(about.importance) AS importance,
+                        about.related_user, newest.embedded
+                   FROM (SELECT metadata, embedding IS NOT NULL AS embedded FROM clude.memories WHERE account_id = $1 AND user_id = $2
+                          ORDER BY created_at DESC, id DESC LIMIT 20000) newest,
+                        jsonb_to_record(newest.metadata) AS about(type text, importance jsonb, related_user text)
                ), lists AS (
-                 SELECT list, word, count(*) AS count FROM mine, LATERAL (VALUES ('tags'), ('concepts')) l(list),
-                        jsonb_array_elements_text(CASE WHEN jsonb_typeof(metadata->list) = 'array' THEN metadata->list ELSE '[]' END) AS word
+                 SELECT list, word, count(*) AS count
+                   FROM (SELECT metadata FROM clude.memories WHERE account_id = $1 AND user_id = $2
+                          ORDER BY created_at DESC, id DESC LIMIT 2000) newest,
+                        LATERAL (VALUES ('tags', metadata->'tags'), ('concepts', metadata->'concepts')) l(list, words),
+                        jsonb_array_elements_text(CASE WHEN jsonb_typeof(words) = 'array' THEN words ELSE '[]' END) AS word
                   GROUP BY list, word
                ), top AS (
                  SELECT list, word, count, row_number() OVER (PARTITION BY list ORDER BY count DESC, word) AS place FROM lists
+               ), every AS (
+                 SELECT count(*) AS total, min(created_at) AS oldest, max(created_at) AS newest
+                   FROM clude.memories WHERE account_id = $1 AND user_id = $2
                )
                SELECT jsonb_build_object(
-                 'total', count(*),
-                 'byType', (SELECT jsonb_object_agg(t, (SELECT count(*) FROM mine WHERE type = t)) FROM unnest($4) t),
+                 'total', (SELECT total FROM every),
+                 'byType', (SELECT jsonb_object_agg(t, (SELECT count(*) FROM mine WHERE type = t))
+                              FROM unnest(ARRAY['episodic', 'semantic', 'procedural', 'self_model', 'introspective']) t),
                  'avgImportance', coalesce(avg(importance), 0),
                  'avgDecay', CASE WHEN count(*) > 0 THEN 1 ELSE 0 END,
-                 'oldestMemory', min(created_at), 'newestMemory', max(created_at),
+                 'oldestMemory', (SELECT oldest FROM every), 'newestMemory', (SELECT newest FROM every),
                  'totalDreamSessions', 0,
-                 'uniqueUsers', count(DISTINCT metadata->>'related_user'),
+                 'uniqueUsers', count(DISTINCT related_user),
                  'topTags', (SELECT coalesce(jsonb_agg(jsonb_build_object('tag', word, 'count', count) ORDER BY place), '[]')
                                FROM top WHERE list = 'tags' AND place <= 10),
                  'topConcepts', (SELECT coalesce(jsonb_agg(jsonb_build_object('concept', word, 'count', count) ORDER BY place), '[]')
                                    FROM top WHERE list = 'concepts' AND place <= 10),
-                 'embeddedCount', count(embedding)
+                 'embeddedCount', count(*) FILTER (WHERE embedded)
                ) FROM mine";
-    let types: Vec<String> = TYPES.iter().map(|it| (*it).to_owned()).collect();
-    Ok(Json(app.db.one(sql, params![account, ME, FACT, types]).await?.get(0)))
+    let (_, rows) = look_through(&app, key, sql).await?;
+    Ok(Json(rows.first().map(|row| row.get(0)).unwrap_or_default()))
 }
 
 // ── The shape of the old answers ─────────────────────────────────────────────────────────────────
@@ -356,22 +348,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_condition_for_every_type_and_tag() {
-        let wanted = Wanted::read(&json!({ "memory_types": ["episodic", "procedural"], "tags": ["a", "b"], "related_user": "mia" }));
-        assert_eq!(
-            wanted.conditions(),
-            [
-                json!({ "related_user": "mia", "type": "episodic", "tags": ["a"] }),
-                json!({ "related_user": "mia", "type": "episodic", "tags": ["b"] }),
-                json!({ "related_user": "mia", "type": "procedural", "tags": ["a"] }),
-                json!({ "related_user": "mia", "type": "procedural", "tags": ["b"] }),
-            ]
-        );
-        assert_eq!(wanted.look_through(10), 10);
-        // Facts often have no type, so that has to be checked afterwards.
-        let facts = Wanted::read(&json!({ "memory_types": ["semantic", "episodic"], "tags": [] }));
-        assert_eq!((facts.conditions(), facts.look_through(10)), (vec![], MANY));
-        assert!(Wanted::read(&json!({ "query": "x" })).conditions().is_empty());
+    fn reads_what_a_program_wants() {
+        let types = json!(["episodic", "opinion", "semantic"]);
+        let Wanted { query, filter } =
+            Wanted::read(&json!({ "memory_types": types, "tags": ["a", "b"], "related_user": "mia", "min_importance": 0.7 }));
+        assert_eq!((query, filter.metadata), (None, Some(json!({ "related_user": "mia" }))));
+        assert_eq!((filter.types.unwrap(), filter.tags.unwrap()), (vec!["episodic".into(), FACT.into()], vec!["a".into(), "b".into()]));
+        assert_eq!(filter.importance, Some(0.7));
+
+        let simple = Wanted::read(&json!({ "query": " x ", "tags": [], "memory_types": null, "min_importance": 0 }));
+        assert_eq!(simple.query.as_deref(), Some("x"));
+        assert!(!simple.filter.looks_inside());
+        // Not the same as no types at all.
+        assert_eq!(Wanted::read(&json!({ "memory_types": ["opinion"] })).filter.types, Some(vec![]));
     }
 
     #[test]

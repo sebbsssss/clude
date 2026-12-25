@@ -19,6 +19,10 @@ use crate::{
 
 /// For everything but files. Conversations are the largest thing people send.
 const MAX_BODY: usize = 1024 * 1024;
+/// How many values the metadata of a memory may have, and how many can be asked for. When somebody asks,
+/// each of these is compared with each of those, in every memory of a person.
+const MAX_VALUES: usize = 200;
+const MAX_WANTED: usize = 10;
 
 /// The JSON of a request, whatever its Content-Type says, because that is easily forgotten.
 pub struct Body(pub Value);
@@ -117,13 +121,27 @@ impl Fields {
         Ok(self.take("limit", "must be a whole number from 1 to 100", read)?.unwrap_or(otherwise))
     }
 
-    /// Extra data of the developer, stored with a memory or used as a filter.
+    /// Extra data of the developer, stored with a memory.
     pub fn metadata(&mut self) -> Result<Option<Value>> {
+        let rule = format!("must be an object of at most 4 KB with at most {MAX_VALUES} values");
+        self.object("metadata", &rule, |value| values_in(value) <= MAX_VALUES)
+    }
+
+    /// The same as a filter: only memories whose metadata contains these values.
+    pub fn wanted_metadata(&mut self) -> Result<Option<Value>> {
+        let rule = format!("must be an object of at most {MAX_WANTED} values: texts, numbers, true or false, or lists of these");
+        let single = |value: &Value| !value.is_object() && !value.is_array();
+        let simple = |value: &Value| single(value) || value.as_array().is_some_and(|list| list.iter().all(single));
+        let fits = |value: &Value| values_in(value) <= MAX_WANTED && value.as_object().is_some_and(|it| it.values().all(simple));
+        Ok(self.object("metadata", &rule, fits)?.filter(|it| it.as_object().is_some_and(|it| !it.is_empty())))
+    }
+
+    fn object(&mut self, name: &str, rule: &str, fits: impl FnOnce(&Value) -> bool) -> Result<Option<Value>> {
         let from_address = self.from_address;
-        self.take("metadata", "must be an object of at most 4 KB", |value| {
+        self.take(name, rule, |value| {
             let value = Self::unpacked(from_address, value)?;
-            let fits = value.is_object() && value.to_string().chars().count() <= 4_096 && is_storable(&value);
-            fits.then_some(value)
+            let fine = value.is_object() && value.to_string().chars().count() <= 4_096 && is_storable(&value) && fits(&value);
+            fine.then_some(value)
         })
     }
 
@@ -174,6 +192,15 @@ impl Fields {
 /// Where the next page starts, packed so that nobody has to look inside.
 pub fn cursor(place: impl Serialize) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(&place).unwrap_or_default())
+}
+
+/// How many texts, numbers and so on there are. An empty list or object is one, too.
+fn values_in(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(values_in).sum::<usize>().max(1),
+        Value::Object(map) => map.values().map(values_in).sum::<usize>().max(1),
+        _ => 1,
+    }
 }
 
 /// Postgres refuses to store a NUL.
@@ -252,6 +279,22 @@ mod tests {
         assert!(Fields::of(json!({ "metadata": "{}" })).unwrap().metadata().is_err());
         assert!(Fields::of(json!({ "metadata": { "a": "x".repeat(5000) } })).unwrap().metadata().is_err());
         assert!(Fields::of(json!({ "metadata": { "a": ["\0"] } })).unwrap().metadata().is_err());
+    }
+
+    #[test]
+    fn metadata_is_not_endless() {
+        let stored = |value: Value| Fields::of(json!({ "metadata": value })).unwrap().metadata();
+        assert!(stored(json!({ "a": { "b": vec![1; 199] }, "c": [] })).is_ok());
+        assert_eq!(message(stored(json!({ "a": vec![1; 201] }))), "metadata must be an object of at most 4 KB with at most 200 values");
+        assert!(stored(json!({ "a": vec![json!([]); 201] })).is_err());
+
+        let wanted = |value: Value| Fields::of(json!({ "metadata": value })).unwrap().wanted_metadata();
+        let fine = json!({ "a": "x", "b": [1, 2, true, null], "c": 1.5, "d": [] });
+        assert_eq!(wanted(fine.clone()).unwrap(), Some(fine));
+        assert_eq!(wanted(json!({})).unwrap(), None);
+        for wrong in [json!({ "a": vec![1; 11] }), json!({ "a": { "b": 1 } }), json!({ "a": [[1]] }), json!([1])] {
+            assert!(message(wanted(wrong)).starts_with("metadata must be an object of at most 10 values"));
+        }
     }
 
     #[test]

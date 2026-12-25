@@ -14,7 +14,7 @@ use crate::{
     apps::{READ, WRITE},
     error::{ApiError, Result},
     http::{Shared, calls, conversation::MAX_MEMORY, fields::Fields},
-    memory::{Applied, Event, How, Lesson, Memory, Message, Names, Search, Whose, instructions::FROM_AN_APP},
+    memory::{Applied, Event, Filter, How, Lesson, Memory, Message, Names, Search, Whose, instructions::FROM_AN_APP},
 };
 
 pub fn list() -> &'static Value {
@@ -145,10 +145,10 @@ async fn recall(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
     fields.done()?;
     let names = Names::me();
     let found: Vec<Memory> = match &query {
-        None => app.engine.list(guest.account, &names, &[], limit, None).await?,
+        None => app.engine.list(guest.account, &names, &Filter::default(), limit, None).await?,
         Some(query) => {
             let mut caller = app.accounts.open(guest.account, Kind::Search).await?;
-            let search = Search { names: &names, query, metadata: &[], limit, min_score: 0.0 };
+            let search = Search { names: &names, query, filter: Filter::default(), limit, min_score: 0.0 };
             let work = async { Ok(app.engine.search(guest.account, search).await?) };
             calls::counted(app, &mut caller, Kind::Search, work).await?.into_iter().map(|(memory, _)| memory).collect()
         }

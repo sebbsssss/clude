@@ -1,7 +1,12 @@
 //! The database. Every query is one round trip and leaves nothing behind on the connection, so a
 //! pooler that hands connections from one query to the next ("transaction mode") is fine.
+//!
+//! A query runs in a task of its own. When whoever asked stops waiting, it still comes to its end, and
+//! nobody ever gets a connection on which something is going on.
 
 use std::{
+    error::Error,
+    fmt,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -9,18 +14,22 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use bytes::BytesMut;
 use deadpool_postgres::{Manager, ManagerConfig, Object, Pool, RecyclingMethod, Runtime, Timeouts};
 use jiff::{Timestamp, civil::Date};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde_json::Value;
+use tokio::time::timeout;
 use tokio_postgres::{
     Row,
     config::{Host, SslMode},
     error::SqlState,
-    types::{ToSql, Type},
+    types::{IsNull, ToSql, Type, to_sql_checked},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
+
+use crate::slots::{Slot, Slots};
 
 /// Supabase signs the certificates of its databases itself.
 const SUPABASE_CA: &str = include_str!("../certs/supabase-2021.crt");
@@ -28,13 +37,21 @@ const SUPABASE_CA: &str = include_str!("../certs/supabase-2021.crt");
 const MIGRATIONS: &[(&str, &str)] = &[("0001_start", include_str!("../migrations/0001_start.sql"))];
 /// No query of ours takes this long. A connection that broke without a word would hang forever.
 const SLOWEST: Duration = Duration::from_secs(25);
+/// Looking through somebody's memories takes a few thousandths of a second. After this long the database
+/// itself stops, so that it never works on for nobody.
+const LOOK: &str = "BEGIN READ ONLY; SET LOCAL statement_timeout = '5s'; SET LOCAL jit = off";
+/// How long to wait for a free connection, or for the turn to look through something.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// After such a pause the connections may be gone, for example because the server was asleep.
 const QUIET_MS: u64 = 30_000;
 
 #[derive(Clone)]
 pub struct Db {
     pool: Pool,
+    tls: MakeRustlsConnect,
     last_used: Arc<AtomicU64>,
+    /// For `look_through`.
+    looks: Arc<Slots>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +103,41 @@ pub fn param<T: Typed>(value: &T) -> Param<'_> {
     (value, T::TYPE)
 }
 
+/// A value the way it is sent, so that the query does not need whoever asked any more.
+struct Packed(Option<BytesMut>);
+
+impl Packed {
+    fn all(params: &[Param<'_>]) -> Result<Vec<(Self, Type)>, DbError> {
+        let pack = |(value, kind): &Param<'_>| {
+            let mut bytes = BytesMut::new();
+            let null = value.to_sql_checked(kind, &mut bytes).map_err(|e| DbError::Failed(e.to_string()))?;
+            Ok((Self(matches!(null, IsNull::No).then_some(bytes)), kind.clone()))
+        };
+        params.iter().map(pack).collect()
+    }
+}
+
+/// Without the value, which is nobody's business.
+impl fmt::Debug for Packed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a value")
+    }
+}
+
+impl ToSql for Packed {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        let Some(bytes) = &self.0 else { return Ok(IsNull::Yes) };
+        out.extend_from_slice(bytes);
+        Ok(IsNull::No)
+    }
+
+    fn accepts(_: &Type) -> bool {
+        true
+    }
+
+    to_sql_checked!();
+}
+
 /// `params![account, name]`: the values for `$1`, `$2` and so on.
 #[macro_export]
 macro_rules! params {
@@ -110,19 +162,17 @@ impl Db {
             .keepalives_idle(Duration::from_secs(20))
             .tcp_user_timeout(Duration::from_secs(20));
 
-        let manager =
-            Manager::from_config(config, MakeRustlsConnect::new(tls(ca)?), ManagerConfig { recycling_method: RecyclingMethod::Fast });
+        let tls = MakeRustlsConnect::new(tls(ca)?);
+        let manager = Manager::from_config(config, tls.clone(), ManagerConfig { recycling_method: RecyclingMethod::Fast });
         let pool = Pool::builder(manager)
             .max_size(connections)
             .runtime(Runtime::Tokio1)
-            .timeouts(Timeouts {
-                wait: Some(Duration::from_secs(10)),
-                create: Some(Duration::from_secs(10)),
-                recycle: Some(Duration::from_secs(5)),
-            })
+            .timeouts(Timeouts { wait: Some(PATIENCE), create: Some(Duration::from_secs(10)), recycle: Some(Duration::from_secs(5)) })
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { pool, last_used: Arc::default() })
+        // Two connections are always left for what is quick, and one account gets a third of the others.
+        let looks = connections.saturating_sub(2).max(1);
+        Ok(Self { pool, tls, last_used: Arc::default(), looks: Arc::new(Slots::new(looks, looks.div_ceil(3))) })
     }
 
     async fn connection(&self) -> Result<Object, DbError> {
@@ -135,15 +185,46 @@ impl Db {
     }
 
     pub async fn rows(&self, sql: &str, params: &[Param<'_>]) -> Result<Vec<Row>, DbError> {
+        self.send(sql, params, None).await
+    }
+
+    /// For reading whatever takes longer the more an account has stored. Only a few of these run at once,
+    /// so that nobody can keep the database from doing everything else.
+    pub async fn look_through(&self, account: Uuid, sql: &str, params: &[Param<'_>]) -> Result<Vec<Row>, DbError> {
+        let slot = self.looks.take(account, PATIENCE).await;
+        let slot = slot.ok_or_else(|| DbError::Failed("too much is being looked through already".into()))?;
+        self.send(sql, params, Some(slot)).await
+    }
+
+    async fn send(&self, sql: &str, params: &[Param<'_>], look: Option<Slot>) -> Result<Vec<Row>, DbError> {
+        let params = Packed::all(params)?;
         let connection = self.connection().await?;
-        match tokio::time::timeout(SLOWEST, connection.query_typed(sql, params)).await {
-            Ok(rows) => Ok(rows?),
-            Err(_) => {
-                // Whatever is wrong with this connection, nobody else should get it.
-                drop(Object::take(connection));
-                Err(DbError::Failed("the database did not answer in time".into()))
+        let (sql, tls) = (sql.to_owned(), self.tls.clone());
+        let work = async move {
+            let params: Vec<Param<'_>> = params.iter().map(|(value, kind)| (value as _, kind.clone())).collect();
+            let query = async {
+                if look.is_none() {
+                    return connection.query_typed(&sql, &params).await;
+                }
+                // The three go out together, so this is one round trip as well.
+                let (begun, rows, _) = tokio::join!(
+                    biased;
+                    connection.batch_execute(LOOK),
+                    connection.query_typed(&sql, &params),
+                    connection.batch_execute("COMMIT"),
+                );
+                begun.and(rows)
+            };
+            if let Ok(rows) = timeout(SLOWEST, query).await {
+                return Ok(rows?);
             }
-        }
+            // Whatever is wrong with this connection, nobody else should get it.
+            let stop = connection.cancel_token();
+            drop(Object::take(connection));
+            tokio::spawn(async move { timeout(PATIENCE, stop.cancel_query(tls)).await });
+            Err(DbError::Failed("the database did not answer in time".into()))
+        };
+        tokio::spawn(work).await.unwrap_or_else(|error| Err(DbError::Failed(error.to_string())))
     }
 
     /// The first row, if there is one.

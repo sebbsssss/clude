@@ -134,6 +134,7 @@ async fn old_programs_find_everything_where_it_was() {
     assert_eq!(recall(json!({ "memory_types": ["semantic"] })).await, [lisbon]);
     assert_eq!(recall(json!({ "memory_types": ["semantic", "procedural"] })).await, [lisbon, ship]);
     assert_eq!(recall(json!({ "memory_types": ["episodic"], "tags": ["work"] })).await, [""; 0]);
+    assert_eq!(recall(json!({ "memory_types": ["opinion"] })).await, [""; 0]);
     assert_eq!(recall(json!({ "query": "port", "related_user": "ana" })).await, [port]);
     assert_eq!(recall(json!({ "query": "port", "related_user": "ben" })).await, [""; 0]);
     assert_eq!(recall(json!({ "query": "anything", "min_importance": 0.7 })).await.len(), 2);
@@ -178,9 +179,10 @@ async fn old_programs_find_everything_where_it_was() {
     assert_eq!(changed["memories"][0]["summary"], "Met Ana at the station on Monday");
     assert_eq!(changed["memories"][0]["tags"], json!(["trip", "people"]));
 
-    // Seven texts were stored or changed, and four questions asked. Everything else costs nothing.
+    // Seven texts were stored or changed. Four questions were asked, and ten times everything had to be
+    // looked through for something else.
     let usage = world.app(&who, "GET", "/usage", None).await.ok();
-    assert_eq!((&usage["adds"]["used"], &usage["searches"]["used"]), (&json!(7), &json!(4)));
+    assert_eq!((&usage["adds"]["used"], &usage["searches"]["used"]), (&json!(7), &json!(14)));
 
     // What is gone says so.
     assert_eq!(call("POST", "/link", json!({ "source_id": 1, "target_id": 2, "link_type": "supports" })).await.ok(), json!({ "ok": true }));

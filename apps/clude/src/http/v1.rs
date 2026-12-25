@@ -25,7 +25,7 @@ use super::{
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result},
-    memory::{Before, How, Lesson, Memory, Search, Whose},
+    memory::{Before, Filter, How, Lesson, Memory, Search, Whose},
 };
 
 pub fn routes() -> Router<Shared> {
@@ -101,17 +101,15 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     let mut fields = Fields::of(body)?;
     let query = fields.text("query", 2_000)?;
     let names = fields.names()?;
-    let metadata = fields.metadata()?;
+    let filter = Filter { metadata: fields.wanted_metadata()?, ..Filter::default() };
     let limit = fields.limit(10)?;
     let min_score = fields.take("min_score", "must be a number from 0 to 1", |v| v.as_f64().filter(|n| (0.0..=1.0).contains(n)))?;
     let query = Fields::needed("query", query, "must be a text of 1 to 2,000 characters")?;
     fields.done_for(&names)?;
 
     let mut caller = open(&app, key, Kind::Search).await?;
-    let (account, search) = (
-        caller.account,
-        Search { names: &names, query: &query, metadata: metadata.as_slice(), limit, min_score: min_score.unwrap_or(0.0) },
-    );
+    let account = caller.account;
+    let search = Search { names: &names, query: &query, filter, limit, min_score: min_score.unwrap_or(0.0) };
     let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(account, search).await?) }).await;
     let shown = found.map(|found| {
         results(found.into_iter().map(|(memory, score)| Found { memory, score: (score * 1e4).round() / 1e4 }).collect::<Vec<_>>())
@@ -119,18 +117,25 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     Ok(Answer(caller, shown))
 }
 
-async fn list(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery) -> Result<Response> {
+/// With labels the memories have to be looked through, which counts as a search.
+async fn list(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery) -> Result<Answer> {
     let mut fields = Fields::of_query(query.as_deref())?;
     let names = fields.names()?;
-    let metadata = fields.metadata()?;
+    let filter = Filter { metadata: fields.wanted_metadata()?, ..Filter::default() };
     let limit = fields.limit(50)?;
     let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(created_at, id)| Before { created_at, id });
     fields.done_for(&names)?;
 
-    let account = account_of(&app, key).await?;
-    let memories = app.engine.list(account, &names, metadata.as_slice(), limit, before).await?;
-    let next = memories.last().filter(|_| memories.len() == limit as usize).map(|m| cursor((m.created_at, m.id)));
-    Ok(Json(json!({ "results": memories, "next_cursor": next })).into_response())
+    let kind = if filter.looks_inside() { Kind::Search } else { Kind::Nothing };
+    let mut caller = open(&app, key, kind).await?;
+    let account = caller.account;
+    let work = async { Ok(app.engine.list(account, &names, &filter, limit, before).await?) };
+    let memories = calls::counted(&app, &mut caller, kind, work).await;
+    let page = memories.map(|memories| {
+        let next = memories.last().filter(|_| memories.len() == limit as usize).map(|m| cursor((m.created_at, m.id)));
+        Json(json!({ "results": memories, "next_cursor": next })).into_response()
+    });
+    Ok(Answer(caller, page))
 }
 
 async fn delete_all(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery) -> Result<Response> {

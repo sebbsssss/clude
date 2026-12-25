@@ -6,7 +6,7 @@ use serde_json::Value;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Applied, Event, Known, ME, Memory, MemoryError, Names, Person, Version, Whose};
+use super::{Applied, Event, Filter, Known, ME, Memory, MemoryError, Names, Person, Search, Version, Whose};
 use crate::{
     db::{Db, DbError},
     params,
@@ -55,7 +55,8 @@ impl Store {
     pub async fn known(&self, account: Uuid, names: &Names, max: i32, near: Vec<f32>) -> Result<(Vec<Known>, bool), MemoryError> {
         let rows = self
             .db
-            .rows(
+            .look_through(
+                account,
                 "SELECT id, memory, event_date, more FROM clude.known($1, $2, $3, $4, $5, $6, $7)",
                 params![account, names.user, names.agent, names.app, names.run, max, near],
             )
@@ -95,23 +96,29 @@ impl Store {
             .collect())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn search(
-        &self,
-        account: Uuid,
-        names: &Names,
-        query: &str,
-        vector: Option<Vec<f32>>,
-        metadata: &[Value],
-        limit: i32,
-        min_score: f64,
-    ) -> Result<Vec<(Memory, f64)>, MemoryError> {
+    pub async fn search(&self, account: Uuid, search: &Search<'_>, vector: Option<Vec<f32>>) -> Result<Vec<(Memory, f64)>, MemoryError> {
+        let Search { names, query, filter, limit, min_score } = search;
         let rows = self
             .db
-            .rows(
+            .look_through(
+                account,
                 "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at, score
-                   FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                params![account, names.user, names.agent, names.app, names.run, query, vector, metadata.to_vec(), limit, min_score],
+                   FROM clude.search_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                params![
+                    account,
+                    names.user,
+                    names.agent,
+                    names.app,
+                    names.run,
+                    *query,
+                    vector,
+                    filter.metadata,
+                    filter.types,
+                    filter.tags,
+                    filter.importance,
+                    *limit,
+                    *min_score
+                ],
             )
             .await?;
         Ok(rows.iter().map(|row| (memory(row), row.get(11))).collect())
@@ -121,22 +128,27 @@ impl Store {
         &self,
         account: Uuid,
         names: &Names,
-        metadata: &[Value],
+        filter: &Filter,
         limit: i32,
         before: Option<Before>,
     ) -> Result<Vec<Memory>, MemoryError> {
         let rows = self
             .db
-            .rows(
+            .look_through(
+                account,
                 "SELECT id, memory, user_id, agent_id, app_id, run_id, event_date, metadata, source, created_at, updated_at
-                   FROM clude.list_memories($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                   FROM clude.list_memories($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
                 params![
                     account,
                     names.user,
                     names.agent,
                     names.app,
                     names.run,
-                    metadata.to_vec(),
+                    filter.metadata,
+                    filter.types,
+                    filter.tags,
+                    filter.importance,
+                    filter.since,
                     limit,
                     before.map(|b| b.created_at),
                     before.map(|b| b.id)
@@ -229,7 +241,8 @@ impl Store {
     pub async fn people(&self, account: Uuid, after: &str, limit: i32) -> Result<Vec<Person>, MemoryError> {
         let rows = self
             .db
-            .rows(
+            .look_through(
+                account,
                 "SELECT user_id, count(*), max(created_at) FROM clude.memories
                   WHERE account_id = $1 AND user_id > $2 AND user_id <> $4
                   GROUP BY user_id ORDER BY user_id LIMIT $3::int",

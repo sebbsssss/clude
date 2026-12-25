@@ -233,10 +233,30 @@ pub enum How {
 pub struct Search<'a> {
     pub names: &'a Names,
     pub query: &'a str,
-    /// Only memories whose metadata contains one of these. Without any, all of them.
-    pub metadata: &'a [Value],
+    pub filter: Filter,
     pub limit: i32,
     pub min_score: f64,
+}
+
+/// Which memories are wanted. What is not given does not matter.
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    /// Their metadata contains this.
+    pub metadata: Option<Value>,
+    /// Not older than this. Only for lists.
+    pub since: Option<Timestamp>,
+    /// These are only for programs written for the old API, see `http/cortex.rs`: of one of these types,
+    /// with at least one of these tags, at least this important.
+    pub types: Option<Vec<String>>,
+    pub tags: Option<Vec<String>>,
+    pub importance: Option<f64>,
+}
+
+impl Filter {
+    /// Then the memories have to be looked through one by one, and an index does not help.
+    pub fn looks_inside(&self) -> bool {
+        self.metadata.is_some() || self.types.is_some() || self.tags.is_some() || self.importance.is_some()
+    }
 }
 
 pub struct Engine {
@@ -413,15 +433,16 @@ impl Engine {
             Some(vectors) => Some(vectors.of_question(search.query).await?),
             None => None,
         };
-        self.store.search(account, search.names, search.query, vector, search.metadata, search.limit, search.min_score).await
+        self.store.search(account, &search, vector).await
     }
 
     /// What to keep in mind while answering the account holder: what is closest to the question, then the
     /// basics about them. Without a question only those.
     pub async fn recall(&self, account: Uuid, question: &str) -> Result<Vec<Memory>, MemoryError> {
         let me = Names::me();
-        let find =
-            async |query: &str, vector: Option<Vec<f32>>, limit: i32| self.store.search(account, &me, query, vector, &[], limit, 0.0).await;
+        let find = async |query: &str, vector: Option<Vec<f32>>, limit: i32| {
+            self.store.search(account, &Search { names: &me, query, filter: Filter::default(), limit, min_score: 0.0 }, vector).await
+        };
         let closest = async {
             if question.trim().is_empty() {
                 return Ok(Vec::new());
@@ -485,11 +506,11 @@ impl Engine {
         &self,
         account: Uuid,
         names: &Names,
-        metadata: &[Value],
+        filter: &Filter,
         limit: i32,
         before: Option<Before>,
     ) -> Result<Vec<Memory>, MemoryError> {
-        self.store.list(account, names, metadata, limit, before).await
+        self.store.list(account, names, filter, limit, before).await
     }
 
     pub async fn get(&self, account: Uuid, whose: Whose, id: Uuid) -> Result<Option<Memory>, MemoryError> {

@@ -13,4 +13,5 @@ pub mod models;
 pub mod plans;
 pub mod privy;
 pub mod secrets;
+pub mod slots;
 pub mod upkeep;
