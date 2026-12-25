@@ -267,8 +267,18 @@ export async function getEntityCooccurrences(
 
 // ---- ENTITY RELATIONS ---- //
 
+/** Pause before a database without upsert_entity_relation is asked for it again. */
+const RELATION_RPC_RETRY_MS = 60 * 60 * 1000;
+/** End of that pause, per database client (the SDK can set another one). */
+const relationRpcPausedUntil = new WeakMap<ReturnType<typeof getDb>, number>();
+
+function isRelationRpcPaused(db: ReturnType<typeof getDb>): boolean {
+  return Date.now() < (relationRpcPausedUntil.get(db) ?? 0);
+}
+
 /**
  * Create or strengthen a relationship between two entities.
+ * Does nothing for an hour after the database said that it does not have the function yet.
  */
 export async function createEntityRelation(
   sourceEntityId: number,
@@ -279,6 +289,7 @@ export async function createEntityRelation(
 ): Promise<void> {
   if (sourceEntityId === targetEntityId) return;
   const db = getDb();
+  if (isRelationRpcPaused(db)) return;
 
   // Memory 3.0 C2: single atomic upsert (migration 045 upsert_entity_relation) instead of a
   // read-modify-write. IDEMPOTENT — strength accumulates +0.1 only when evidenceMemoryId is NEW to
@@ -292,7 +303,12 @@ export async function createEntityRelation(
     p_evidence: evidenceMemoryId ?? null,
     p_strength: strength,
   });
-  if (error) {
+  // PGRST202: function not found. Any other error may pass, so it never starts the pause.
+  if (error?.code === 'PGRST202') {
+    if (isRelationRpcPaused(db)) return; // a call made at the same time was told first
+    relationRpcPausedUntil.set(db, Date.now() + RELATION_RPC_RETRY_MS);
+    log.warn({ err: error.message }, 'upsert_entity_relation is missing in the database: no entity relations are written, next try in an hour');
+  } else if (error) {
     log.warn({ err: error.message, sourceEntityId, targetEntityId, relationType }, 'upsert_entity_relation failed');
   }
 }
@@ -393,7 +409,7 @@ export async function extractAndLinkEntities(
   }
 
   // Link co-occurring entities with 'co_mentioned' relation
-  for (let i = 0; i < entityIds.length; i++) {
+  for (let i = 0; i < entityIds.length && !isRelationRpcPaused(getDb()); i++) {
     for (let j = i + 1; j < entityIds.length; j++) {
       try {
         await createEntityRelation(
