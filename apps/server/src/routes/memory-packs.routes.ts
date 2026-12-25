@@ -5,6 +5,7 @@ import { requirePrivyAuth, optionalPrivyAuth } from '@clude/brain/auth/privy-aut
 import { requireOwnership } from '@clude/brain/auth/require-ownership';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import { createChildLogger } from '@clude/shared/core/logger';
+import { startModelCall } from '@clude/shared/core/model-usage';
 
 const log = createChildLogger('memory-packs-routes');
 
@@ -197,6 +198,8 @@ export function memoryPacksRoutes(): Router {
 
       const targetName = targetProvider === 'chatgpt' ? 'ChatGPT' : targetProvider === 'gemini' ? 'Gemini' : 'Claude';
 
+      const model = 'anthropic/claude-sonnet-4.6';
+      const call = startModelCall('smart_export', model);
       const llmRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -206,7 +209,7 @@ export function memoryPacksRoutes(): Router {
           'X-Title': 'Clude Bot',
         },
         body: JSON.stringify({
-          model: 'anthropic/claude-sonnet-4.6',
+          model,
           messages: [
             { role: 'system', content: 'You are an expert at synthesizing information into structured context documents.' },
             { role: 'user', content: `Analyze this user's ${allMemories.length} memories (${typeCounts}) and create a comprehensive context document optimized for ${targetName}.
@@ -239,6 +242,7 @@ ${sections.join('\n')}` },
       }
 
       const llmData = await llmRes.json() as any;
+      if (llmData.choices?.length) call.finished(llmData.usage);
       const synthesis = llmData.choices?.[0]?.message?.content;
       if (!synthesis) { res.status(500).json({ error: 'Empty synthesis' }); return; }
 

@@ -17,6 +17,7 @@ import {
   generateOpenRouterResponse,
   OPENROUTER_MODELS,
 } from "@clude/shared/core/openrouter-client";
+import { startModelCall, type ModelUsage } from "@clude/shared/core/model-usage";
 
 const log = createChildLogger("lotr-routes");
 
@@ -280,6 +281,8 @@ export function lotrRoutes(): Router {
       );
 
       // Stream from OpenRouter
+      const model = OPENROUTER_MODELS["llama-70b"];
+      const call = startModelCall("lotr_explore", model, abortController.signal);
       const llmRes = await fetch(
         "https://openrouter.ai/api/v1/chat/completions",
         {
@@ -291,7 +294,7 @@ export function lotrRoutes(): Router {
             "X-Title": "Clude LOTR Explorer",
           },
           body: JSON.stringify({
-            model: OPENROUTER_MODELS["llama-70b"],
+            model,
             messages,
             max_tokens: 2048,
             temperature: 0.5,
@@ -302,6 +305,7 @@ export function lotrRoutes(): Router {
       );
 
       if (!llmRes.ok) {
+        call.failed();
         const errBody = await llmRes.text().catch(() => "");
         log.error(
           { status: llmRes.status, body: errBody },
@@ -326,6 +330,7 @@ export function lotrRoutes(): Router {
       const decoder = new TextDecoder();
       let buffer = "";
       let fullContent = "";
+      let usage: ModelUsage | undefined;
 
       const keepalive = setInterval(() => {
         if (!res.writableEnded) res.write(": keepalive\n\n");
@@ -348,6 +353,11 @@ export function lotrRoutes(): Router {
 
             try {
               const parsed = JSON.parse(data);
+              if (parsed.usage) usage = parsed.usage;
+              if (parsed.error) {
+                call.failed();
+                log.warn({ code: parsed.error.code, model }, "Model answer broke off");
+              }
               const delta = parsed.choices?.[0]?.delta?.content;
               if (delta) {
                 fullContent += delta;
@@ -360,6 +370,7 @@ export function lotrRoutes(): Router {
             }
           }
         }
+        call.finished(usage);
       } catch (err: any) {
         if (err.name !== "AbortError") {
           log.error({ err }, "LOTR explore stream error");
