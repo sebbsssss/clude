@@ -26,7 +26,6 @@ vi.mock('@clude/shared/core/database', () => {
   const WALLET = 'WALLET';
   const CONV = '11111111-1111-4111-8111-111111111111';
 
-  const conv = { id: CONV, model: 'claude-sonnet-4.6', owner_wallet: WALLET };
   const msgWithAttachment = {
     id: 'MSG1',
     conversation_id: CONV,
@@ -43,6 +42,7 @@ vi.mock('@clude/shared/core/database', () => {
     ],
     created_at: new Date().toISOString(),
   };
+  const conv = { id: CONV, model: 'claude-sonnet-4.6', owner_wallet: WALLET, chat_messages: [msgWithAttachment] };
 
   const fromImpl = (table: string) => {
     const out: any = {};
@@ -55,7 +55,7 @@ vi.mock('@clude/shared/core/database', () => {
       if (table === 'chat_conversations') return { data: conv, error: null };
       return { data: null, error: null };
     };
-    out.limit = async () => ({ data: [msgWithAttachment], error: null });
+    out.limit = () => out;
     out.insert = () => out;
     out.delete = () => out;
     return out;
