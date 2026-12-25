@@ -189,7 +189,7 @@ function planTable() {
   return plans
     .map(
       (plan) => `<article class="plan${plan.id === 'starter' ? ' chosen' : ''}">
-  <h3>${plan.name}</h3>
+  <h2>${plan.name}</h2>
   <p class="price"><b>$${plan.monthly_usd}</b> ${plan.monthly_usd ? 'a month' : 'for as long as you like'}</p>
   <ul>
     <li><b>Chat</b> about ${about((plan.chat_usd * 0.8) / 0.022)} answers a month from Opus, or about ${about(plan.chat_usd / 0.001)} from Haiku</li>

@@ -389,8 +389,12 @@ function draw(block: Block, open: boolean, key?: number): ComponentChildren {
       return <p key={key}>{line(block.text, open)}</p>;
     case 'heading': {
       // The page has a title of its own, so what is inside an answer comes below it.
-      const Name = `h${Math.min(block.level + 2, 6)}` as 'h3';
-      return <Name key={key}>{line(block.text, open)}</Name>;
+      const Name = `h${Math.max(block.level, 2)}` as 'h2';
+      return (
+        <Name key={key} class={block.level === 1 ? 'first' : undefined}>
+          {line(block.text, open)}
+        </Name>
+      );
     }
     case 'code':
       return <Code key={key} language={block.language} text={block.text} plain={open && block.open} />;

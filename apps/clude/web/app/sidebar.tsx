@@ -7,7 +7,7 @@ import { Icon, type IconName, Waiting } from './icons';
 import { go, path } from './router';
 import { me, signedOut, start, usage } from './state';
 import type { ChatHead } from './types';
-import { count, daysAgo, Menu, More, sure, tell, Tool } from './ui';
+import { count, daysAgo, Menu, More, sure, tell, Tool, useBackTo } from './ui';
 
 /** On small screens the list lies on top, and only when it is asked for. */
 export const drawer = signal(false);
@@ -31,10 +31,14 @@ export function Sidebar() {
   }, [path.value]);
   useLayoutEffect(() => {
     if (!drawer.value) return;
+    const before = document.activeElement;
     box.current?.querySelector<HTMLElement>('a')?.focus();
     const leave = (event: KeyboardEvent) => event.key === 'Escape' && (drawer.value = false);
     addEventListener('keydown', leave);
-    return () => removeEventListener('keydown', leave);
+    return () => {
+      removeEventListener('keydown', leave);
+      if (before instanceof HTMLElement && box.current?.contains(document.activeElement)) before.focus();
+    };
   }, [drawer.value]);
   return (
     <>
@@ -164,6 +168,7 @@ function Chats() {
 
 function Entry({ chat }: { chat: ChatHead }) {
   const [renaming, setRenaming] = useState(false);
+  const box = useBackTo<HTMLLIElement>(renaming, 'a');
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => field.current?.select(), [renaming]);
   const save = async () => {
@@ -174,7 +179,7 @@ function Entry({ chat }: { chat: ChatHead }) {
   const to = `/app/chat/${chat.id}`;
   if (renaming) {
     return (
-      <li>
+      <li ref={box}>
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -194,7 +199,7 @@ function Entry({ chat }: { chat: ChatHead }) {
     );
   }
   return (
-    <li>
+    <li ref={box}>
       <a href={to} aria-current={path.value === to ? 'page' : undefined}>
         {chat.title || 'New chat'}
       </a>

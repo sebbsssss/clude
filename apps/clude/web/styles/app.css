@@ -383,6 +383,8 @@ dialog::backdrop {
 }
 .side ul {
   display: grid;
+  /* Not wider than the list, however long a name is. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   list-style: none;
 }
@@ -645,19 +647,16 @@ dialog::backdrop {
 .written > * + * {
   margin-top: 0.9em;
 }
-.written h3,
-.written h4,
-.written h5,
-.written h6 {
+.written :is(h2, h3, h4, h5, h6) {
   margin-top: 1.5em;
   font-size: 1.05em;
   letter-spacing: -0.01em;
 }
-.written h3 {
-  font-size: 1.3em;
-}
-.written h4 {
+.written h2 {
   font-size: 1.15em;
+}
+.written h2.first {
+  font-size: 1.3em;
 }
 .written > :first-child {
   margin-top: 0;
@@ -1057,6 +1056,7 @@ dialog::backdrop {
 }
 .page header {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .page h1 {
@@ -1069,6 +1069,7 @@ dialog::backdrop {
 }
 .page section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: 16px;
 }

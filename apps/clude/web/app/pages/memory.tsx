@@ -6,7 +6,7 @@ import { pieces } from '../pieces';
 import { go } from '../router';
 import { usage } from '../state';
 import type { Change, Memory, Page } from '../types';
-import { civil, day, Copy, Dialog, Menu, More, some, sure, tell } from '../ui';
+import { civil, day, Copy, Dialog, Menu, More, some, sure, tell, useBackTo } from '../ui';
 
 export function MemoryPage() {
   const [notes, setNotes] = useState<Memory[] | null>(null);
@@ -183,11 +183,12 @@ interface Version {
 
 function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory) => Memory | null) => void; back: (note: Memory) => void }) {
   const [editing, setEditing] = useState(false);
+  const box = useBackTo<HTMLLIElement>(editing, '.do button');
   const [history, setHistory] = useState<Version[] | null>(null);
   const changed = note.updated_at !== note.created_at;
   if (editing) {
     return (
-      <li>
+      <li ref={box}>
         <Card>
           <NoteForm
             text={note.memory}
@@ -203,7 +204,7 @@ function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory)
     );
   }
   return (
-    <li>
+    <li ref={box}>
       <Card
         about={
           <>
@@ -295,7 +296,7 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
           <ol class="steps">
             <li>
               <p>Send this to ChatGPT, or to whichever assistant knows you best:</p>
-              <blockquote>{QUESTION}</blockquote>
+              <blockquote tabIndex={0}>{QUESTION}</blockquote>
               <Copy text={QUESTION} label="Copy the question" class="button quiet small" />
             </li>
             <li>
@@ -327,7 +328,7 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
               ? `${some(learned.length, 'note')} made or changed. You can correct or delete each one on this page.`
               : 'There was nothing new in it.'}
           </p>
-          <ul class="notes">
+          <ul class="notes" tabIndex={0}>
             {learned.slice(0, 200).map((it, n) => (
               <li key={n}>
                 <Card class={it.event === 'DELETE' ? 'deleted' : ''}>{it.memory ?? it.previous_memory}</Card>

@@ -113,16 +113,36 @@ export function Told() {
   );
 }
 
+// ── The place of those who use the keyboard ─────────────────────────────────────────────────────
+
+/** When this disappears, the focus goes back to where it was before. */
+export function useWayBack(): void {
+  useLayoutEffect(() => {
+    const before = document.activeElement;
+    return () => before instanceof HTMLElement && before !== document.body && before.focus();
+  }, []);
+}
+
+/** For a form that takes the place of the button it came from. When it has gone, that button gets the focus, unless somebody has moved on. */
+export function useBackTo<Box extends HTMLElement>(form: boolean, button: string) {
+  const box = useRef<Box>(null);
+  const was = useRef(form);
+  useLayoutEffect(() => {
+    if (was.current && !form && document.activeElement === document.body) box.current?.querySelector<HTMLElement>(button)?.focus();
+    was.current = form;
+  }, [form]);
+  return box;
+}
+
 // ── Windows on top of the page ──────────────────────────────────────────────────────────────────
 
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ComponentChildren }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const before = document.activeElement;
-    dialog.current?.showModal();
-    return () => {
-      if (before instanceof HTMLElement) before.focus();
-    };
+  useLayoutEffect(() => {
+    const it = dialog.current!;
+    it.showModal();
+    // This also gives the focus back to where it was before.
+    return () => it.close();
   }, []);
   return (
     <dialog
@@ -226,13 +246,20 @@ export function Menu({ label, choices, children, class: look = '' }: { label: st
     const [button, list] = box.current!.children as unknown as HTMLElement[];
     beside(button!, list!);
     list!.querySelector<HTMLElement>('[aria-checked=true], [role^=menuitem]')?.focus({ preventScroll: true });
-    const outside = (event: Event) => !box.current?.contains(event.target as Node) && setOpen(false);
-    const events = ['pointerdown', 'focusin', 'scroll'];
-    for (const it of events) document.addEventListener(it, outside, true);
-    window.addEventListener('resize', outside);
+    const close = () => setOpen(false);
+    const outside = (event: Event) => !box.current?.contains(event.target as Node) && close();
+    // An answer that is being written scrolls too, but does not move the button.
+    const moved = (event: Event) => (event.target as Node).contains(box.current) && close();
+    const events = [
+      ['pointerdown', outside],
+      ['focusin', outside],
+      ['scroll', moved],
+    ] as const;
+    for (const [it, react] of events) document.addEventListener(it, react, true);
+    window.addEventListener('resize', close);
     return () => {
-      for (const it of events) document.removeEventListener(it, outside, true);
-      window.removeEventListener('resize', outside);
+      for (const [it, react] of events) document.removeEventListener(it, react, true);
+      window.removeEventListener('resize', close);
     };
   }, [open]);
   const keys = (event: KeyboardEvent) => {
@@ -250,7 +277,8 @@ export function Menu({ label, choices, children, class: look = '' }: { label: st
   };
   return (
     <div class={`menu ${look}`} ref={box} onKeyDown={keys}>
-      <button type="button" class={children ? 'plain' : 'tool'} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" class={children ? 'plain' : 'tool'} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span class="sr">{label}</span>
         {children ?? <Icon name="more" />}
       </button>
       {open && (
@@ -264,6 +292,7 @@ export function Menu({ label, choices, children, class: look = '' }: { label: st
               class={danger ? 'red' : undefined}
               onClick={() => {
                 setOpen(false);
+                box.current?.querySelector('button')?.focus();
                 run();
               }}
             >

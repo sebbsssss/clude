@@ -6,7 +6,7 @@ import { call, said } from './api';
 import { beginning } from './pieces';
 import { usage, put } from './state';
 import type { Change, Memory } from './types';
-import { grow, tell } from './ui';
+import { grow, tell, useWayBack } from './ui';
 
 const SOURCES: Record<string, string> = {
   chat: 'from your chats',
@@ -58,6 +58,7 @@ export function NoteForm({ text, onSave, onCancel, label = 'Save' }: { text: str
   const [now, setNow] = useState(text);
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  useWayBack();
   useLayoutEffect(() => {
     const it = field.current!;
     it.focus();

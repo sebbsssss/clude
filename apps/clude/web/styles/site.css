@@ -180,7 +180,7 @@ figcaption {
   position: absolute;
   top: 0;
   left: 0;
-  color: #ffffffb8;
+  color: #ffffffd9;
 }
 .window {
   padding: 18px 20px 20px;
@@ -427,7 +427,7 @@ figcaption {
 .plan + .plan {
   border-left: 1px solid var(--line-strong);
 }
-.plan h3 {
+.plan h2 {
   font-size: 22px;
 }
 .price {

@@ -11,7 +11,7 @@ import { beginning } from '../pieces';
 import { path } from '../router';
 import { start, usage } from '../state';
 import type { Attachment, Change, Message } from '../types';
-import { civil, Copy, Doing, grow, Menu, More, some, tell, Tool } from '../ui';
+import { civil, Copy, Doing, grow, Menu, More, some, tell, Tool, useBackTo } from '../ui';
 
 export function ChatPage() {
   const id = /^\/app\/chat\/([\w-]+)$/.exec(path.value)?.[1];
@@ -79,7 +79,7 @@ function Talk({ chat }: { chat: Conversation }) {
     );
   }
   return (
-    <div
+    <main
       class={`talk ${isNew ? 'new' : ''}`}
       onDragOver={(event) => {
         if (!event.dataTransfer?.types.includes('Files')) return;
@@ -129,7 +129,7 @@ function Talk({ chat }: { chat: Conversation }) {
       <p class="sr" role="status">
         {chat.writing.value ? 'Clude is answering' : messages.at(-1)?.role === 'assistant' ? 'The answer is complete' : ''}
       </p>
-    </div>
+    </main>
   );
 }
 
@@ -187,10 +187,11 @@ function Welcome({ chat }: { chat: Conversation }) {
 
 const Question = memo(function Question({ it, chat, last }: { it: Message; chat: Conversation; last: boolean }) {
   const [editing, setEditing] = useState(false);
+  const box = useBackTo<HTMLElement>(editing, '.tools button:last-child');
   const [whole, setWhole] = useState(false);
   const long = it.content.length > 1_600 || it.content.split('\n').length > 24;
   return (
-    <article class="question" aria-label="You">
+    <article class="question" aria-label="You" ref={box}>
       {it.files.length > 0 && (
         <ul class="files">
           {it.files.map((file) => (

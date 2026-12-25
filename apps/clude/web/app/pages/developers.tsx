@@ -5,7 +5,7 @@ import { Waiting } from '../icons';
 import { Card, from } from '../notes';
 import { start, usage } from '../state';
 import type { Key, Memory, Page, Person, Used } from '../types';
-import { CopyLine, count, day, Dialog, Doing, More, some, sure, tell } from '../ui';
+import { CopyLine, count, day, Dialog, Doing, More, some, sure, tell, useBackTo } from '../ui';
 
 const activate = (field: HTMLElement | null) => field?.focus();
 
@@ -13,6 +13,7 @@ export function DevelopersPage() {
   const [keys, setKeys] = useState<Key[] | null>(null);
   const [fresh, setFresh] = useState<string | null>(null);
   const [naming, setNaming] = useState(false);
+  const box = useBackTo<HTMLElement>(naming, '.button');
   const [name, setName] = useState('');
   useEffect(() => {
     document.title = 'Developers · Clude';
@@ -51,7 +52,7 @@ export function DevelopersPage() {
         </p>
       </header>
 
-      <section>
+      <section ref={box}>
         <h2>Keys</h2>
         {!keys && <Waiting />}
         {fresh && (
@@ -279,7 +280,7 @@ function PersonNotes({ person, onClose }: { person: Person; onClose: () => void 
   return (
     <Dialog title={person.user_id} onClose={onClose}>
       {!notes && <Waiting />}
-      <ul class="notes">
+      <ul class="notes" tabIndex={0}>
         {notes?.map((it) => (
           <li key={it.id}>
             <Card
@@ -293,8 +294,12 @@ function PersonNotes({ person, onClose }: { person: Person; onClose: () => void 
             </Card>
           </li>
         ))}
+        {next && (
+          <li>
+            <More load={() => load(next)} />
+          </li>
+        )}
       </ul>
-      {next && <More load={() => load(next)} />}
       <div class="buttons">
         <Doing class="button" onClick={async () => onClose()}>
           Close
