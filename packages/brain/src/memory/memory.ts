@@ -1106,8 +1106,9 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
   const minDecay = opts.minDecay ?? 0.1;
 
   try {
-    // Phase 0: Query expansion — generate alternative phrasings for broader recall
-    const queries = opts.query && !opts._vectorScores && !opts.skipExpansion
+    // Phase 0: Query expansion — generate alternative phrasings for broader recall.
+    // Only the vector search below uses them, so without embeddings there is nothing to wait for.
+    const queries = opts.query && !opts._vectorScores && !opts.skipExpansion && isEmbeddingEnabled()
       ? await expandQuery(opts.query)
       : opts.query ? [opts.query] : [];
 
