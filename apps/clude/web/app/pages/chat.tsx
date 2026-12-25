@@ -303,9 +303,11 @@ function Based({ notes }: { notes: Message['recalled'] }) {
   const [gone, setGone] = useState<string[]>([]);
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string | null>(null);
+  const left = notes.filter(({ id }) => !gone.includes(id)).length;
+  if (!left) return null;
   return (
     <details class="based" onToggle={({ currentTarget: it }) => it.open && it.scrollIntoView({ block: 'nearest', behavior: 'smooth' })}>
-      <summary>Based on {some(notes.length, 'note')}</summary>
+      <summary>Based on {some(left, 'note')}</summary>
       <ul>
         {notes.map(({ id, memory }) => {
           const text = texts[id] ?? memory;
@@ -335,8 +337,8 @@ function Based({ notes }: { notes: Message['recalled'] }) {
                         type="button"
                         class="plain"
                         onClick={async () => {
-                          const done = await forgetWithRegret({ id, memory: text, event_date: null }, () => {});
-                          if (done) setGone([...gone, id]);
+                          const done = await forgetWithRegret(id, () => setGone((all) => all.filter((it) => it !== id)));
+                          if (done) setGone((all) => [...all, id]);
                         }}
                       >
                         Delete
@@ -360,15 +362,22 @@ const WHAT = { ADD: 'New note', UPDATE: 'Changed note', DELETE: 'Deleted note', 
 /** What Clude has learned from the question, with a way to take it back. */
 function Learned({ it, chat }: { it: Message; chat: Conversation }) {
   const changes = it.learned.filter((change) => change.event !== 'NONE');
-  if (!changes.length && !it.full) return null;
+  const lesson = it.state === 'writing' ? undefined : it.lesson;
+  if (!changes.length && (!lesson || lesson === 'done')) return null;
   return (
     <section class="learned" aria-label="What Clude has noted">
       {changes.map((change) => (
         <Change key={change.id} it={change} undo={() => chat.undo(it.id, change.id)} />
       ))}
-      {it.full && (
+      {lesson === 'full' && (
         <p class="hint">
           Your memory is full, so not everything was kept. <a href="/app/memory">Delete some notes</a> or <a href="/app/settings">choose a bigger plan</a>.
+        </p>
+      )}
+      {lesson === 'later' && <p class="hint">Clude has not taken notes on this yet. It tries again by itself.</p>}
+      {lesson === 'failed' && (
+        <p class="hint">
+          Clude could not take notes on this. What matters to you can be written down <a href="/app/memory">by hand</a>.
         </p>
       )}
     </section>

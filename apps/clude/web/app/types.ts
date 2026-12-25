@@ -53,6 +53,8 @@ export interface Memory {
   memory: string;
   event_date: string | null;
   source: string;
+  /** Somebody else it is about, named by a program that stored it. */
+  about: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -88,6 +90,9 @@ export interface Attachment {
 
 export type State = 'done' | 'writing' | 'stopped' | 'cut' | 'declined' | 'failed';
 
+/** How learning from a question has gone. `later`: not yet, but it is tried again by itself. */
+export type Lesson = 'done' | 'later' | 'full' | 'failed';
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -96,6 +101,8 @@ export interface Message {
   files: Attachment[];
   recalled: { id: string; memory: string }[];
   learned: Change[];
+  /** Missing while nobody can know yet. */
+  lesson?: Lesson;
   model: string;
   created_at: string;
   // Only known while the page is open:
@@ -103,11 +110,10 @@ export interface Message {
   key?: string;
   without_memory?: boolean;
   problem?: string | null;
-  full?: boolean;
 }
 
 export type ChatEvent =
-  | { type: 'start'; chat: string; title: string; question: string; answer: string; learned: Change[] }
+  | { type: 'start'; chat: string; title: string; question: string; answer: string; learned: Change[]; lesson: Lesson }
   | { type: 'text'; text: string }
   | {
       type: 'answer';
@@ -118,7 +124,7 @@ export type ChatEvent =
       problem: string | null;
     }
   | { type: 'title'; title: string }
-  | { type: 'learned'; learned: Change[]; full: boolean }
+  | { type: 'learned'; learned: Change[]; lesson: Lesson }
   | { type: 'usage'; usage: Usage }
   | { type: 'end' };
 

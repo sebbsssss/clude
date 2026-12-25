@@ -228,7 +228,7 @@ export class Conversation {
             batch(() => {
               const question = before.at(-1)!;
               this.change(question.id, () => ({ id: event.question }));
-              this.change(id, () => ({ id: event.answer, learned: event.learned }));
+              this.change(id, () => ({ id: event.answer, learned: event.learned, lesson: event.lesson === 'later' ? undefined : event.lesson }));
               id = event.answer;
               this.begin(event.chat, event.title);
             });
@@ -253,7 +253,7 @@ export class Conversation {
             renamed(this.id.value!, event.title);
             break;
           case 'learned':
-            this.change(id, () => ({ learned: event.learned, full: event.full }));
+            this.change(id, () => ({ learned: event.learned, lesson: event.lesson }));
             break;
           case 'usage':
             put({ usage: event.usage });

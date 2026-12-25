@@ -26,30 +26,29 @@ export function counted(difference: number): void {
 }
 
 /** Written by hand, so it is kept word for word. */
-export async function keepNote(memory: string, event_date?: string | null): Promise<Memory> {
-  const { event, note } = await call<{ event: Change['event']; note: Memory }>('POST', '/memories', { memory, ...(event_date && { event_date }) });
+export async function keepNote(memory: string): Promise<Memory> {
+  const { event, note } = await call<{ event: Change['event']; note: Memory }>('POST', '/memories', { memory });
   if (event === 'ADD') counted(1);
   else tell('Clude knew this already');
   return note;
 }
 
-export async function forgetNote(id: string): Promise<void> {
-  await call('DELETE', `/memories/${id}`);
-  counted(-1);
-}
-
-/** Deletes at once. Who did not mean it can take it back for a moment. */
-export async function forgetWithRegret(note: Pick<Memory, 'id' | 'memory' | 'event_date'>, back: (note: Memory) => void): Promise<boolean> {
+/** Deletes at once. Who did not mean it can take it back for a moment, and gets the note as it was. */
+export async function forgetWithRegret(id: string, back: (note: Memory) => void): Promise<boolean> {
+  let undo: string;
   try {
-    await forgetNote(note.id);
+    ({ undo } = await call<{ undo: string }>('DELETE', `/memories/${id}`));
   } catch (error) {
     tell(said(error));
     return false;
   }
-  tell('Deleted', {
-    label: 'Undo',
-    run: () => keepNote(note.memory, note.event_date).then(back, (error) => tell(said(error))),
-  });
+  counted(-1);
+  const bringBack = async () => {
+    const { note } = await call<{ note: Memory }>('POST', '/memories/undo', { undo });
+    counted(1);
+    back(note);
+  };
+  tell('Deleted', { label: 'Undo', run: () => void bringBack().catch((error) => tell(said(error))) });
   return true;
 }
 

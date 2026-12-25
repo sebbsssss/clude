@@ -208,6 +208,7 @@ function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory)
       <Card
         about={
           <>
+            {note.about && <span>about {note.about}</span>}
             {note.event_date && <span>{civil(note.event_date)}</span>}
             <span>
               {from(note.source)}, {changed ? 'changed ' : ''}
@@ -233,7 +234,7 @@ function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory)
               <button type="button" class="plain" onClick={() => setEditing(true)}>
                 Edit
               </button>
-              <button type="button" class="plain" onClick={async () => (await forgetWithRegret(note, back)) && change(() => null)}>
+              <button type="button" class="plain" onClick={async () => (await forgetWithRegret(note.id, back)) && change(() => null)}>
                 Delete
               </button>
             </span>
@@ -268,20 +269,27 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
   const [text, setText] = useState('');
   const [step, setStep] = useState<[number, number] | null>(null);
   const [learned, setLearned] = useState<Change[]>([]);
+  const [leftOut, setLeftOut] = useState(0);
   const [done, setDone] = useState(false);
   const [problem, setProblem] = useState('');
   const read = async () => {
     const parts = pieces(text, READ_AT_ONCE);
     const all = [...learned];
+    let noRoom = leftOut;
+    const keep = (results: Change[]) => {
+      all.push(...results.filter((it) => it.event !== 'NONE'));
+      counted(results.reduce((sum, it) => sum + ({ ADD: 1, DELETE: -1, UPDATE: 0, NONE: 0 })[it.event], 0));
+    };
     setProblem('');
     for (let n = 0; n < parts.length; n++) {
       const part = parts[n]!;
       setStep([n + 1, parts.length]);
       try {
-        const { results } = await call<{ results: Change[] }>('POST', '/memories/learn', { text: part });
-        all.push(...results.filter((it) => it.event !== 'NONE'));
-        counted(results.filter((it) => it.event === 'ADD').length);
+        const { results, left_out } = await call<{ results: Change[]; left_out: number }>('POST', '/memories/learn', { text: part });
+        keep(results);
+        noRoom += left_out;
       } catch (error) {
+        if (error instanceof Problem) keep(error.results);
         // Very short lines: too many facts even for this part.
         if (error instanceof Problem && error.code === 'too_long' && part.length > 200) {
           parts.splice(n--, 1, ...pieces(part, Math.ceil(part.length / 2)));
@@ -292,11 +300,13 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
         setProblem(said(error));
         setStep(null);
         setLearned(all);
+        setLeftOut(noRoom);
         return;
       }
     }
     setStep(null);
     setLearned(all);
+    setLeftOut(noRoom);
     setDone(true);
   };
   return (
@@ -318,7 +328,7 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
           </ol>
           {problem && (
             <p class="refused" role="alert">
-              {problem}. {learned.length > 0 && `Already kept: ${some(learned.length, 'note')} from the part before.`}
+              {problem}. {learned.length > 0 && `Already kept: ${some(learned.length, 'note')} from what came before.`}
             </p>
           )}
           <div class="buttons">
@@ -338,6 +348,11 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
               ? `${some(learned.length, 'note')} made or changed. You can correct or delete each one on this page.`
               : 'There was nothing new in it.'}
           </p>
+          {leftOut > 0 && (
+            <p class="refused">
+              There was no room for {some(leftOut, 'more note')}. Delete some you don't need, or <a href="/app/settings">choose a bigger plan</a>.
+            </p>
+          )}
           <ul class="notes" tabIndex={0}>
             {learned.slice(0, 200).map((it, n) => (
               <li key={n}>
