@@ -161,15 +161,23 @@ async function learn() {
     for (const { messages, when, n } of parts) {
       await enough();
       const begun = performance.now();
-      // One that is too long for one go is read in halves.
-      const read = async (some) => {
+      // One that is too long for one go is read in halves. One that the model cannot read stays unread,
+      // as it would for any customer, and the report says how many these are.
+      let unread = 0;
+      const read = async (some, tries = 1) => {
         try {
           const body = { user_id: person(it), messages: some, timestamp: when, ...(rules && { instructions: rules }) };
           return (await clude('/memories', body)).results;
         } catch (error) {
-          if (!/ too_long:/.test(error.message) || some.length < 2) throw error;
-          const middle = some.length >> 1;
-          return [...(await read(some.slice(0, middle))), ...(await read(some.slice(middle)))];
+          const [, code] = error.message.match(/^422 (\w+):/) ?? [];
+          if (code === 'too_long' && some.length > 1) {
+            const middle = some.length >> 1;
+            return [...(await read(some.slice(0, middle))), ...(await read(some.slice(middle)))];
+          }
+          if (!['too_long', 'declined', 'unreadable'].includes(code)) throw error;
+          if (code === 'unreadable' && tries < 3) return read(some, tries + 1);
+          unread++;
+          return [];
         }
       };
       const results = await read(messages);
@@ -180,6 +188,7 @@ async function learn() {
         added: count('ADD'),
         changed: count('UPDATE'),
         forgotten: count('DELETE'),
+        ...(unread && { unread }),
         ms: Math.round(performance.now() - begun),
       });
     }
@@ -411,7 +420,7 @@ function report() {
   const middle = (list) => list.toSorted((a, b) => a - b)[list.length >> 1];
   const sum = (list, of) => list.reduce((all, it) => all + of(it), 0);
   console.log(
-    `${learned.length} conversations read, ${sum(learned, (it) => it.added)} notes added, ${sum(learned, (it) => it.changed)} changed, ${sum(learned, (it) => it.forgotten)} forgotten. Reading took ${(middle(learned.map((it) => it.ms)) / 1000).toFixed(1)} s in the middle, searching ${middle([...found.values()].map((it) => it.ms))} ms.`,
+    `${learned.length} conversations read, ${sum(learned, (it) => it.added)} notes added, ${sum(learned, (it) => it.changed)} changed, ${sum(learned, (it) => it.forgotten)} forgotten, ${sum(learned, (it) => it.unread ?? 0)} times the model could not read one. Reading took ${(middle(learned.map((it) => it.ms)) / 1000).toFixed(1)} s in the middle, searching ${middle([...found.values()].map((it) => it.ms))} ms.`,
   );
   if (answers.length) {
     console.log(
