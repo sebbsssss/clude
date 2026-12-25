@@ -224,6 +224,25 @@ async fn what_was_learned_can_be_undone() {
 }
 
 #[tokio::test]
+async fn a_new_note_that_is_taken_back_leaves_nothing_behind() {
+    let world = World::new().await;
+    let gus = world.customer().await;
+    let answer = world.ask(&gus, "/chats", json!({ "text": "I have a cat and I love jam." })).await;
+    let learned = answer.one("learned")["learned"].clone();
+    for (place, left) in [(0, 1), (1, 0)] {
+        let body = json!({ "answer": answer.id("answer"), "memory": learned[place]["id"] });
+        let path = format!("{}/undo", answer.chat());
+        // It is shown as undone for as long as the page is open.
+        let shown = world.app(&gus, "POST", &path, body.clone()).await.ok()["learned"].clone();
+        let one = shown.as_array().unwrap().iter().find(|it| it["id"] == learned[place]["id"]).unwrap();
+        assert_eq!((&one["undone"], &one["memory"]), (&json!(true), &learned[place]["memory"]));
+        assert_eq!(world.known(&gus).await.len(), left);
+        assert_eq!(world.messages(&gus, &answer.chat()).await[1]["learned"].as_array().unwrap().len(), left);
+        assert_eq!(world.app(&gus, "POST", &path, body).await.refused(404), "not_found");
+    }
+}
+
+#[tokio::test]
 async fn something_forgotten_by_mistake_comes_back() {
     let world = World::new().await;
     let eli = world.customer().await;

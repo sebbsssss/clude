@@ -229,19 +229,18 @@ impl Store {
         row.map(|row| read(row.get(0))).transpose()
     }
 
-    /// Mark one of them as undone. Returns all of them as they are now.
-    pub async fn undone(&self, answer: Uuid, memory: Uuid) -> Result<Vec<Learned>, DbError> {
-        let row = self
-            .db
-            .one(
+    /// Mark one of them as undone, unless it has gone from there together with its note.
+    pub async fn undone(&self, answer: Uuid, memory: Uuid) -> Result<(), DbError> {
+        self.db
+            .rows(
                 "UPDATE clude.messages SET learned = (
                    SELECT jsonb_agg(CASE WHEN e->>'id' = $2::uuid::text THEN e || '{\"undone\": true}' ELSE e END ORDER BY n)
                      FROM jsonb_array_elements(learned) WITH ORDINALITY AS t(e, n))
-                  WHERE id = $1 AND learned <> '[]' RETURNING learned",
+                  WHERE id = $1 AND learned <> '[]'",
                 params![answer, memory],
             )
             .await?;
-        read(row.get(0))
+        Ok(())
     }
 
     /// None when there is nothing to learn from any more.

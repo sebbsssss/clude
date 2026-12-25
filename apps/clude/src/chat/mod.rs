@@ -367,16 +367,19 @@ impl Chat {
         Ok(false)
     }
 
-    /// Take back one thing that was learned from a question. Returns what is left of the lesson.
+    /// Take back one thing that was learned from a question. Returns the lesson as it is now. A note that is
+    /// gone with that is in it for the last time.
     pub async fn undo(&self, account: Uuid, chat: Uuid, answer: Uuid, memory: Uuid) -> Result<Vec<Learned>> {
         let gone = || ApiError::not_found("This no longer exists");
-        let learned = self.store.learned_from(account, chat, answer).await?.ok_or_else(gone)?;
-        let one = learned.iter().find(|l| l.change.id == memory && !l.undone).ok_or_else(gone)?;
+        let mut learned = self.store.learned_from(account, chat, answer).await?.ok_or_else(gone)?;
+        let one = learned.iter_mut().find(|l| l.change.id == memory && !l.undone).ok_or_else(gone)?;
         if !self.engine.take_back(account, &one.change).await? {
             let text = "This memory has changed since. You can correct it on the page \"Memory\"";
             return Err(ApiError::new(axum::http::StatusCode::CONFLICT, "changed_since", text));
         }
-        Ok(self.store.undone(answer, memory).await?)
+        self.store.undone(answer, memory).await?;
+        one.undone = true;
+        Ok(learned)
     }
 
     // ── Titles ───────────────────────────────────────────────────────────────────────────────────
