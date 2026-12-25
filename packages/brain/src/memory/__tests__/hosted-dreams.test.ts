@@ -129,6 +129,12 @@ describe('hosted dreams: who gets a dream', () => {
     addMemories('owner-a', 1, 7 * DAY + 1000);
     expect(await run()).toEqual([]);
   });
+
+  it('does not count other memory types towards the 20 in total', async () => {
+    addAgent('a', 6, 10);
+    addMemories('owner-a', 50, DAY, 'semantic');
+    expect(await run()).toEqual([]);
+  });
 });
 
 describe('hosted dreams: cost of the decision', () => {
