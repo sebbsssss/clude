@@ -32,11 +32,19 @@ export function Sidebar() {
   useLayoutEffect(() => {
     if (!drawer.value) return;
     const before = document.activeElement;
+    const page = document.querySelector('.main');
+    const wide = matchMedia('(min-width: 861px)');
+    const close = () => (drawer.value = false);
+    const leave = (event: KeyboardEvent) => event.key === 'Escape' && close();
     box.current?.querySelector<HTMLElement>('a')?.focus();
-    const leave = (event: KeyboardEvent) => event.key === 'Escape' && (drawer.value = false);
+    page?.toggleAttribute('inert', true);
     addEventListener('keydown', leave);
+    // Then there is room for both, and nothing lies on top of the page any more.
+    wide.addEventListener('change', close);
     return () => {
       removeEventListener('keydown', leave);
+      wide.removeEventListener('change', close);
+      page?.toggleAttribute('inert', false);
       if (before instanceof HTMLElement && box.current?.contains(document.activeElement)) before.focus();
     };
   }, [drawer.value]);
@@ -170,7 +178,10 @@ function Entry({ chat }: { chat: ChatHead }) {
   const [renaming, setRenaming] = useState(false);
   const box = useBackTo<HTMLLIElement>(renaming, 'a');
   const field = useRef<HTMLInputElement>(null);
-  useEffect(() => field.current?.select(), [renaming]);
+  useLayoutEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, [renaming]);
   const save = async () => {
     const title = field.current?.value.trim();
     setRenaming(false);

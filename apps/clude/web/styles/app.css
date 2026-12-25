@@ -1423,6 +1423,8 @@ progress::-moz-progress-bar {
   }
   .side.open {
     visibility: visible;
+    /* Visible at once, so that something in it can get the focus. */
+    transition: translate 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
     translate: none;
     box-shadow: var(--shadow);
   }

@@ -427,7 +427,7 @@ function Composer({ chat, add, send }: { chat: Conversation; add: (files: Iterab
   const models = start.value?.models ?? [];
 
   useLayoutEffect(() => grow(field.current), [text]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (keyboard) field.current?.focus();
   }, []);
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import logo from '../../images/logo.svg';
 import { Problem, said } from '../api';
 import { Waiting } from '../icons';
@@ -28,7 +28,7 @@ export function SignIn() {
       () => {},
     );
   }, []);
-  useEffect(() => field.current?.focus(), [sent]);
+  useLayoutEffect(() => field.current?.focus(), [sent]);
 
   const attempt = async (what: string, work: () => Promise<void>) => {
     if (busy) return;
