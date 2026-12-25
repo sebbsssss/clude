@@ -279,6 +279,10 @@ export function exploreRoutes(): Router {
             try {
               const parsed = JSON.parse(data);
               if (parsed.usage) usage = parsed.usage;
+              if (parsed.error) {
+                call.failed();
+                log.warn({ code: parsed.error.code, model }, "Model answer broke off");
+              }
               const delta = parsed.choices?.[0]?.delta?.content;
               if (delta) {
                 fullContent += delta;

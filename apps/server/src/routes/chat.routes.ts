@@ -473,6 +473,10 @@ export function chatRoutes(): Router {
             try {
               const parsed = JSON.parse(data);
               if (parsed.usage) usage = parsed.usage;
+              if (parsed.error) {
+                calls[winner.idx].failed();
+                log.warn({ code: parsed.error.code, model: usedModel }, 'Model answer broke off');
+              }
               const delta = parsed.choices?.[0]?.delta?.content;
               if (delta) {
                 fullContent += delta;
@@ -1176,10 +1180,10 @@ export function chatRoutes(): Router {
         temperature: 0.7,
         abortSignal: abortController.signal,
         experimental_transform: smoothStream({ chunking: 'word' }),
-        onFinish: ({ totalUsage }) => call.finished({
-          prompt_tokens: totalUsage.inputTokens,
-          completion_tokens: totalUsage.outputTokens,
-        }),
+        onFinish: ({ finishReason, totalUsage }) => {
+          if (finishReason === 'error') return call.failed(); // the SDK has printed the error
+          call.finished({ prompt_tokens: totalUsage.inputTokens, completion_tokens: totalUsage.outputTokens });
+        },
         onAbort: () => call.stopped(),
       });
 
@@ -1425,7 +1429,7 @@ async function autoGenerateTitle(conversationId: string, firstMessage: string, o
 
     if (titleRes.ok) {
       const titleData = await titleRes.json() as any;
-      call.finished(titleData.usage);
+      if (titleData.choices?.length) call.finished(titleData.usage);
       const title = titleData.choices?.[0]?.message?.content?.trim();
       if (title && title.length > 0 && title.length <= 100) {
         await db

@@ -6,10 +6,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 
-const { info, chat } = vi.hoisted(() => ({ info: vi.fn(), chat: { llmTimeoutSec: 60, maxContextTokens: 80000 } }));
+const { info, warn, chat } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), chat: { llmTimeoutSec: 60, maxContextTokens: 80000 } }));
 
 vi.mock('@clude/shared/core/logger', () => ({
-  createChildLogger: () => ({ info, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  createChildLogger: () => ({ info, warn, error: vi.fn(), debug: vi.fn() }),
 }));
 vi.mock('@clude/shared/config', () => ({ config: { openrouter: { apiKey: 'dummy' }, privy: {}, features: {}, chat } }));
 vi.mock('@clude/brain/memory', () => ({ recallMemories: async () => [], storeMemory: async () => null }));
@@ -95,6 +95,7 @@ const lines = () => info.mock.calls.filter(([, message]) => message === 'Model c
 
 beforeEach(() => {
   info.mockReset();
+  warn.mockReset();
   chat.llmTimeoutSec = 60;
   model = answer;
   vi.stubEnv('OPENROUTER_API_KEY', 'dummy');
@@ -150,6 +151,24 @@ describe('a call that does not finish', () => {
     model = (init) => (JSON.parse(String(init.body)).stream ? new Response('no', { status: 400 }) : answer(init));
     await ask(path);
     expect(lines().filter((line) => line.fn !== 'general')).toEqual([]);
+  });
+
+  it.each(['/api/chat/messages', '/api/chat/guest', '/api/explore', '/api/lotr/explore'])('%s: an answer that turns into an error leaves no line, the error is logged', async (path) => {
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => {}); // the AI SDK prints it, the others warn
+    const broken = event({ error: { code: 502, message: 'a secret answer' }, choices: [{ index: 0, delta: { content: '' }, finish_reason: 'error' }] });
+    model = (init) => (JSON.parse(String(init.body)).stream ? new Response(WORD + broken, { headers: { 'Content-Type': 'text/event-stream' } }) : answer(init));
+    await ask(path);
+    expect(lines().filter((line) => !['general', 'chat_title'].includes(line.fn) && !line.stopped)).toEqual([]);
+    const warned = warn.mock.calls.filter(([, message]) => message === 'Model answer broke off').map(([fields]) => fields);
+    if (path === '/api/chat/messages') expect(printed).toHaveBeenCalledTimes(1);
+    else expect(warned).toEqual([{ code: 502, model: expect.any(String) }]);
+  });
+
+  it.each(['/api/chat/messages', '/api/cortex/packs/smart-export', '/api/memory-packs/smart-export'])('%s: an error instead of an answer leaves no line', async (path) => {
+    model = (init) => (JSON.parse(String(init.body)).stream ? answer(init) : Response.json({ error: { code: 502, message: 'no' } }));
+    await ask(path);
+    await new Promise((resolve) => setTimeout(resolve, 20)); // the title is asked for after the answer
+    expect(lines().filter((line) => line.fn !== 'chat')).toEqual([]);
   });
 
   it('/api/chat/messages: a call that runs out of time is reported as stopped', async () => {

@@ -242,7 +242,7 @@ ${sections.join('\n')}` },
       }
 
       const llmData = await llmRes.json() as any;
-      call.finished(llmData.usage);
+      if (llmData.choices?.length) call.finished(llmData.usage);
       const synthesis = llmData.choices?.[0]?.message?.content;
       if (!synthesis) { res.status(500).json({ error: 'Empty synthesis' }); return; }
 
