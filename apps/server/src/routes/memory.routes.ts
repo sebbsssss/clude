@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { createHash } from 'crypto';
-import { getMemoryStats, getRecentMemories } from '@clude/brain/memory';
+import { getMemoryStats, getRecentMemories, scopeToOwner } from '@clude/brain/memory';
 import { getDb } from '@clude/shared/core/database';
 import { verifyMemoTransaction } from '@clude/shared/core/solana-client';
 import { getOpenRouterStats } from '@clude/shared/core/openrouter-client';
@@ -26,14 +26,53 @@ async function withRequestScope<T>(req: Request, fn: () => Promise<T>): Promise<
   return withOwnerWallet(owner, fn);
 }
 
+const MEMORY_COUNTS_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+interface MemoryCounts {
+  total: number;
+  embeddedCount: number;
+}
+
+/** The same `total` and `embeddedCount` as getMemoryStats (same owner scope), in two queries. */
+async function countMemories(): Promise<MemoryCounts> {
+  const db = getDb();
+  const [all, embedded] = await Promise.all([
+    scopeToOwner(db.from('memories').select('id', { count: 'exact', head: true })),
+    scopeToOwner(db.from('memories').select('id', { count: 'exact', head: true }).not('embedding', 'is', null)),
+  ]);
+  const error = all.error ?? embedded.error;
+  if (error || all.count === null || embedded.count === null) {
+    throw new Error(`Memory count failed: ${error?.message || 'no count returned'}`);
+  }
+  return { total: all.count, embeddedCount: embedded.count };
+}
+
 export function memoryRoutes(): Router {
   const router = Router();
+
+  // One pair of counts for every caller. Only a complete pair is remembered; if a later count
+  // fails, the last good pair is shown and the next request tries again.
+  let counts: { value: MemoryCounts; at: number } | null = null;
+  let counting: Promise<MemoryCounts> | null = null;
+  const getMemoryCounts = async (): Promise<MemoryCounts> => {
+    if (counts && Date.now() - counts.at < MEMORY_COUNTS_TTL_MS) return counts.value;
+    counting ??= countMemories().finally(() => { counting = null; });
+    try {
+      const value = await counting;
+      counts = { value, at: Date.now() };
+      return value;
+    } catch (err) {
+      if (!counts) throw err;
+      log.warn({ err }, 'Memory count failed, showing the last good numbers');
+      return counts.value;
+    }
+  };
 
   // Inference stats (privacy dashboard) — intentionally unscoped/global
   const handleInferenceStats = async (_req: Request, res: Response) => {
     try {
       const inferenceStats = await getOpenRouterStats();
-      const memoryStats = await getMemoryStats();
+      const memoryStats = await getMemoryCounts();
       res.json({
         inference: inferenceStats,
         webSearch: { provider: isWebSearchEnabled() ? 'tavily' : null },
