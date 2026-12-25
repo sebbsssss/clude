@@ -202,6 +202,24 @@ export function lotrRoutes(): Router {
       }
 
       // ── Phase 2: Recall memories, post-filter to LOTR only ──
+      // Counted next to the recall. Promise.resolve sends the query right away;
+      // a Supabase query is otherwise not sent until it is awaited.
+      const totalCountPromise = Promise.resolve(
+        getDb()
+          .from("memories")
+          .select("id", { count: "exact", head: true })
+          .eq("owner_wallet", LOTR_WALLET)
+          .eq("source", "file-upload"),
+      )
+        .then(({ count, error }) => {
+          if (error) throw error;
+          return count;
+        })
+        .catch((err) => {
+          log.warn({ err }, "LOTR memory count failed, using 0");
+          return null;
+        });
+
       const allMemories = new Map<number, any>();
 
       await withOwnerWallet(LOTR_WALLET, async () => {
@@ -224,13 +242,7 @@ export function lotrRoutes(): Router {
         .sort((a, b) => (b._score || 0) - (a._score || 0))
         .slice(0, 25);
 
-      // Get total LOTR memory count for context
-      const db = getDb();
-      const { count: totalCount } = await db
-        .from("memories")
-        .select("id", { count: "exact", head: true })
-        .eq("owner_wallet", LOTR_WALLET)
-        .eq("source", "file-upload");
+      const totalCount = await totalCountPromise;
 
       log.info(
         { queries, recalled: memories.length, total: totalCount },
