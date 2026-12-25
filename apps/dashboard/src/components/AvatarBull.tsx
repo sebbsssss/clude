@@ -32,9 +32,9 @@
  */
 import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
 
-import imgClosed from '../assets/ansem/bull-stealth-3.png';
-import imgOpen1 from '../assets/ansem/bull-open-1.png';
-import imgOpen2 from '../assets/ansem/bull-open-2.png';
+import imgClosed from '../assets/ansem/bull-stealth-3.webp';
+import imgOpen1 from '../assets/ansem/bull-open-1.webp';
+import imgOpen2 from '../assets/ansem/bull-open-2.webp';
 
 export interface AvatarBullHandle {
   /** Drive the mouth/eyes/head. 0 = idle-quiet, 1 = full "talking". */

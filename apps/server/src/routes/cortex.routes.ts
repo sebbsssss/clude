@@ -29,6 +29,7 @@ import { findClinamen } from '@clude/brain/memory/clinamen';
 import type { EntityType } from '@clude/brain/memory/graph';
 import { getOwnerEntity, listOwnerEntities } from '@clude/brain/memory/owner-graph';
 import { entityDetailResponse } from '../lib/entity-response';
+import { countOwnerMemories } from '../lib/memory-count';
 import type { MemoryLinkType } from '@clude/shared/utils/constants';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
 import { getDb } from '@clude/shared/core/database';
@@ -91,6 +92,27 @@ async function cortexRateLimit(req: Request, res: Response, next: NextFunction):
   }
 
   next();
+}
+
+// ---- Usage counter ---- //
+
+/** The last count still being written, per agent. */
+const pendingCounts = new Map<string, Promise<void>>();
+
+/**
+ * Counts one request without making its answer wait.
+ *
+ * recordAgentInteraction reads the total and writes it back plus one, so counts for the same agent
+ * take turns. Otherwise a quick next request could read the old total and one count would be lost.
+ */
+function countInteraction(agentId: string): void {
+  const count: Promise<void> = (pendingCounts.get(agentId) ?? Promise.resolve())
+    .then(() => recordAgentInteraction(agentId))
+    .catch((err) => log.warn({ err }, 'recordAgentInteraction failed'))
+    .finally(() => {
+      if (pendingCounts.get(agentId) === count) pendingCounts.delete(agentId);
+    });
+  pendingCounts.set(agentId, count);
 }
 
 // ---- Registration ---- //
@@ -223,7 +245,7 @@ export function cortexRoutes(): Router {
         });
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
 
       res.json({ stored: result !== null, memory_id: result });
     } catch (err) {
@@ -258,7 +280,7 @@ export function cortexRoutes(): Router {
         });
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
 
       res.json({
         memories: memories.map((m: any) => ({
@@ -303,7 +325,7 @@ export function cortexRoutes(): Router {
         });
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({ summaries, count: summaries.length });
     } catch (err) {
       log.error({ err }, 'Cortex recall summaries error');
@@ -330,7 +352,7 @@ export function cortexRoutes(): Router {
         return hydrateMemories(ids);
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({ memories });
     } catch (err) {
       log.error({ err }, 'Cortex hydrate error');
@@ -347,7 +369,7 @@ export function cortexRoutes(): Router {
         return getMemoryStats();
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json(stats);
     } catch (err) {
       log.error({ err }, 'Cortex stats error');
@@ -367,7 +389,7 @@ export function cortexRoutes(): Router {
         return getRecentMemories(hours, types, limit);
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({ memories, count: memories.length });
     } catch (err) {
       log.error({ err }, 'Cortex recent error');
@@ -381,14 +403,14 @@ export function cortexRoutes(): Router {
       const cortexReq = req as CortexRequest;
       const limit = Math.min(parseInt(req.query.limit as string) || 300, 500);
 
-      const [memories, stats] = await withOwnerWallet(cortexReq.ownerWallet!, async () => {
+      const [memories, total] = await withOwnerWallet(cortexReq.ownerWallet!, async () => {
         return Promise.all([
           getRecentMemories(8760, undefined, limit),
-          getMemoryStats(),
+          countOwnerMemories(),
         ]);
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({
         nodes: memories.map(m => ({
           id: m.id,
@@ -405,7 +427,7 @@ export function cortexRoutes(): Router {
           createdAt: m.created_at,
           lastAccessed: m.last_accessed,
         })),
-        total: stats.total,
+        total,
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
@@ -439,7 +461,7 @@ export function cortexRoutes(): Router {
         links = data || [];
       }
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({
         nodes: memories.map(m => ({
           id: m.id,
@@ -472,7 +494,7 @@ export function cortexRoutes(): Router {
         return getSelfModel();
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({ memories });
     } catch (err) {
       log.error({ err }, 'Cortex self-model error');
@@ -514,7 +536,7 @@ export function cortexRoutes(): Router {
         await createMemoryLink(source_id, target_id, link_type as MemoryLinkType, strength);
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({ ok: true });
     } catch (err) {
       log.error({ err }, 'Cortex link error');
@@ -543,7 +565,7 @@ export function cortexRoutes(): Router {
         });
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
 
       res.json({
         memories: memories.map((m: any) => ({
@@ -622,7 +644,7 @@ export function cortexRoutes(): Router {
         format_version: 1,
       };
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
 
       if (format === 'markdown') {
         const lines = [
@@ -679,7 +701,7 @@ export function cortexRoutes(): Router {
         }
       });
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json({ imported, skipped, total: pack.memories.length });
     } catch (err) {
       log.error({ err }, 'Pack import error');
@@ -729,7 +751,7 @@ export function cortexRoutes(): Router {
         return;
       }
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
 
       // Group by type and build a condensed input for synthesis
       const byType: Record<string, any[]> = {};
@@ -877,7 +899,7 @@ ${memoryDump}`;
 
       if (error) throw error;
 
-      await recordAgentInteraction(cortexReq.agent!.agent_id);
+      countInteraction(cortexReq.agent!.agent_id);
       res.json((data || []).map(a => ({
         id: a.agent_id,
         name: a.agent_name,

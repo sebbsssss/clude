@@ -11,6 +11,7 @@ import { traceMemory, explainMemory } from '@clude/brain/memory/trace';
 import { withOwnerWallet } from '@clude/shared/core/owner-context';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { checkRateLimit } from '@clude/shared/utils/rate-limit';
+import { countOwnerMemories } from '../lib/memory-count';
 
 const log = createChildLogger('memory-routes');
 
@@ -356,13 +357,13 @@ export function memoryRoutes(): Router {
     try {
       const limit = Math.min(parseInt(req.query.limit as string) || 300, 500);
       const result = await withRequestScope(req, () =>
-        Promise.all([getRecentMemories(8760, undefined, limit), getMemoryStats()])
+        Promise.all([getRecentMemories(8760, undefined, limit), countOwnerMemories()])
       );
       if (!result) {
         res.json({ memories: [], total: 0, timestamp: new Date().toISOString() });
         return;
       }
-      const [memories, stats] = result;
+      const [memories, total] = result;
       res.json({
         memories: memories.map(m => ({
           id: m.id,
@@ -379,7 +380,7 @@ export function memoryRoutes(): Router {
           createdAt: m.created_at,
           lastAccessed: m.last_accessed,
         })),
-        total: stats.total,
+        total,
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
@@ -393,33 +394,31 @@ export function memoryRoutes(): Router {
     try {
       const result = await withRequestScope(req, () =>
         Promise.all([
-          getRecentMemories(8760, ['self_model'], 10),
           getRecentMemories(8760, ['self_model'], 20),
           getRecentMemories(8760, ['procedural'], 10),
           getRecentMemories(24, ['episodic'], 5),
           getMemoryStats(),
+          getDb()
+            .from('dream_logs')
+            .select('created_at, session_type')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single(),
         ])
       );
       if (!result) {
         res.json({ selfModel: [], recentDreams: [], stats: { total: 0 } });
         return;
       }
-      const [selfModel, emergence, procedural, recentEpisodic, stats] = result;
+      const [selfModel, procedural, recentEpisodic, stats, { data: lastDream }] = result;
 
-      const emergenceThoughts = emergence
+      const emergenceThoughts = selfModel
         .filter(m => m.source === 'emergence')
         .slice(0, 5);
       const reflections = selfModel
+        .slice(0, 10) // reflections only from the ten newest
         .filter(m => m.source === 'reflection')
         .slice(0, 5);
-
-      const db = getDb();
-      const { data: lastDream } = await db
-        .from('dream_logs')
-        .select('created_at, session_type')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .single();
 
       res.json({
         emergence: emergenceThoughts.map(m => ({
@@ -493,10 +492,7 @@ export function memoryRoutes(): Router {
       }
 
       const limit = Math.min(parseInt(req.query.limit as string) || 300, 500);
-      const result = await withOwnerWallet(wallet, async () => {
-        return Promise.all([getRecentMemories(8760, undefined, limit), getMemoryStats()]);
-      });
-      const [walletMemories, stats] = result;
+      const walletMemories = await withOwnerWallet(wallet, () => getRecentMemories(8760, undefined, limit));
 
       res.json({
         nodes: walletMemories.map(m => ({
