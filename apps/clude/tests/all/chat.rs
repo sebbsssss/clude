@@ -246,13 +246,18 @@ async fn a_new_note_that_is_taken_back_leaves_nothing_behind() {
 async fn something_forgotten_by_mistake_comes_back() {
     let world = World::new().await;
     let eli = world.customer().await;
-    world.remember(&eli, "Has a dog called Rex").await;
+    world.remember(&eli, "Has a dog called Max").await;
+    let id = world.app(&eli, "GET", "/memories", None).await.ok()["results"][0]["id"].as_str().unwrap().to_owned();
+    world.app(&eli, "PATCH", &format!("/memories/{id}"), json!({ "memory": "Has a dog called Rex" })).await.ok();
     let answer = world.ask(&eli, "/chats", json!({ "text": "Please forget my dog." })).await;
     assert_eq!(answer.learned(), [("DELETE".into(), String::new())]);
     assert!(world.known(&eli).await.is_empty());
     let body = json!({ "answer": answer.id("answer"), "memory": answer.one("learned")["learned"][0]["id"] });
     world.app(&eli, "POST", &format!("{}/undo", answer.chat()), body).await.ok();
     assert_eq!(world.known(&eli).await, ["Has a dog called Rex"]);
+    let versions = world.app(&eli, "GET", &format!("/memories/{id}/history"), None).await.ok();
+    let texts: Vec<_> = versions["results"].as_array().unwrap().iter().map(|it| it["memory"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["Has a dog called Max", "Has a dog called Rex"]);
 }
 
 #[tokio::test]

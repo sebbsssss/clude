@@ -135,11 +135,18 @@ async fn a_note_deleted_by_mistake_comes_back_as_it_was() {
     // From somebody's program, about somebody else, with labels.
     let body = json!({ "content": "Met Ben at the port", "summary": "Met Ben", "related_user": "ben", "tags": ["trip"] });
     world.call("POST", "/api/cortex/store", &[("authorization", &format!("Bearer {}", ana.key))], Some(&body)).await.ok();
-    world.app(&ana, "POST", "/memories", json!({ "memory": "Has a dog", "event_date": "2024-02-01" })).await.ok();
+    let puppy = world.app(&ana, "POST", "/memories", json!({ "memory": "Has a puppy", "event_date": "2024-02-01" })).await.ok();
+    let path = format!("/memories/{}", puppy["note"]["id"].as_str().unwrap());
+    for now in ["Has a \"young\" dog", "Has a dog"] {
+        world.app(&ana, "PATCH", &path, json!({ "memory": now })).await.ok();
+    }
     world.sql(&ana, "UPDATE clude.memories SET created_at = '2025-01-01Z', updated_at = '2025-01-02Z', said_at = '2025-01-01Z' WHERE account_id = $1").await;
-    let all = "SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY memory), '[]') FROM clude.memories m WHERE account_id = $1";
+    let all = "SELECT coalesce(jsonb_agg(to_jsonb(m) || jsonb_build_object('before', (
+                        SELECT jsonb_agg(to_jsonb(h) - 'id' ORDER BY h.id) FROM clude.memory_history h WHERE h.memory_id = m.id
+                      )) ORDER BY memory), '[]') FROM clude.memories m WHERE account_id = $1";
     let all = async || -> Value { world.app.db.one(all, clude::params![ana.account]).await.unwrap().get(0) };
     let before = all().await;
+    assert_eq!(before[0]["before"].as_array().unwrap().len(), 2);
     // Also when there is no room for anything new.
     world.set(&ana, "max_memories = 1").await;
 
@@ -157,7 +164,7 @@ async fn a_note_deleted_by_mistake_comes_back_as_it_was() {
         assert_eq!(bring_back(&ana, &undo).await.refused(409), "too_late");
     }
     let usage = world.app(&ana, "GET", "/usage", None).await.ok();
-    assert_eq!((&usage["adds"]["used"], &usage["memories"]["used"]), (&json!(2), &json!(2)));
+    assert_eq!((&usage["adds"]["used"], &usage["memories"]["used"]), (&json!(4), &json!(2)), "bringing back costs nothing");
     assert_eq!(world.app(&eve, "GET", "/usage", None).await.ok()["memories"]["used"], 0);
 }
 

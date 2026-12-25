@@ -700,9 +700,15 @@ LANGUAGE sql IMMUTABLE AS $$
   ) t
 $$;
 
--- What it takes to bring a deleted memory back as it was. Its vector can be made anew.
-CREATE FUNCTION was(m memories) RETURNS text
-LANGUAGE sql STABLE AS $$ SELECT (to_jsonb(m) - '{account_id,words,embedding}'::text[])::text $$;
+-- What it takes to bring a memory back as it was, with the last twenty things it said before. To be asked
+-- before the memory is deleted. Its vector can be made anew, or it is taken along.
+CREATE FUNCTION was(m memories, p_with_vector boolean) RETURNS text
+LANGUAGE sql STABLE SET search_path = clude, public, extensions AS $$
+  SELECT ((to_jsonb(m) - '{account_id,words}'::text[] - CASE WHEN p_with_vector THEN '' ELSE 'embedding' END)
+          || jsonb_build_object('before', (
+               SELECT coalesce(jsonb_agg(jsonb_build_array(h.old_memory, h.new_memory, h.changed_at) ORDER BY h.id), '[]')
+                 FROM (SELECT * FROM memory_history WHERE memory_id = m.id ORDER BY id DESC LIMIT 20) h)))::text
+$$;
 
 -- An answer in the chat keeps the notes it is based on, and what was learned from its question. A note
 -- that is deleted goes from there, too. p_memories null: all of them.
@@ -750,6 +756,7 @@ DECLARE
   v_vector halfvec(1024);
   v_target memories%ROWTYPE;
   v_twin   uuid;
+  v_was    text;
   v_new    uuid;
   v_stored integer;
   v_max    integer;
@@ -792,10 +799,11 @@ BEGIN
     END IF;
 
     IF v_op = 'forget' OR (v_op = 'undo' AND v_text IS NULL) THEN
+      v_was := was(v_target, false);
       DELETE FROM memories m WHERE m.id = v_target.id;
       v_delta := v_delta - 1;
       v_gone := v_gone || v_target.id;
-      RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, was(v_target);
+      RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, v_was;
       IF v_op = 'undo' THEN
         INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory)
           VALUES (p_account, v_target.user_id, v_target.agent_id, v_target.app_id, v_target.run_id, md5(v_target.memory));
@@ -817,10 +825,11 @@ BEGIN
          AND md5(m.memory) = md5(v_text) AND m.id <> v_target.id
        RETURNING m.id INTO v_twin;
       IF v_twin IS NOT NULL THEN
+        v_was := was(v_target, false);
         DELETE FROM memories m WHERE m.id = v_target.id;
         v_delta := v_delta - 1;
         v_gone := v_gone || v_target.id;
-        RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, was(v_target);
+        RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, v_was;
         CONTINUE;
       END IF;
       UPDATE memories m
@@ -899,11 +908,11 @@ DECLARE
   v_was  text;
 BEGIN
   PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
-  DELETE FROM memories m WHERE m.id = p_id AND m.account_id = p_account AND (m.user_id = ' me') = p_mine
-    RETURNING m.* INTO v_gone;
+  SELECT m.* INTO v_gone FROM memories m WHERE m.id = p_id AND m.account_id = p_account AND (m.user_id = ' me') = p_mine;
   IF NOT FOUND THEN RETURN NULL; END IF;
+  v_was := was(v_gone, true); -- so that nobody has to be asked for the vector
+  DELETE FROM memories m WHERE m.id = p_id;
   UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored - 1), updated_at = now() WHERE a.id = p_account;
-  v_was := (to_jsonb(v_gone) - '{account_id,words}'::text[])::text; -- with its vector, so that nobody has to be asked for it
   INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory, whole)
     VALUES (p_account, v_gone.user_id, v_gone.agent_id, v_gone.app_id, v_gone.run_id, md5(v_gone.memory), md5(v_was));
   IF p_mine THEN
@@ -942,6 +951,9 @@ BEGIN
       (id, account_id, user_id, agent_id, app_id, run_id, memory, event_date, metadata, source, said_at, embedding, created_at, updated_at)
     VALUES (v_was.id, p_account, v_was.user_id, v_was.agent_id, v_was.app_id, v_was.run_id, v_was.memory, v_was.event_date, v_was.metadata,
             v_was.source, v_was.said_at, coalesce(p_vector::halfvec(1024), v_was.embedding), v_was.created_at, v_was.updated_at);
+  INSERT INTO memory_history (memory_id, old_memory, new_memory, changed_at)
+    SELECT v_was.id, h.e->>0, h.e->>1, (h.e->>2)::timestamptz
+      FROM jsonb_array_elements(p_was::jsonb->'before') WITH ORDINALITY AS h(e, n) ORDER BY h.n;
   UPDATE accounts a SET memories_stored = a.memories_stored + 1, updated_at = now() WHERE a.id = p_account;
   RETURN v_was.id;
 END
