@@ -4,11 +4,44 @@ import { apiLimiter, corsMiddleware, securityHeaders, apiCacheControl, createCom
 import { mountApiRoutes } from './routes';
 import { staticRoutes } from './routes/static.routes';
 import { optionalPrivyAuth } from '@clude/brain/auth/privy-auth';
+import { getDb } from '@clude/shared/core/database';
 import { createChildLogger } from '@clude/shared/core/logger';
 import { initOpenRouter, isOpenRouterEnabled } from '@clude/shared/core/openrouter-client';
 import { packMarketplaceStripeWebhookRoutes } from './routes/marketplace-payments.routes';
 
 const log = createChildLogger('server');
+
+// GET /health reuses the last database check, so its 'connected' can be up to HEALTH_DB_OK_MS old.
+const HEALTH_DB_OK_MS = 5 * 60_000;
+const HEALTH_DB_FAILED_MS = 15_000; // short, so that a recovery shows up quickly
+const HEALTH_DB_TIMEOUT_MS = 15_000; // callers share a running check, so one that hangs must end
+
+interface DatabaseCheck {
+  ok: boolean;
+  at: number;
+}
+let lastDatabaseCheck: DatabaseCheck | null = null;
+let runningDatabaseCheck: Promise<DatabaseCheck> | null = null;
+
+async function queryDatabase(): Promise<DatabaseCheck> {
+  const { error } = await getDb()
+    .from('memories')
+    .select('id')
+    .limit(1)
+    .abortSignal(AbortSignal.timeout(HEALTH_DB_TIMEOUT_MS));
+  lastDatabaseCheck = { ok: !error, at: Date.now() };
+  return lastDatabaseCheck;
+}
+
+/** The last database check while it is fresh enough, otherwise a new one. Rejects if there is no client yet. */
+async function checkDatabase(): Promise<DatabaseCheck> {
+  const last = lastDatabaseCheck;
+  if (last && Date.now() - last.at < (last.ok ? HEALTH_DB_OK_MS : HEALTH_DB_FAILED_MS)) return last;
+  runningDatabaseCheck ??= queryDatabase().finally(() => {
+    runningDatabaseCheck = null;
+  });
+  return runningDatabaseCheck;
+}
 
 export function createServer(): express.Application {
   const app = express();
@@ -67,13 +100,12 @@ export function createServer(): express.Application {
   // Health check — always return 200 so Railway marks the deploy healthy
   app.get('/health', async (_req: Request, res: Response) => {
     try {
-      const { getDb } = require('@clude/shared/core/database');
-      const db = getDb();
-      const { error } = await db.from('memories').select('id').limit(1);
+      const { ok, at } = await checkDatabase();
       res.json({
-        status: error ? 'degraded' : 'ok',
+        status: ok ? 'ok' : 'degraded',
         timestamp: new Date().toISOString(),
-        database: error ? 'unreachable' : 'connected',
+        database: ok ? 'connected' : 'unreachable',
+        databaseCheckedAt: new Date(at).toISOString(),
       });
     } catch {
       res.json({ status: 'starting', timestamp: new Date().toISOString(), database: 'not initialized' });
