@@ -138,17 +138,22 @@ describe('entity lookups of a recall', () => {
   });
 
   it('add no more memories than the limit, and leave no trace of those behind it', async () => {
-    await expectRecall(2, [
-      [1, 0, false], [2, 0, false], // 62 names memory 2, but the limit is reached before
+    await expectRecall(3, [
+      [1, 0, true], [2, 0, false], // 62 names memory 2, but the limit is reached before
       [10, DIRECT, true], [11, DIRECT, true], [13, DIRECT, true],
-      [20, together(2), true], [21, together(2), true],
+      [20, together(2), true], [21, together(2), true], [22, together(10), true],
     ]);
   });
 
-  it('are sent in two waves, each lookup under the owner of the recall', async () => {
-    await withOwnerWallet(OWNER, () => recallMemories({ query: QUERY, limit: 5, skipExpansion: true, trackAccess: false }));
-    expect(waves).toEqual([6, 4]);
-    expect(scopes).toEqual(Array(7).fill(OWNER));
+  it.each([
+    [12, [6, 4]],
+    [2, [6, 1]], // the first of the four co-occurring lookups reaches the limit
+    [3, [6, 1, 3]], // here it does not, so the others follow
+  ])('go out together, those that may not be needed last: limit %i', async (limit, expected) => {
+    await withOwnerWallet(OWNER, () => recallMemories({ query: QUERY, limit, skipExpansion: true, trackAccess: false }));
+    expect(waves).toEqual(expected);
+    expect(scopes.length).toBe(expected.reduce((a, b) => a + b) - 3); // all but the co-occurrence calls
+    expect(new Set(scopes)).toEqual(new Set([OWNER]));
   });
 
   it('do not cost each other their result when one fails', async () => {

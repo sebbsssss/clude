@@ -1413,8 +1413,8 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
         if (entities.length > 0) {
           const resultIdSet = new Set(results.map((m: Memory) => m.id));
 
-          // No lookup needs the memories another one found, so they run side by side in two waves and
-          // only the merge is in order. A lookup that fails counts as empty and does not cost the others.
+          // No lookup needs the memories another one found, so they run side by side and only the merge
+          // is in order. A lookup that fails counts as empty and does not cost the others.
           const skipFailed = <T>(lookup: Promise<T[]>): Promise<T[]> => lookup.catch((err) => {
             log.debug({ err }, 'Entity lookup skipped');
             return [];
@@ -1449,29 +1449,35 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
           log.debug({ entities: entities.map(e => e.name) }, 'Entity-aware recall applied');
 
           // Phase 5b: Co-occurring entity memories
-          // May look up more than fits under the limit: one wave is faster than stopping in time.
+          // One lookup adds at most three memories, so the first wave is needed in any case. The others
+          // follow only if it did not reach the limit.
+          const perEntity = 3;
           const cooccurrences = cooccurrencesByEntity.flat();
-          const coMemories = await Promise.all(
-            cooccurrences.map(async (cooc) => {
-              return decryptMemories(await getMemoriesByEntity(cooc.related_entity_id, {
-                limit: 3,
-                memoryTypes: opts.memoryTypes,
-              }));
-            }).map(skipFailed),
-          );
+          const needed = Math.ceil(limit / perEntity);
           let cooccurrenceAdded = 0;
-          for (const [i, cooc] of cooccurrences.entries()) {
-            for (const mem of coMemories[i]) {
-              if (cooccurrenceAdded >= limit) break;
-              addLinkPath(mem.id, 'entity');
-              if (!resultIdSet.has(mem.id)) {
-                const normalizedStrength = Math.min(cooc.cooccurrence_count / 5, 1);
-                results.push({
-                  ...mem,
-                  _score: scoreMemory(mem, scoredOpts) + RETRIEVAL_WEIGHT_GRAPH * RETRIEVAL_WEIGHT_COOCCURRENCE * normalizedStrength,
-                } as Memory & { _score: number });
-                resultIdSet.add(mem.id);
-                cooccurrenceAdded++;
+          for (const wave of [cooccurrences.slice(0, needed), cooccurrences.slice(needed)]) {
+            if (cooccurrenceAdded >= limit) break;
+            const coMemories = await Promise.all(
+              wave.map(async (cooc) => {
+                return decryptMemories(await getMemoriesByEntity(cooc.related_entity_id, {
+                  limit: perEntity,
+                  memoryTypes: opts.memoryTypes,
+                }));
+              }).map(skipFailed),
+            );
+            for (const [i, cooc] of wave.entries()) {
+              for (const mem of coMemories[i]) {
+                if (cooccurrenceAdded >= limit) break;
+                addLinkPath(mem.id, 'entity');
+                if (!resultIdSet.has(mem.id)) {
+                  const normalizedStrength = Math.min(cooc.cooccurrence_count / 5, 1);
+                  results.push({
+                    ...mem,
+                    _score: scoreMemory(mem, scoredOpts) + RETRIEVAL_WEIGHT_GRAPH * RETRIEVAL_WEIGHT_COOCCURRENCE * normalizedStrength,
+                  } as Memory & { _score: number });
+                  resultIdSet.add(mem.id);
+                  cooccurrenceAdded++;
+                }
               }
             }
           }
