@@ -9,8 +9,8 @@
  *   GET  /api/chat/topup/history       — Top-up transaction history
  *
  * Security regression (CLU-166):
- *   Documents the unverified /topup/confirm endpoint still present in chat-routes.ts
- *   and demonstrates the route-ordering issue in server.ts.
+ *   /topup/confirm exists only here and credits what the chain confirms. These routes are
+ *   mounted before the chat router, see mountChatRoutes in routes/index.ts.
  */
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -711,17 +711,9 @@ describe('POST /api/chat/topup/confirm — RPC-verified top-up', () => {
 
 describe('CLU-166 Security regression: unverified /topup/confirm endpoint', () => {
   /**
-   * CRITICAL: server.ts mounts chatRoutes() at line 485 BEFORE topupApiRoutes() at line 488.
-   * Both register POST /topup/confirm under /api/chat.
-   * Express first-match wins, so the UNVERIFIED endpoint in chat-routes.ts takes precedence.
-   *
-   * The unverified endpoint (chat-routes.ts:1097) accepts amount_usdc from the client body
-   * and credits the balance without any on-chain verification.
-   *
-   * These tests demonstrate that the topup-routes verified endpoint works correctly IN ISOLATION,
-   * but also document the server.ts mounting order issue that must be fixed by CLU-166.
-   *
-   * FIX REQUIRED: Remove the /topup/confirm handler from chat-routes.ts (lines ~1097-1191).
+   * chat.routes.ts has no /topup/confirm of its own any more, and mountChatRoutes (routes/index.ts)
+   * mounts the top-up routes before the chat router. These tests keep the one endpoint that is left
+   * from trusting an amount the client sends.
    */
 
   it('topup-routes /topup/confirm rejects request with missing tx_hash (verified path works)', async () => {
@@ -742,8 +734,6 @@ describe('CLU-166 Security regression: unverified /topup/confirm endpoint', () =
     /**
      * The VERIFIED endpoint in topup-routes.ts ignores amount_usdc in the request body.
      * It only accepts the tx_hash and derives the amount from on-chain data via RPC.
-     * Contrast with the UNVERIFIED endpoint in chat-routes.ts which reads amount_usdc directly
-     * from req.body and credits it without verification.
      */
     const app = createApiApp();
     const s = await startServer(app);

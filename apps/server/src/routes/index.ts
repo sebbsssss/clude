@@ -47,6 +47,19 @@ const apiLimiter = rateLimit({
   message: { error: 'Too many API requests' },
 });
 
+/**
+ * Chat and its billing share /api/chat. Billing goes first: each of its routes checks the key itself,
+ * and the chat router checks the key of every path that reaches it. The other way round, a balance or
+ * top-up request looks the same key up twice.
+ */
+export function mountChatRoutes(app: express.Application): void {
+  // Chat billing: balance, top-up intent, confirmation, status and history
+  app.use('/api/chat', topupApiRoutes());
+
+  // Chat API (memory-augmented chat with OpenRouter inference)
+  app.use('/api/chat', chatRoutes());
+}
+
 export function mountApiRoutes(app: express.Application): void {
   // Solana RPC proxy — keeps the Helius API key server-side
   app.post('/api/solana-rpc', requirePrivyAuth, async (req: Request, res: Response) => {
@@ -161,11 +174,8 @@ export function mountApiRoutes(app: express.Application): void {
   app.use('/api/lotr', lotrRoutes());
   app.use('/api/ansem', ansemRoutes());
 
-  // Chat API (memory-augmented chat with OpenRouter inference)
-  app.use('/api/chat', chatRoutes());
-
-  // Chat billing: balance, top-up confirmation, history
-  app.use('/api/chat', topupApiRoutes());
+  // Chat API and chat billing
+  mountChatRoutes(app);
 
   // Wallet auth (direct Phantom signature verification for mobile)
   app.use('/api/wallet-auth', walletAuthRoutes());
