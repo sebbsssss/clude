@@ -7,7 +7,7 @@
     if (window.THREE) return cb();
     var n = 0;
     var id = setInterval(function () {
-      if (window.THREE || n++ > 250) { clearInterval(id); if (window.THREE) cb(); }
+      if (window.THREE || (n++ > 250 && document.readyState === 'complete')) { clearInterval(id); if (window.THREE) cb(); }
     }, 40);
   }
 
