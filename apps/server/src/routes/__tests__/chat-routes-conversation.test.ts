@@ -300,10 +300,8 @@ describe('Chat conversation routes', () => {
       ];
 
       authAs();
-      // DB call 1: fetch conversation
-      mockDbQueue.push({ data: conv, error: null });
-      // DB call 2: fetch messages (≤20, no hasMore)
-      mockDbQueue.push({ data: messages, error: null });
+      // One DB call: the conversation with its messages (≤20, no hasMore)
+      mockDbQueue.push({ data: { ...conv, chat_messages: messages }, error: null });
 
       const res = await request('GET', '/api/chat/conversations/conv-abc', {
         headers: AUTH_HEADER,
@@ -327,8 +325,7 @@ describe('Chat conversation routes', () => {
       }));
 
       authAs();
-      mockDbQueue.push({ data: conv, error: null });
-      mockDbQueue.push({ data: messages, error: null });
+      mockDbQueue.push({ data: { ...conv, chat_messages: messages }, error: null });
 
       const res = await request('GET', '/api/chat/conversations/conv-full', {
         headers: AUTH_HEADER,

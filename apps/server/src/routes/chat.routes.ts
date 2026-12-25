@@ -786,44 +786,40 @@ export function chatRoutes(): Router {
 
       const db = getDb();
 
-      // Fetch conversation
-      const { data: conversation, error: convError } = await db
+      // One request: the messages hang on the conversation row, so the owner filter decides
+      // before any message is read. Default last 20, supports ?before=<iso_timestamp> for pagination
+      const limit = 20;
+      const before = req.query.before as string | undefined;
+
+      let query = db
         .from('chat_conversations')
-        .select('*')
+        .select('*, chat_messages(*)')
         .eq('id', conversationId)
         .eq('owner_wallet', chatReq.ownerWallet!)
-        .single();
+        .order('created_at', { referencedTable: 'chat_messages', ascending: false })
+        .limit(limit + 1, { referencedTable: 'chat_messages' }); // +1 to detect whether more exist
 
-      if (convError || !conversation) {
+      if (before) {
+        query = query.lt('chat_messages.created_at', before);
+      }
+
+      const { data, error } = await query.single();
+
+      // PGRST116: no such conversation for this owner. 22P02: the id is not a UUID.
+      if (error?.code === 'PGRST116' || error?.code === '22P02') {
         res.status(404).json({ error: 'Conversation not found' });
         return;
       }
 
-      // Fetch messages — default last 20, supports ?before=<iso_timestamp> for pagination
-      const limit = 20;
-      const before = req.query.before as string | undefined;
-
-      let msgQuery = db
-        .from('chat_messages')
-        .select('*')
-        .eq('conversation_id', conversationId)
-        .order('created_at', { ascending: false })
-        .limit(limit + 1); // +1 to detect whether more exist
-
-      if (before) {
-        msgQuery = msgQuery.lt('created_at', before);
-      }
-
-      const { data: msgRaw, error: msgError } = await msgQuery;
-
-      if (msgError) {
-        log.error({ err: msgError }, 'Failed to fetch messages');
+      if (error) {
+        log.error({ err: error }, 'Failed to fetch messages');
         res.status(500).json({ error: 'Failed to fetch messages' });
         return;
       }
 
-      const hasMore = (msgRaw?.length ?? 0) > limit;
-      const messages = (msgRaw ?? []).slice(0, limit).reverse(); // chronological order
+      const { chat_messages: newestFirst, ...conversation } = data;
+      const hasMore = newestFirst.length > limit;
+      const messages = newestFirst.slice(0, limit).reverse(); // chronological order
 
       const messagesWithUrls = await Promise.all(
         messages.map(async (m: any) => ({
