@@ -121,7 +121,8 @@ async fn old_programs_find_everything_where_it_was() {
         json!({
             "id": id, "type": "episodic", "memory_type": "episodic", "summary": "Met Ana", "content": "Met Ana at the port on Monday",
             "tags": ["trip", "people"], "concepts": ["travel"], "importance": 0.9, "decay_factor": 1, "access_count": 0,
-            "emotional_valence": 0.4, "source": "my-agent"
+            "emotional_valence": 0.4, "source": "my-agent", "source_id": "m-1", "related_user": "ana", "related_wallet": null,
+            "metadata": { "where": "port" }
         })
     );
 
@@ -227,7 +228,8 @@ async fn people_are_brought_over_with_all_they_have() {
         json!({
             "id": 101, "type": "semantic", "memory_type": "semantic", "summary": "Short answers", "content": "Prefers short answers",
             "tags": ["style"], "concepts": ["writing"], "importance": 0.8, "decay_factor": 1, "access_count": 0, "emotional_valence": 0.0,
-            "source": "my-agent", "created_at": "2026-03-01T10:00:00Z", "last_accessed": "2026-03-01T10:00:00Z", "_score": null
+            "source": "my-agent", "source_id": null, "related_user": "ada", "related_wallet": null, "metadata": { "a": 1 },
+            "created_at": "2026-03-01T10:00:00Z", "last_accessed": "2026-03-01T10:00:00Z", "_score": null
         })
     );
 

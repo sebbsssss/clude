@@ -78,7 +78,7 @@ BEGIN
              'source_id', nullif(m.source_id, ''),
              'related_user', nullif(m.related_user, ''),
              'related_wallet', nullif(m.related_wallet, ''),
-             'metadata', CASE WHEN length(m.metadata::text) <= 4096 THEN nullif(m.metadata, '{}') END)) AS metadata
+             'metadata', nullif(m.metadata, '{}'))) AS metadata
       FROM public.memories m
      WHERE m.owner_wallet = k.owner_wallet AND btrim(m.content, E' \n\r\t') <> ''
        AND NOT coalesce(m.encrypted, false) AND m.invalid_at IS NULL AND m.superseded_by IS NULL
