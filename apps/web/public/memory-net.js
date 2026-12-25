@@ -95,6 +95,15 @@
         this._canvas = cv;
       }
       this._stop = false;
+      this._visible = true;
+      if (window.IntersectionObserver) {
+        // The 200px start the sphere again shortly before it scrolls into view.
+        this._io = new window.IntersectionObserver(function (entries) {
+          self._visible = entries[entries.length - 1].isIntersecting;
+          if (self._visible) self._run();
+        }, { rootMargin: '200px' });
+        this._io.observe(this);
+      }
       if (this._built) { this._run(); return; }
       whenTHREE(function () { if (!self._built) self._build(); self._run(); });
     }
@@ -103,6 +112,7 @@
       this._stop = true;
       if (this._raf) cancelAnimationFrame(this._raf);
       this._raf = 0; this._running = false;
+      if (this._io) this._io.disconnect();
     }
 
     _build() {
@@ -161,6 +171,7 @@
       this._ro = new ResizeObserver(function () {
         var nw = getW(), nh = getH();
         if (nw && nh) { renderer.setSize(nw, nh, false); camera.aspect = nw / nh; camera.updateProjectionMatrix(); }
+        self._run(); // setSize empties the canvas: a resting sphere needs one new frame
       });
       this._ro.observe(this);
       this._frame(0);
@@ -184,6 +195,7 @@
       var tick = function () {
         if (self._stop) { self._running = false; return; }
         self._frame(g.clock.getElapsedTime());
+        if (!self._visible) { self._running = false; return; } // off screen: rest after this frame
         self._raf = requestAnimationFrame(tick);
       };
       this._raf = requestAnimationFrame(tick);
