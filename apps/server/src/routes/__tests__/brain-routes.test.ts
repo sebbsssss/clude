@@ -1,14 +1,14 @@
 // The brain views load only what they show: /user/brain and the two /brain routes no longer collect
-// the full memory statistics, /brain/consciousness reads the self model once. The JSON stays the same.
+// the full memory statistics, /brain/consciousness reads the self model once. Every query is limited to the owner.
 import express from 'express';
 import request from 'supertest';
 import { createClient } from '@supabase/supabase-js';
 import type { Request, Response, NextFunction } from 'express';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-const { OWNER } = vi.hoisted(() => {
+const { OWNER, OTHER } = vi.hoisted(() => {
   process.env.SITE_ONLY = 'true'; // config.ts must not ask for real settings at import
-  return { OWNER: 'A'.repeat(43) };
+  return { OWNER: 'A'.repeat(43), OTHER: 'B'.repeat(43) };
 });
 
 vi.mock('@clude/shared/core/logger', () => ({
@@ -21,8 +21,9 @@ vi.mock('@clude/brain/auth/privy-auth', () => {
   return { requirePrivyAuth: pass, optionalPrivyAuth: pass };
 });
 vi.mock('@clude/brain/auth/require-ownership', () => ({
+  // ?wallet= names the verified account, OWNER if it is missing and nobody if it is empty.
   requireOwnership: (req: Request, _res: Response, next: NextFunction) => {
-    req.verifiedWallet = OWNER;
+    req.verifiedWallet = String(req.query.wallet ?? OWNER) || undefined;
     next();
   },
 }));
@@ -55,8 +56,8 @@ const MEMORIES = [
   ...series(OWNER, 'procedural', 12),
   ...series(OWNER, 'episodic', 7),
   makeRow(OWNER, 'semantic', 9000), // older than the year the views show, but still counted
-  ...series('B'.repeat(43), 'self_model', 5),
-  ...series('B'.repeat(43), 'episodic', 5),
+  ...series(OTHER, 'self_model', 5),
+  ...series(OTHER, 'episodic', 5),
 ];
 const TOTAL = 45;
 type Row = (typeof MEMORIES)[number];
@@ -71,6 +72,12 @@ let requests: { table: string; method: string; query: URLSearchParams }[] = [];
 let steps = 0; // times a request started while no other was running
 let running = 0;
 let countFails: 'http' | 'network' | null = null;
+let dreamFails = false;
+let refused = 0; // times a single row was demanded and there was none
+let waitForDreamReads = 0; // answer nothing before this many requests have asked for a last dream
+
+const dreamRow = (owner: string, n: number, type: string) => ({ created_at: hoursAgo(n), session_type: type, owner_wallet: owner });
+const dreamReads = () => requests.filter((r) => r.method === 'GET' && r.table === 'dream_logs');
 
 function matches(row: object, query: URLSearchParams): boolean {
   return [...query].every(([column, filter]) => {
@@ -91,19 +98,23 @@ const fakeFetch: typeof fetch = async (input, init) => {
   requests.push({ table, method, query: url.searchParams });
   if (running++ === 0) steps++;
   await new Promise((resolve) => setTimeout(resolve, 5));
+  if (waitForDreamReads) await vi.waitUntil(() => dreamReads().length >= waitForDreamReads, { interval: 5 });
   running--;
 
   if (countFails && method === 'HEAD' && table === 'memories') {
     if (countFails === 'network') throw new TypeError('fetch failed');
     return new Response(null, { status: 500 });
   }
+  if (dreamFails && method === 'GET' && table === 'dream_logs') return Response.json({ message: 'boom' }, { status: 500 });
   const all: { created_at: string }[] = table === 'memories' ? MEMORIES : dreams;
   const rows = all.filter((row) => matches(row, url.searchParams));
   if (method === 'HEAD') return new Response(null, { headers: { 'content-range': `*/${rows.length}` } });
   rows.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
   const page = rows.slice(0, Number(url.searchParams.get('limit') ?? 1000));
   if (!new Headers(init?.headers).get('accept')?.includes('pgrst.object')) return Response.json(page);
-  return page.length ? Response.json(page[0]) : Response.json({ message: 'no rows' }, { status: 406 });
+  if (page.length) return Response.json(page[0]);
+  refused++;
+  return Response.json({ message: 'no rows' }, { status: 406 });
 };
 const db = createClient('http://db.test', 'key', { global: { fetch: fakeFetch } });
 
@@ -123,10 +134,13 @@ const timestamp = expect.any(String);
 describe('brain views', () => {
   beforeEach(() => {
     vi.stubEnv('OWNER_SCOPE_FAILCLOSED', 'true'); // as bootstrap.ts sets it for the server
-    dreams = [1, 2, 3].map((n) => ({ created_at: hoursAgo(n), session_type: `type-${n}`, owner_wallet: OWNER }));
+    dreams = [1, 2, 3].map((n) => dreamRow(OWNER, n, `type-${n}`));
     requests = [];
     steps = 0;
     countFails = null;
+    dreamFails = false;
+    refused = 0;
+    waitForDreamReads = 0;
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -191,18 +205,47 @@ describe('brain views', () => {
     expect(steps).toBe(1);
   });
 
-  it('GET /brain/consciousness shows no last dream when there is none', async () => {
-    dreams = [];
+  it("GET /brain/consciousness shows the account's own last dream", async () => {
+    dreams = [dreamRow(OTHER, 1, 'other'), dreamRow(OWNER, 2, 'own-newest'), dreamRow(OWNER, 3, 'own-older')];
+    const res = await get('/api/brain/consciousness');
+    expect(res.status).toBe(200);
+    expect(res.body.stats).toMatchObject({ dreamSessions: 2, lastDream: hoursAgo(2), lastDreamType: 'own-newest' });
+  });
+
+  it('GET /brain/consciousness shows no last dream for an account without dreams', async () => {
+    dreams = [dreamRow(OTHER, 1, 'other')];
     const res = await get('/api/brain/consciousness');
     expect(res.status).toBe(200);
     expect(res.body.stats).toMatchObject({ total: TOTAL, dreamSessions: 0, lastDream: null, lastDreamType: null });
+    expect(refused).toBe(0); // having no dreams is not an error
+  });
+
+  it('GET /brain/consciousness still answers, without a last dream, when reading it fails', async () => {
+    dreamFails = true;
+    const res = await get('/api/brain/consciousness');
+    expect(res.status).toBe(200);
+    expect(res.body.stats).toMatchObject({ total: TOTAL, dreamSessions: 3, lastDream: null, lastDreamType: null });
+  });
+
+  it('GET /brain/consciousness gives two accounts asking at the same time each their own last dream', async () => {
+    dreams = [dreamRow(OTHER, 1, 'other'), dreamRow(OWNER, 2, 'own')];
+    waitForDreamReads = 2;
+    const [own, other] = await Promise.all([OWNER, OTHER].map((w) => get(`/api/brain/consciousness?wallet=${w}`)));
+    expect([own.body.stats.lastDreamType, other.body.stats.lastDreamType]).toEqual(['own', 'other']);
+  });
+
+  it('GET /brain/consciousness asks nothing without a verified owner', async () => {
+    const res = await get('/api/brain/consciousness?wallet=');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ selfModel: [], recentDreams: [], stats: { total: 0 } });
+    expect(requests).toEqual([]);
   });
 
   it.each(['/api/user/brain', '/api/brain', '/api/cortex/brain', '/api/brain/consciousness'])(
-    'GET %s filters every memories query by the owner',
+    'GET %s filters every query by the owner',
     async (path) => {
       expect((await get(`${path}?wallet=${OWNER}`)).status).toBe(200);
-      const owners = requests.filter((r) => r.table === 'memories').map((r) => r.query.get('owner_wallet'));
+      const owners = requests.map((r) => r.query.get('owner_wallet'));
       expect(owners.length).toBeGreaterThan(0);
       expect(new Set(owners)).toEqual(new Set([`eq.${OWNER}`]));
     },

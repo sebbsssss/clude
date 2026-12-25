@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { createHash } from 'crypto';
-import { getMemoryStats, getRecentMemories } from '@clude/brain/memory';
+import { getMemoryStats, getRecentMemories, scopeToOwner } from '@clude/brain/memory';
 import { getDb } from '@clude/shared/core/database';
 import { verifyMemoTransaction } from '@clude/shared/core/solana-client';
 import { getOpenRouterStats } from '@clude/shared/core/openrouter-client';
@@ -359,19 +359,20 @@ export function memoryRoutes(): Router {
           getRecentMemories(8760, ['procedural'], 10),
           getRecentMemories(24, ['episodic'], 5),
           getMemoryStats(),
-          getDb()
-            .from('dream_logs')
-            .select('created_at, session_type')
+          scopeToOwner(getDb().from('dream_logs').select('created_at, session_type'))
             .order('created_at', { ascending: false })
             .limit(1)
-            .single(),
+            .maybeSingle(),
         ])
       );
       if (!result) {
         res.json({ selfModel: [], recentDreams: [], stats: { total: 0 } });
         return;
       }
-      const [selfModel, procedural, recentEpisodic, stats, { data: lastDream }] = result;
+      const [selfModel, procedural, recentEpisodic, stats, { data: lastDream, error: dreamError }] = result;
+      if (dreamError) {
+        log.warn({ error: dreamError.message }, 'Failed to read the last dream');
+      }
 
       const emergenceThoughts = selfModel
         .filter(m => m.source === 'emergence')
