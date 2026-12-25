@@ -5,8 +5,8 @@
 //     node checks/longmemeval.mjs <site> <data file> <folder> learn find answer judge report
 //
 // learn    plays every conversation to Clude, oldest first, with the date it had
-// find     asks Clude the question and keeps the notes it returns
-// answer   lets a model answer from these notes alone
+// find     asks Clude the question and keeps the notes and passages it returns
+// answer   lets a model answer from these alone
 // judge    lets GPT-4o compare the answer with the right one, by the rules of the test's authors
 // report   shows the result by kind of question
 //
@@ -14,14 +14,13 @@
 // kinds of questions, because in real life nobody says which kind of question is coming. Every step
 // writes down what is done in <folder>, so a run that was interrupted goes on where it was.
 //
-// NOTES=50              so many notes go to the model that answers
+// NOTES=50 PASSAGES=10  so many of each go to the model that answers
 // MODEL=claude-opus-5-6 the model that answers
 // JUDGE=sonnet          judges by the rules and with the model of our run of May 2026 instead
 // TRY=fresh,varied      something Clude does not do yet, to see what it would bring:
-//                         fresh     newer notes come first when two fit about equally well
+//                         fresh     what is newer comes first when two fit about equally well
 //                         varied    of notes that say nearly the same, only the best one
 //                         rewritten a small model first turns the question into searches
-//                         passages  five passages of the conversations, found by their words, go along
 // RULES=<file>          extra rules for what to keep, sent as "instructions" with every conversation
 // HALF=1                one half of the questions: try things out with 1, confirm them with 2
 // ONLY=20               only the first 20 questions of every kind, or ONLY=<id>,<id>
@@ -39,6 +38,7 @@ const {
   ANTHROPIC_BASE_URL = 'https://openrouter.ai/api',
   OPENROUTER_URL = 'https://openrouter.ai/api/v1',
   NOTES = '50',
+  PASSAGES = '10',
   MODEL = 'claude-opus-5-6',
   JUDGE = 'gpt-4o',
   TRY = '',
@@ -186,21 +186,24 @@ async function learn() {
   });
 }
 
-/** Notes for one search, best first. */
-const search = async (it, query, limit) => (await clude('/memories/search', { user_id: person(it), query, limit })).results;
+/** Notes and passages for one search, best first. */
+async function search(it, query, limit = Number(NOTES), passages = Number(PASSAGES)) {
+  const found = await clude('/memories/search', { user_id: person(it), query, limit, passages });
+  return { notes: found.results, passages: found.passages };
+}
 
 async function find() {
   const done = by(lines('found.jsonl'));
   const open = chosen.filter((it) => !done.has(it.question_id));
   await each('questions', open, async (it) => {
     const begun = performance.now();
-    const notes = await notesFor(it);
+    const { notes, passages } = trials.length ? await trying(it) : await search(it, it.question);
     const ms = Math.round(performance.now() - begun);
     add('found.jsonl', {
       question_id: it.question_id,
       ms,
       notes: notes.map(({ memory, event_date, said_at }) => ({ memory, event_date, said_at })),
-      ...(trials.includes('passages') && { passages: passages(it) }),
+      passages: passages.map(({ text, said_at }) => ({ text, said_at })),
     });
   });
 }
@@ -210,20 +213,22 @@ async function find() {
 const trials = TRY.split(',').filter(Boolean);
 const words = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
-async function notesFor(it) {
-  if (!trials.some((name) => name !== 'passages')) return search(it, it.question, Number(NOTES));
+async function trying(it) {
   const queries = [it.question, ...(trials.includes('rewritten') ? await searches(it) : [])];
-  const best = new Map();
-  for (const query of queries) {
-    for (const note of await search(it, query, 100)) if (!(best.get(note.id)?.score >= note.score)) best.set(note.id, note);
-  }
-  let notes = [...best.values()];
-  if (trials.includes('fresh')) {
-    // A note from today gets a twentieth more than one of the same score that is very old.
-    const days = (note) => Math.max(0, Date.parse(moment(it.question_date)) - Date.parse(note.said_at)) / 86_400_000;
-    notes = notes.map((note) => ({ ...note, score: note.score + 0.05 * 0.5 ** (days(note) / 90) }));
-  }
-  notes.sort((a, b) => b.score - a.score);
+  const found = [];
+  for (const query of queries) found.push(await search(it, query, 100, 20));
+  const together = (name) => {
+    const best = new Map();
+    for (const one of found.flatMap((it) => it[name])) if (!(best.get(one.id)?.score >= one.score)) best.set(one.id, one);
+    let list = [...best.values()];
+    if (trials.includes('fresh')) {
+      // What was said today gets a twentieth more than something very old of the same score.
+      const days = (one) => Math.max(0, Date.parse(moment(it.question_date)) - Date.parse(one.said_at)) / 86_400_000;
+      list = list.map((one) => ({ ...one, score: one.score + 0.05 * 0.5 ** (days(one) / 90) }));
+    }
+    return list.sort((a, b) => b.score - a.score);
+  };
+  let notes = together('notes');
   if (trials.includes('varied')) {
     const taken = [];
     for (const note of notes) {
@@ -236,7 +241,7 @@ async function notesFor(it) {
     }
     notes = taken.map(({ note }) => note);
   }
-  return notes.slice(0, Number(NOTES));
+  return { notes: notes.slice(0, Number(NOTES)), passages: together('passages').slice(0, Number(PASSAGES)) };
 }
 
 const REWRITE = `Somebody asks their assistant a question. The answer lies in short notes about this person from earlier conversations. Write up to three short searches that find these notes: one for every thing the question is about, in the words a note would use. Return only the searches, one per line.`;
@@ -245,33 +250,6 @@ async function searches(it) {
     output_config: { effort: 'low' },
   });
   return text.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 3);
-}
-
-/** What somebody said together with the answer to it, ranked by the words they share with the question (BM25). */
-function passages(it) {
-  const all = conversations(it).flatMap(({ messages, when }) =>
-    messages.flatMap((message, n) => {
-      if (message.role !== 'user' && n > 0) return [];
-      const reply = message.role === 'user' && messages[n + 1]?.role === 'assistant' ? messages[n + 1] : undefined;
-      const text = [message, reply].filter(Boolean).map(({ role, content }) => `${role}: ${content}`).join('\n');
-      return [{ when, text, words: words(text) }];
-    }),
-  );
-  const length = all.reduce((sum, { words }) => sum + words.length, 0) / all.length;
-  const asked = [...new Set(words(it.question))].map((word) => {
-    const there = all.filter(({ words }) => words.includes(word)).length;
-    return { word, weight: Math.log(1 + (all.length - there + 0.5) / (there + 0.5)) };
-  });
-  const score = ({ words }) =>
-    asked.reduce((sum, { word, weight }) => {
-      const often = words.filter((it) => it === word).length;
-      return sum + (weight * often * 2.2) / (often + 1.2 * (0.25 + (0.75 * words.length) / length));
-    }, 0);
-  return all
-    .map((passage) => ({ ...passage, score: score(passage) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 5)
-    .map(({ when, text }) => ({ said_at: when, text }));
 }
 
 // ── The models ──────────────────────────────────────────────────────────────────────────────────
@@ -437,7 +415,7 @@ function report() {
   );
   if (answers.length) {
     console.log(
-      `Answers by ${answers[0].model} from ${middle([...found.values()].map((it) => it.notes.length))} notes, ${Math.round(sum(answers, (it) => it.used[0]) / answers.length)} tokens to read and ${Math.round(sum(answers, (it) => it.used[1]) / answers.length)} written per question.`,
+      `Answers by ${answers[0].model} from ${middle([...found.values()].map((it) => it.notes.length))} notes and ${middle([...found.values()].map((it) => it.passages.length))} passages, ${Math.round(sum(answers, (it) => it.used[0]) / answers.length)} tokens to read and ${Math.round(sum(answers, (it) => it.used[1]) / answers.length)} written per question.`,
     );
   }
   for (const who of ['gpt-4o', 'sonnet']) {
@@ -459,9 +437,9 @@ function report() {
 }
 
 const STEPS = { learn, find, answer, judge, report };
-for (const it of trials) if (!['fresh', 'varied', 'rewritten', 'passages'].includes(it)) throw new Error(`Nothing to try is called "${it}"`);
+for (const it of trials) if (!['fresh', 'varied', 'rewritten'].includes(it)) throw new Error(`Nothing to try is called "${it}"`);
 for (const step of steps) if (!STEPS[step]) throw new Error(`There is no step "${step}"`);
 if (!existsSync(join(folder, 'begun.jsonl')) && steps.some((step) => step !== 'report' && step !== 'find')) {
-  writeFileSync(join(folder, 'begun.jsonl'), `${JSON.stringify({ at: new Date(), usd: await spent(), site, file, NOTES, MODEL, TRY, RULES, HALF, NAME })}\n`);
+  writeFileSync(join(folder, 'begun.jsonl'), `${JSON.stringify({ at: new Date(), usd: await spent(), site, file, NOTES, PASSAGES, MODEL, TRY, RULES, HALF, NAME })}\n`);
 }
 for (const step of steps) await STEPS[step]();
