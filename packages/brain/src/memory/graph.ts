@@ -374,9 +374,13 @@ export async function extractAndLinkEntities(
     extracted.push({ name: relatedUser, type: 'person' });
   }
 
+  // Looked up once per name: findOrCreateEntity also raises mention_count.
+  const entityIds: Array<{ id: number; name: string; type: string }> = [];
   for (const { name, type } of extracted) {
     const entity = await findOrCreateEntity(name, type);
     if (entity) {
+      entityIds.push({ id: entity.id, name, type });
+
       // Calculate salience based on position and frequency
       const firstPos = combined.toLowerCase().indexOf(name.toLowerCase());
       const positionScore = firstPos < 100 ? 0.8 : firstPos < 300 ? 0.6 : 0.4;
@@ -386,13 +390,6 @@ export async function extractAndLinkEntities(
 
       await createEntityMention(entity.id, memoryId, summary.slice(0, 200), salience);
     }
-  }
-
-  // Create co-occurrence relations between entities found in the same memory
-  const entityIds: Array<{ id: number; name: string; type: string }> = [];
-  for (const { name, type } of extracted) {
-    const entity = await findOrCreateEntity(name, type);
-    if (entity) entityIds.push({ id: entity.id, name, type });
   }
 
   // Link co-occurring entities with 'co_mentioned' relation
