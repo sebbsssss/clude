@@ -1,4 +1,5 @@
-//! `clude` starts the server. `clude migrate` brings the database up to date and stops.
+//! `clude` starts the server. `clude migrate` brings the database up to date and stops. `clude stripe-setup`
+//! creates the paid plans at Stripe.
 
 use std::{
     io::{ErrorKind, IsTerminal},
@@ -7,7 +8,8 @@ use std::{
 };
 
 use clude::{
-    config::Config,
+    billing::{setup, stripe::Stripe},
+    config::{self, Config},
     db::Db,
     http::{self, App},
     upkeep,
@@ -15,7 +17,7 @@ use clude::{
 use tokio::{net::TcpListener, signal};
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "Usage: clude [serve | migrate]";
+const USAGE: &str = "Usage: clude [serve | migrate | stripe-setup]";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -37,8 +39,21 @@ async fn run(command: Option<&str>) -> Result<(), String> {
             let config = config()?;
             migrate(&Db::new(&config.database_url, config.database_ca.as_deref(), 1)?).await
         }
+        Some("stripe-setup") => set_up_stripe().await,
         Some(_) => Err(USAGE.into()),
     }
+}
+
+/// Needs only two settings, `STRIPE_SECRET_KEY` and `CLUDE_SITE`, and is safe to run again.
+async fn set_up_stripe() -> Result<(), String> {
+    let settings = config::stripe().map_err(|e| e.to_string())?.ok_or("STRIPE_SECRET_KEY is missing")?;
+    let site = config::site(3000).map_err(|e| e.to_string())?;
+    println!("Stripe, {}", if settings.key.contains("_test_") { "test mode: no money moves" } else { "LIVE mode" });
+    let stripe = Stripe::new(reqwest::Client::new(), &settings);
+    for line in setup::run(&stripe, &site).await.map_err(|e| e.to_string())? {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 async fn serve(config: Config) -> Result<(), String> {
@@ -76,6 +91,11 @@ fn say_what_is_missing(config: &Config) {
         (config.embedding.is_none(), "EMBEDDING_API_KEY", "memories are found by their words only, not by meaning"),
         (config.privy.is_none(), "PRIVY_APP_ID", "nobody can sign in"),
         (config.stripe.is_none(), "STRIPE_SECRET_KEY", "nobody can pay"),
+        (
+            config.stripe.as_ref().is_some_and(|it| it.webhook_secret.is_none()),
+            "STRIPE_WEBHOOK_SECRET",
+            "a cancelled or changed plan is only noticed after a day",
+        ),
     ];
     for (_, name, effect) in parts.into_iter().filter(|(missing, ..)| *missing) {
         tracing::warn!("{name} is not set: {effect}");

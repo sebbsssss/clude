@@ -65,21 +65,38 @@ pub struct Privy {
     pub app_id: String,
     /// `PRIVY_CLIENT_ID`
     pub client_id: Option<String>,
+    /// `PRIVY_APP_SECRET`: only needed to delete somebody's login together with their account.
+    pub secret: Option<String>,
     /// `PRIVY_URL`: only for tests.
     pub url: String,
+    /// `PRIVY_API_URL`: only for tests.
+    pub api_url: String,
 }
 
+#[derive(Clone)]
 pub struct Stripe {
     /// `STRIPE_SECRET_KEY`
     pub key: String,
-    /// `STRIPE_WEBHOOK_SECRET`
+    /// `STRIPE_WEBHOOK_SECRET`: without it a new plan only shows up when somebody comes back from paying,
+    /// and a cancelled one is noticed within a day.
     pub webhook_secret: Option<String>,
-    /// `STRIPE_TAX=true`: let Stripe work out and add taxes.
-    pub tax: bool,
+    /// `STRIPE_TAX`
+    pub tax: Tax,
     /// `STRIPE_ALLOW_TEST=true`: also accept a test key, with which no money moves.
     pub allow_test: bool,
     /// `STRIPE_URL`: only for tests.
     pub url: String,
+}
+
+/// Who takes care of sales taxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tax {
+    /// "none"
+    None,
+    /// "automatic": Stripe works them out and adds them, we pay them to each country.
+    Automatic,
+    /// "managed": Stripe sells in our name and takes care of all of it.
+    Managed,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,18 +120,11 @@ impl Config {
             privy: text("PRIVY_APP_ID").map(|app_id| Privy {
                 app_id,
                 client_id: text("PRIVY_CLIENT_ID"),
+                secret: text("PRIVY_APP_SECRET"),
                 url: address("PRIVY_URL").unwrap_or_else(|| "https://auth.privy.io".into()),
+                api_url: address("PRIVY_API_URL").unwrap_or_else(|| "https://api.privy.io".into()),
             }),
-            stripe: match text("STRIPE_SECRET_KEY") {
-                Some(key) => Some(Stripe {
-                    key,
-                    webhook_secret: text("STRIPE_WEBHOOK_SECRET"),
-                    tax: flag("STRIPE_TAX")?,
-                    allow_test: flag("STRIPE_ALLOW_TEST")?,
-                    url: address("STRIPE_URL").unwrap_or_else(|| "https://api.stripe.com".into()),
-                }),
-                None => None,
-            },
+            stripe: stripe()?,
             support_email: match text("SUPPORT_EMAIL") {
                 // It is put into the pages as it is.
                 Some(it) if !it.contains('@') || it.contains(['<', '>', '"', '\'', '&', ' ']) => {
@@ -135,7 +145,23 @@ impl Config {
     }
 }
 
-fn site(port: u16) -> Result<String, ConfigError> {
+pub fn stripe() -> Result<Option<Stripe>, ConfigError> {
+    let Some(key) = text("STRIPE_SECRET_KEY") else { return Ok(None) };
+    Ok(Some(Stripe {
+        key,
+        webhook_secret: text("STRIPE_WEBHOOK_SECRET"),
+        tax: match text("STRIPE_TAX").as_deref() {
+            None | Some("none") => Tax::None,
+            Some("automatic") => Tax::Automatic,
+            Some("managed") => Tax::Managed,
+            Some(_) => return Err(ConfigError("STRIPE_TAX has to be none, automatic or managed".into())),
+        },
+        allow_test: flag("STRIPE_ALLOW_TEST")?,
+        url: address("STRIPE_URL").unwrap_or_else(|| "https://api.stripe.com".into()),
+    }))
+}
+
+pub fn site(port: u16) -> Result<String, ConfigError> {
     // On Vercel the address is known without a setting.
     let site = address("CLUDE_SITE")
         .or_else(|| text("VERCEL_PROJECT_PRODUCTION_URL").map(|host| format!("https://{host}")))

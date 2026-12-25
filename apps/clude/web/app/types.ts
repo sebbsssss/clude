@@ -33,7 +33,11 @@ export interface Usage {
   resets_at: string;
   /** Known at the payment service. */
   customer: boolean;
-  subscription: string | null;
+  subscription: {
+    status: string;
+    /** Set when they have cancelled: until then the plan stays. */
+    ends_at: string | null;
+  } | null;
 }
 
 export interface Used {
@@ -118,7 +122,8 @@ export type ChatEvent =
 export interface Key {
   id: string;
   name: string;
-  prefix: string;
+  /** Its harmless beginning. */
+  hint: string;
   created_at: string;
   last_used_at: string | null;
 }

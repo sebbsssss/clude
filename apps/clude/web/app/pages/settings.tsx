@@ -1,5 +1,5 @@
+import plans from 'offers';
 import { useEffect, useState } from 'preact/hooks';
-import plans from '../../../plans.json';
 import { call, said } from '../api';
 import { forgetChats } from '../chats';
 import { go } from '../router';
@@ -35,6 +35,7 @@ export function SettingsPage() {
 
 // ── Plan ────────────────────────────────────────────────────────────────────────────────────────
 
+const date = (at: string) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
 const pay = async (path: string, body?: object) => location.assign((await call<{ url: string }>('POST', path, body ?? {})).url);
 
 function Plan() {
@@ -42,31 +43,47 @@ function Plan() {
   const query = new URLSearchParams(location.search);
   const [wished] = useState(query.get('plan'));
   const [paid] = useState(query.has('paid'));
+  const [news, setNews] = useState('');
   useEffect(() => {
     if (location.search) go('/app/settings', true);
-    // Somebody comes back from paying. The payment service tells the server a moment later.
-    const look = () => call<Usage>('GET', '/usage').then((it) => put({ usage: it }), () => {});
-    void look();
-    const timers = paid ? [2, 5, 10].map((seconds) => setTimeout(look, seconds * 1000)) : [];
-    return () => timers.forEach(clearTimeout);
+    if (!paid) {
+      call<Usage>('GET', '/usage').then((it) => put({ usage: it }), () => {});
+      return;
+    }
+    // Somebody comes back from paying or from changing their plan.
+    const before = usage.value?.plan;
+    call<Usage>('POST', '/usage/refresh', {}).then((it) => {
+      put({ usage: it });
+      const plan = plans.find((one) => one.id === it.plan);
+      if (it.plan !== before && plan?.monthly_usd) setNews(`Thank you. ${plan.name} is active now.`);
+    }, (error) => tell(said(error)));
   }, []);
   if (!now) return null;
   const mine = plans.find((it) => it.id === now.plan) ?? plans[0]!;
-  const day = new Date(now.resets_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+  const ends = now.subscription?.ends_at;
   return (
     <section>
       <h2>Your plan is {mine.name}</h2>
-      {paid && <p class="good">Thank you. {mine.monthly_usd ? `${mine.name} is active.` : 'Your new plan is active in a moment.'}</p>}
-      {now.subscription === 'past_due' && (
+      {news && (
+        <p class="good" role="status">
+          {news}
+        </p>
+      )}
+      {now.subscription?.status === 'past_due' && (
         <p class="refused" role="alert">
           The last payment did not work. Check your card, so that your plan stays as it is.
+        </p>
+      )}
+      {ends && (
+        <p class="hint">
+          You have cancelled. {mine.name} stays until {date(ends)}, then your account goes on with {plans[0]!.name}.
         </p>
       )}
       <Meter name="Chat" used={now.chat} limit={1} text={`${Math.floor(now.chat * 100)}% used`} />
       <Meter name="Memory" {...now.memories} />
       <Meter name="Additions by apps" {...now.adds} />
       <Meter name="Searches by apps" {...now.searches} />
-      <p class="hint">Everything but the memory starts again on {day}. You never pay more than the price of your plan.</p>
+      <p class="hint">Everything but the memory starts again on {date(now.resets_at)}. You never pay more than the price of your plan.</p>
       {start.value!.payments && (
         <div class="offers">
           {plans.map((it) => (
@@ -76,7 +93,7 @@ function Plan() {
                 <b>${it.monthly_usd}</b> {it.monthly_usd ? 'a month' : ''}
               </p>
               <p>
-                {it.monthly_usd > 0 && `${Math.round(it.chat_usd / plans[0]!.chat_usd)} times the chat of Free, `}
+                {it.monthly_usd > 0 && `${it.chat_times} times the chat of Free, `}
                 {count(it.memories)} notes, {count(it.adds)} additions and {count(it.searches)} searches by apps
               </p>
               {it.id === now.plan ? (
@@ -193,10 +210,10 @@ function Data() {
   return (
     <section>
       <h2>Your data</h2>
-      <p>You can take everything with you as one file, and delete it whenever you like.</p>
+      <p>You can take your notes and chats with you as one file, and delete everything whenever you like.</p>
       <div class="buttons left">
         <a class="button quiet" href="/api/app/export" download>
-          Save everything as a file
+          Save as a file
         </a>
         {start.value!.chat && (
           <Doing class="button quiet" onClick={() => deleteChats().catch((error) => tell(said(error)))}>

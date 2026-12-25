@@ -103,10 +103,11 @@ async fn memories_can_be_added_found_changed_and_deleted_by_hand() {
     let world = World::new().await;
     let ana = world.customer().await;
     let added = world.app(&ana, "POST", "/memories", json!({ "memory": "I live in Berlin. ", "event_date": "2024-02-01" })).await.ok();
-    assert_eq!(added["results"][0]["memory"], "I live in Berlin.");
-    let id = added["results"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!((&added["event"], &added["note"]["memory"]), (&json!("ADD"), &json!("I live in Berlin.")));
+    assert_eq!((&added["note"]["source"], &added["note"]["event_date"]), (&json!("you"), &json!("2024-02-01")));
+    let id = added["note"]["id"].as_str().unwrap().to_owned();
     let again = world.app(&ana, "POST", "/memories", json!({ "memory": "I live in Berlin." })).await.ok();
-    assert_eq!((&again["results"][0]["event"], &again["results"][0]["id"]), (&json!("NONE"), &json!(id)));
+    assert_eq!((&again["event"], &again["note"]["id"]), (&json!("NONE"), &json!(id)));
 
     let found = world.app(&ana, "POST", "/memories/search", json!({ "query": "Which town?" })).await.ok();
     assert_eq!(found["results"][0]["memory"], "I live in Berlin.");

@@ -598,7 +598,7 @@ async fn upkeep_does_what_nobody_got_to() {
 
     // With the account goes everything.
     world.upload(&sam, "e.txt", "three").await.ok();
-    world.accounts().delete(sam.account).await.unwrap();
+    world.accounts().delete(sam.account, false).await.unwrap();
     upkeep::round(&world.app).await.unwrap();
     assert_eq!(world.outside.files(), 0);
 }

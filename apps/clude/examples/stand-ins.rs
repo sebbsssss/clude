@@ -20,6 +20,8 @@ async fn main() -> std::io::Result<()> {
     let (url, app) = (&own.url, stand_ins::privy::APP);
     println!("ANTHROPIC_API_KEY=test\nANTHROPIC_BASE_URL={url}/claude");
     println!("EMBEDDING_API_KEY=test\nEMBEDDING_URL={url}/vectors");
-    println!("PRIVY_APP_ID={app}\nPRIVY_URL={url}/privy");
+    println!("PRIVY_APP_ID={app}\nPRIVY_URL={url}/privy\nPRIVY_APP_SECRET={}\nPRIVY_API_URL={url}/privy", stand_ins::privy::SECRET);
+    let (key, secret) = (stand_ins::stripe::KEY, stand_ins::stripe::SECRET);
+    println!("STRIPE_SECRET_KEY={key}\nSTRIPE_WEBHOOK_SECRET={secret}\nSTRIPE_ALLOW_TEST=true\nSTRIPE_URL={url}/stripe");
     std::future::pending().await
 }

@@ -88,6 +88,34 @@ impl Privy {
         }
     }
 
+    /// Whether we may do things in the name of our Privy account.
+    pub fn may_delete(&self) -> bool {
+        self.settings.secret.is_some()
+    }
+
+    /// Deletes a login for good. Whoever signs in with the same address again is somebody new. Fine when
+    /// it is gone already.
+    pub async fn delete_login(&self, login_id: &str) -> bool {
+        let url = format!("{}/v1/users/{login_id}", self.settings.api_url);
+        let request = self
+            .http
+            .delete(url)
+            .basic_auth(&self.settings.app_id, self.settings.secret.as_ref())
+            .header("privy-app-id", &self.settings.app_id)
+            .timeout(Duration::from_secs(15));
+        match request.send().await {
+            Ok(answer) if answer.status().is_success() || answer.status() == StatusCode::NOT_FOUND => true,
+            Ok(answer) => {
+                tracing::warn!(status = answer.status().as_u16(), "Privy did not delete a login");
+                false
+            }
+            Err(error) => {
+                tracing::warn!(error = %error.without_url(), "Privy could not be asked to delete a login");
+                false
+            }
+        }
+    }
+
     async fn ask_for_keys(&self) -> reqwest::Result<JwkSet> {
         let url = format!("{}/api/v1/apps/{}/jwks.json", self.settings.url, self.settings.app_id);
         self.http.get(url).timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await

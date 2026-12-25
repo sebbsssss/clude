@@ -3,6 +3,7 @@
 
 mod claude;
 pub mod privy;
+pub mod stripe;
 mod vectors;
 
 use std::{
@@ -24,9 +25,10 @@ pub use self::claude::Step;
 
 #[derive(Clone)]
 pub struct StandIns {
-    /// Where they listen. Each service has its own folder: `/claude`, `/vectors`, `/privy`.
+    /// Where they listen. Each service has its own folder: `/claude`, `/vectors`, `/privy`, `/stripe`.
     pub url: String,
     pub privy: Arc<privy::Desk>,
+    pub bank: stripe::Bank,
     memory: Arc<Mutex<Memory>>,
 }
 
@@ -83,7 +85,7 @@ impl StandIns {
 
     pub async fn on(listener: TcpListener) -> Self {
         let url = format!("http://{}", listener.local_addr().expect("an address"));
-        let own = Self { url, privy: Arc::default(), memory: Arc::default() };
+        let own = Self { url, privy: Arc::default(), bank: stripe::Bank::default(), memory: Arc::default() };
         let router = Router::new()
             .route("/claude/v1/messages", post(claude::answer))
             .route("/claude/v1/messages/count_tokens", post(claude::count))
@@ -92,6 +94,8 @@ impl StandIns {
             .route("/vectors", post(vectors::answer))
             .route("/privy/api/v1/apps/{app}/jwks.json", get(privy::keys))
             .nest("/privy/api/v1", privy::routes())
+            .route("/privy/v1/users/{id}", delete(privy::delete_user))
+            .nest("/stripe", stripe::routes())
             .route("/apps/{name}", get(published))
             .layer(DefaultBodyLimit::max(40_000_000))
             .with_state(own.clone());

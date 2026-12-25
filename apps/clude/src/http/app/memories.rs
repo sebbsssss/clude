@@ -14,13 +14,13 @@ use uuid::Uuid;
 use super::{gone, id_in};
 use crate::{
     accounts::{Kind, Session},
-    error::Result,
+    error::{ApiError, Result},
     http::{
         Shared, calls,
         conversation::MAX_MEMORY,
         fields::{Body, Fields, cursor},
     },
-    memory::{Before, How, Lesson, Memory, Message, Names, Search, Whose, check::clean_date},
+    memory::{Applied, Before, How, Lesson, Memory, Message, Names, Search, Whose, check::clean_date},
 };
 
 pub fn routes() -> Router<Shared> {
@@ -84,12 +84,16 @@ async fn search(State(app): State<Shared>, session: Session, Body(body): Body) -
 /// Written by hand, so it is stored word for word.
 async fn add(State(app): State<Shared>, session: Session, Body(body): Body) -> Result<Json<Value>> {
     let mut fields = Fields::of(body)?;
-    let (names, _) = whose(&mut fields)?;
+    let (names, whose) = whose(&mut fields)?;
     let text = fields.text("memory", MAX_MEMORY)?;
     let text = Fields::needed("memory", text, "must be a text of 1 to 8,000 characters")?;
     let event_date = fields.take("event_date", "must be a day such as 2026-05-08", |v| clean_date(v.as_str()))?;
     fields.done()?;
-    teach(&app, &session, names, &text, How::Keep { event_date }, "you").await
+    let learned = teach(&app, &session, names, &text, How::Keep { event_date }, "you").await?;
+    let Some(done) = learned.first() else { return Err(ApiError::internal()) };
+    let note = app.engine.get(session.account, whose, done.id).await?.ok_or_else(gone)?;
+    // "NONE" when the same sentence was there already.
+    Ok(Json(json!({ "event": done.event, "note": Shown::from(note) })))
 }
 
 /// Somebody hands over what another assistant knows about them, or any other text about themselves.
@@ -102,15 +106,15 @@ async fn learn(State(app): State<Shared>, session: Session, Body(body): Body) ->
     let instructions = "The person has pasted a text about themselves, for example what another assistant has noted \
                         about them. Whoever the text calls \"the user\" or by name without saying otherwise is this person. \
                         Keep every lasting fact in it.";
-    teach(&app, &session, Names::me(), &text, How::Read { day, instructions: Some(instructions.into()) }, "import").await
+    let how = How::Read { day, instructions: Some(instructions.into()) };
+    Ok(Json(json!({ "results": teach(&app, &session, Names::me(), &text, how, "import").await? })))
 }
 
-async fn teach(app: &Shared, session: &Session, names: Names, text: &str, how: How, source: &str) -> Result<Json<Value>> {
+async fn teach(app: &Shared, session: &Session, names: Names, text: &str, how: How, source: &str) -> Result<Vec<Applied>> {
     let caller = app.accounts.open(session.account, Kind::Add).await?;
     let lesson =
         Lesson { names, conversation: vec![Message::user(text)], how, metadata: json!({}), source: source.into(), since: caller.opened_at };
-    let (_, learned) = calls::learn(app, caller, lesson).await;
-    Ok(Json(json!({ "results": learned? })))
+    calls::learn(app, caller, lesson).await.1
 }
 
 async fn change(

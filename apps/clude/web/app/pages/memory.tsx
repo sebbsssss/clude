@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { call, said } from '../api';
 import { Icon, Waiting } from '../icons';
-import { Card, counted, forgetWithRegret, from, NoteForm } from '../notes';
+import { Card, counted, forgetWithRegret, from, keepNote, NoteForm } from '../notes';
+import { pieces } from '../pieces';
 import { go } from '../router';
 import { usage } from '../state';
 import type { Change, Memory, Page } from '../types';
@@ -60,7 +61,7 @@ export function MemoryPage() {
     setNotes((all) => all && apply(all));
     setFound((all) => all && apply(all));
   };
-  const add = (note: Memory) => setNotes((all) => [note, ...(all ?? [])]);
+  const add = (note: Memory) => setNotes((all) => [note, ...(all ?? []).filter((it) => it.id !== note.id)]);
   const wipe = async () => {
     const yes = await sure({
       title: 'Delete all notes?',
@@ -120,8 +121,7 @@ export function MemoryPage() {
             label="Keep it"
             onCancel={() => setWriting(false)}
             onSave={async (text) => {
-              add(await call<Memory>('POST', '/memories', { memory: text }));
-              counted(1);
+              add(await keepNote(text));
               setWriting(false);
             }}
           />
@@ -259,22 +259,6 @@ function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory)
 // ── Bringing over what another assistant knows ──────────────────────────────────────────────────
 
 const QUESTION = `Write down everything you know about me, from our conversations and from what you have saved about me. One fact per line, in plain sentences that begin with "I" or "My". Include my name, where I live, my work, the people and animals in my life, what I like and dislike, my health and food rules, my plans, what I am working on, and how I want to be answered. Add the date where you know it. Don't summarise, don't leave anything out, and write nothing else.`;
-
-/** One call takes this many characters. */
-const PIECE = 30_000;
-
-export function pieces(text: string): string[] {
-  const all: string[] = [];
-  let rest = text.trim();
-  while (rest.length > PIECE) {
-    // Not in the middle of a line or a word.
-    const part = rest.slice(0, PIECE);
-    const cut = Math.max(part.lastIndexOf('\n'), 0) || Math.max(part.lastIndexOf('. ') + 1, 0) || Math.max(part.lastIndexOf(' '), 0) || PIECE;
-    all.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
-  }
-  return rest ? [...all, rest] : all;
-}
 
 function Import({ onClose }: { onClose: (changed: boolean) => void }) {
   const [text, setText] = useState('');

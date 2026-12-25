@@ -16,10 +16,10 @@ use std::{any::Any, net::SocketAddr, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     extract::{MatchedPath, Request, State},
-    http::{HeaderName, HeaderValue, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -33,10 +33,11 @@ use uuid::Uuid;
 use crate::{
     accounts::Accounts,
     apps::Apps,
+    billing::Billing,
     chat::{Chat, store::Store},
     config::Config,
     db::Db,
-    error::ApiError,
+    error::{ApiError, Result},
     memory::{Engine, reader::Reader, vectors::Vectors},
     models,
     privy::Privy,
@@ -51,7 +52,10 @@ pub struct App {
     pub engine: Arc<Engine>,
     /// Not without a key for Claude.
     pub chat: Option<Arc<Chat>>,
+    /// Things that still have to be done.
+    pub jobs: Store,
     pub privy: Option<Privy>,
+    pub billing: Option<Billing>,
     pub limits: guard::Limits,
     pub site: Arc<site::Site>,
 }
@@ -60,6 +64,10 @@ pub type Shared = Arc<App>;
 
 impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
+        // Test cards must not buy real plans.
+        if config.stripe.as_ref().is_some_and(|it| it.key.contains("_test_") && !it.allow_test) {
+            return Err("STRIPE_SECRET_KEY is a test key. Where test cards may buy plans, set STRIPE_ALLOW_TEST=true".into());
+        }
         let db = Db::new(&config.database_url, config.database_ca.as_deref(), config.database_connections)?;
         let http =
             reqwest::Client::builder().user_agent("clude").connect_timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
@@ -71,8 +79,11 @@ impl App {
         if site.is_empty() {
             tracing::warn!("this program was built without its pages: there is no website and no app");
         }
+        let billing = config.stripe.as_ref().map(|settings| Billing::new(http.clone(), db.clone(), settings, &config.site));
         Ok(Arc::new(Self {
             site,
+            billing,
+            jobs: Store { db: db.clone() },
             chat: claude.map(|claude| Arc::new(Chat { store: Store { db: db.clone() }, claude, engine: engine.clone() })),
             engine,
             privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
@@ -106,6 +117,7 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/internal/cron", get(cron::round))
+        .route("/webhook/stripe", post(stripe_says))
         .merge(api.merge(for_apps).layer(from_fn(no_store)))
         .fallback(get(site::page).fallback(site::nothing))
         .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(SizeAbove::new(600))))
@@ -127,6 +139,17 @@ async fn health(State(app): State<Shared>) -> Response {
         Ok(false) => ApiError::not_set_up("The database is not up to date. Run: clude migrate").into_response(),
         Err(error) => ApiError::from(error).into_response(),
     }
+}
+
+/// Something has changed for a customer. Anything but a good answer makes Stripe say it again later, so
+/// a failure here repairs itself.
+async fn stripe_says(State(app): State<Shared>, headers: HeaderMap, request: Request) -> Result<StatusCode> {
+    let billing = app.billing.as_ref().ok_or_else(|| ApiError::not_found("There is nothing at this address"))?;
+    let signature = headers.get("stripe-signature").and_then(|it| it.to_str().ok()).unwrap_or_default();
+    // The signature is over the exact bytes.
+    let body = fields::bytes_of(request, 1024 * 1024, "The notice is too large").await?;
+    billing.notice(&body, signature).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Gives every request a number, which the caller sees and every line of the log carries.

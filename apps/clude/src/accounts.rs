@@ -7,7 +7,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::{
-    db::Db,
+    db::{Db, DbError},
     error::{ApiError, Result},
     models::Spent,
     params, plans, secrets,
@@ -270,10 +270,16 @@ impl Accounts {
         Ok(())
     }
 
-    /// Everything of the account goes with it: memories, chats, keys, connections, sessions.
-    pub async fn delete(&self, account: Uuid) -> Result<()> {
-        self.db.rows("SELECT clude.delete_account($1)", params![account]).await?;
+    /// Everything of the account goes with it: memories, chats, keys, connections, sessions. With
+    /// `login` a job is left to delete the login as well.
+    pub async fn delete(&self, account: Uuid, login: bool) -> Result<()> {
+        self.db.rows("SELECT clude.delete_account($1, $2)", params![account, login]).await?;
         Ok(())
+    }
+
+    /// Whether somebody with this login has an account.
+    pub async fn exists(&self, login_id: &str) -> Result<bool, DbError> {
+        Ok(self.db.row("SELECT 1 FROM clude.accounts WHERE login_id = $1", params![login_id]).await?.is_some())
     }
 
     pub async fn set_instructions(&self, account: Uuid, text: &str) -> Result<()> {

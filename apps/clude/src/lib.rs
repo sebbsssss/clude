@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod apps;
+pub mod billing;
 pub mod chat;
 pub mod config;
 pub mod db;

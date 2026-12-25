@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, ED25519, EcdsaKeyPair, UnparsedPublicKey};
 use axum::{
     Json, Router,
-    extract::{Request, State},
-    http::{HeaderValue, Method, StatusCode, header},
+    extract::{Path, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{Next, from_fn},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use super::StandIns;
 
 pub const APP: &str = "clude-test";
+pub const SECRET: &str = "privy-secret";
 const KEY: &str = "stand-in";
 
 /// Holds the key that all tokens are signed with. A new one for every run.
@@ -107,6 +108,16 @@ async fn from_other_sites(request: Request, next: Next) -> Response {
         headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static(allowed));
     }
     response
+}
+
+/// Only for our server, which knows the secret.
+pub async fn delete_user(State(own): State<StandIns>, Path(id): Path<String>, headers: HeaderMap) -> StatusCode {
+    let expected = format!("Basic {}", STANDARD.encode(format!("{APP}:{SECRET}")));
+    if headers.get(header::AUTHORIZATION).is_none_or(|it| it != &expected) || !headers.contains_key("privy-app-id") {
+        return StatusCode::UNAUTHORIZED;
+    }
+    own.see("privy-deleted", &json!(id));
+    StatusCode::NO_CONTENT
 }
 
 async fn send_code(Json(request): Json<Value>) -> Response {

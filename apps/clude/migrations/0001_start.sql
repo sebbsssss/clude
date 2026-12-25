@@ -38,11 +38,15 @@ CREATE TABLE accounts (
   -- Goes up with every change that comes from the payment provider, so that two notices arriving at
   -- the same moment cannot overwrite each other.
   billing_version        integer NOT NULL DEFAULT 0,
+  -- When it was last compared with the payment provider, in case a notice got lost.
+  billing_checked_at     timestamptz NOT NULL DEFAULT now(),
   -- How this person wants to be answered in the chat, in their own words.
   instructions           text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 2000),
   created_at             timestamptz NOT NULL DEFAULT now(),
   updated_at             timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX accounts_customers ON accounts (billing_checked_at) WHERE stripe_customer_id IS NOT NULL;
 
 -- Signed-in browsers. The cookie holds a random secret, here is only its SHA-256 fingerprint.
 CREATE TABLE sessions (
@@ -210,8 +214,9 @@ CREATE INDEX files_message ON files (message_id);
 CREATE INDEX files_account ON files (account_id, created_at);
 
 -- Work that must not get lost when a server stops: 'learn' from the question before an answer,
--- 'delete_file' at the provider. `about` is the id of the answer or the file. Whoever takes a job puts
--- it off for a while; when they do not finish it, its time comes again.
+-- 'delete_file' at the provider, 'delete_login' at the sign-in service. `about` is the id of the answer,
+-- the file or the login. Whoever takes a job puts it off for a while; when they do not finish it, its
+-- time comes again.
 CREATE TABLE jobs (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind       text NOT NULL,
@@ -1062,10 +1067,12 @@ BEGIN
 END
 $$;
 
--- Delete an account with all that is in it.
-CREATE FUNCTION delete_account(p_account uuid) RETURNS void
+-- Delete an account with all that is in it, and with p_login also the login itself.
+CREATE FUNCTION delete_account(p_account uuid, p_login boolean) RETURNS void
 LANGUAGE sql SET search_path = clude AS $$
   SELECT drop_files(ARRAY(SELECT id FROM files WHERE account_id = p_account));
+  INSERT INTO jobs (kind, about) SELECT 'delete_login', login_id FROM accounts WHERE id = p_account AND p_login
+      ON CONFLICT DO NOTHING;
   DELETE FROM accounts WHERE id = p_account;
 $$;
 

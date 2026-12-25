@@ -4,7 +4,9 @@
 mod chats;
 mod consent;
 mod files;
+mod leaving;
 mod memories;
+mod plan;
 
 use axum::{
     Json, Router,
@@ -39,6 +41,9 @@ pub fn routes() -> Router<Shared> {
         .route("/connections", get(connections))
         .route("/connections/{id}", delete(disconnect))
         .route("/consent", get(consent::question).post(consent::decide))
+        .route("/export", get(leaving::export))
+        .route("/account", delete(leaving::delete))
+        .merge(plan::routes())
         .merge(memories::routes())
         .merge(chats::routes())
         .merge(files::routes())
@@ -63,7 +68,7 @@ async fn welcome(app: &Shared, session: Option<&Session>, cookie: Option<&str>) 
         "sign_in": app.config.privy.as_ref().map(|p| json!({ "app_id": p.app_id, "client_id": p.client_id, "url": p.url })),
         "chat": app.chat.is_some(),
         "largest_file": app.config.largest_file(),
-        "payments": app.config.stripe.is_some(),
+        "payments": app.billing.is_some(),
         "models": models::CHAT.iter().map(|m| json!({ "id": m.id, "name": m.name, "about": m.about })).collect::<Vec<_>>(),
         "me": null,
     });

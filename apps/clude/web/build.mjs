@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { build, context } from 'esbuild';
-import { marked } from 'marked';
+import { Marked, Renderer } from 'marked';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const at = (...parts) => join(here, ...parts);
@@ -16,6 +16,19 @@ const read = (...parts) => readFileSync(at(...parts), 'utf8');
 const SITE = 'https://clude.io';
 
 const watching = process.argv.includes('--watch');
+const plans = JSON.parse(read('../plans.json'));
+
+/** The app may know how many times the chat of the free plan another one has, but not what a chat costs us. */
+const offers = {
+  name: 'offers',
+  setup({ onResolve, onLoad }) {
+    onResolve({ filter: /^offers$/ }, () => ({ path: 'offers', namespace: 'offers' }));
+    onLoad({ filter: /.*/, namespace: 'offers' }, () => {
+      const shown = plans.map(({ chat_usd, ...plan }) => ({ ...plan, chat_times: Math.round(chat_usd / plans[0].chat_usd) }));
+      return { contents: JSON.stringify(shown), loader: 'json' };
+    });
+  },
+};
 
 const options = {
   absWorkingDir: here,
@@ -36,7 +49,7 @@ const options = {
   legalComments: 'none',
   metafile: true,
   logLevel: 'warning',
-  plugins: [{ name: 'pages', setup: ({ onEnd }) => onEnd((result) => result.errors.length || pages(result.metafile)) }],
+  plugins: [offers, { name: 'pages', setup: ({ onEnd }) => onEnd((result) => result.errors.length || pages(result.metafile)) }],
 };
 
 rmSync(at('dist'), { recursive: true, force: true });
@@ -70,10 +83,9 @@ function needed(metafile, path, found = []) {
 
 function pages(metafile) {
   const place = places(metafile);
-  const plans = JSON.parse(readFileSync(at('..', 'plans.json'), 'utf8'));
   const parts = {
     logo: read('images/logo.svg').trim(),
-    plans: planTable(plans),
+    plans: planTable(),
     siteLook: place['styles/site.css'],
     siteScript: place['site/site.ts'],
     appLook: place['styles/app.css'],
@@ -152,14 +164,14 @@ function document(text) {
       return `<h${depth} id="${name(html)}">${html}</h${depth}>\n`;
     },
     table(token) {
-      return `<div class="table">${marked.Renderer.prototype.table.call(this, token)}</div>`;
+      return `<div class="table">${Renderer.prototype.table.call(this, token)}</div>`;
     },
   };
-  const html = new marked.Marked({ renderer }).parse(text);
+  const html = new Marked({ renderer }).parse(text);
   return { html, contents: contents.join('') };
 }
 
-function planTable(plans) {
+function planTable() {
   const count = (n) => n.toLocaleString('en-US');
   // What the month's chat is enough for, roughly: about 2.2 cents for an answer of the big model with
   // its history, and a tenth of a cent for one of the fast model.

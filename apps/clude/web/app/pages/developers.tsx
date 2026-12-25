@@ -70,7 +70,7 @@ export function DevelopersPage() {
                 <div>
                   <b>{it.name}</b>
                   <small>
-                    <code>{it.prefix}…</code>, made {day(it.created_at)}
+                    <code>{it.hint}</code>, made {day(it.created_at)}
                     {it.last_used_at ? `, last used ${day(it.last_used_at)}` : ', not used yet'}
                   </small>
                 </div>

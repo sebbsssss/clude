@@ -6,6 +6,8 @@
 mod app;
 mod chat;
 mod connect;
+mod leaving;
+mod plans;
 mod stand_ins;
 mod v1;
 mod world;

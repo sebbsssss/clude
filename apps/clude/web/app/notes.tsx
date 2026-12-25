@@ -4,7 +4,7 @@ import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { call, said } from './api';
 import { usage, put } from './state';
-import type { Memory } from './types';
+import type { Change, Memory } from './types';
 import { grow, tell } from './ui';
 
 const SOURCES: Record<string, string> = {
@@ -22,6 +22,14 @@ export function counted(difference: number): void {
   if (now) put({ usage: { ...now, memories: { ...now.memories, used: Math.max(0, now.memories.used + difference) } } });
 }
 
+/** Written by hand, so it is kept word for word. */
+export async function keepNote(memory: string, event_date?: string | null): Promise<Memory> {
+  const { event, note } = await call<{ event: Change['event']; note: Memory }>('POST', '/memories', { memory, ...(event_date && { event_date }) });
+  if (event === 'ADD') counted(1);
+  else tell('Clude knew this already');
+  return note;
+}
+
 export async function forgetNote(id: string): Promise<void> {
   await call('DELETE', `/memories/${id}`);
   counted(-1);
@@ -37,14 +45,7 @@ export async function forgetWithRegret(note: Pick<Memory, 'id' | 'memory' | 'eve
   }
   tell('Deleted', {
     label: 'Undo',
-    run: () =>
-      call<Memory>('POST', '/memories', { memory: note.memory, ...(note.event_date && { event_date: note.event_date }) }).then(
-        (it) => {
-          counted(1);
-          back(it);
-        },
-        (error) => tell(said(error)),
-      ),
+    run: () => keepNote(note.memory, note.event_date).then(back, (error) => tell(said(error))),
   });
   return true;
 }

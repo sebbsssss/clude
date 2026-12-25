@@ -11,7 +11,13 @@ export async function load(file) {
   const outfile = join(folder, 'part.mjs');
   // Parts of the app look at the page as soon as they are loaded.
   const banner = {
-    js: "globalThis.location ??= new URL('https://clude.test/app'); globalThis.document ??= { addEventListener() {}, documentElement: { dataset: {} } }; globalThis.addEventListener ??= () => {}; globalThis.history ??= { pushState() {}, replaceState() {} };",
+    js: [
+      "globalThis.location ??= new URL('https://clude.test/app');",
+      'globalThis.document ??= { addEventListener() {}, querySelectorAll: () => [], documentElement: { dataset: {} } };',
+      'globalThis.addEventListener ??= () => {};',
+      'globalThis.matchMedia ??= () => ({ matches: true, addEventListener() {} });',
+      'globalThis.history ??= { pushState() {}, replaceState() {} };',
+    ].join('\n'),
   };
   await build({ entryPoints: [file], outfile, bundle: true, format: 'esm', platform: 'neutral', mainFields: ['module', 'main'], conditions: ['import'], jsx: 'automatic', jsxImportSource: 'preact', banner, logLevel: 'error' });
   try {

@@ -5,7 +5,7 @@ use std::{sync::OnceLock, thread, time::Duration};
 
 use clude::{
     accounts::Accounts,
-    config::{Config, Embedding, Privy, Provider},
+    config::{Config, Embedding, Privy, Provider, Stripe, Tax},
     db::Db,
     http::{self, App, Shared},
     params,
@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::stand_ins::{StandIns, privy};
+use crate::stand_ins::{StandIns, privy, stripe};
 
 /// A server on which databases may be created and dropped, never one that matters.
 fn database_server() -> String {
@@ -116,8 +116,20 @@ impl World {
                 query_model: "voyage-4-large".into(),
                 url: format!("{}/vectors", outside.url),
             }),
-            privy: Some(Privy { app_id: privy::APP.into(), client_id: None, url: format!("{}/privy", outside.url) }),
-            stripe: None,
+            privy: Some(Privy {
+                app_id: privy::APP.into(),
+                client_id: None,
+                secret: Some(privy::SECRET.into()),
+                url: format!("{}/privy", outside.url),
+                api_url: format!("{}/privy", outside.url),
+            }),
+            stripe: Some(Stripe {
+                key: stripe::KEY.into(),
+                webhook_secret: Some(stripe::SECRET.into()),
+                tax: Tax::None,
+                allow_test: true,
+                url: format!("{}/stripe", outside.url),
+            }),
             support_email: None,
             cron_secret: None,
             address_header: None,
