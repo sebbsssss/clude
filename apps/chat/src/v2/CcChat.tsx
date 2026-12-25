@@ -189,13 +189,26 @@ export function CcChat({
   // Load messages for the active conversation, unless whoever activated it has
   // put its id in switchedRef and takes care of the messages itself.
   const switchedRef = useRef<string | null>(null);
+  // Counts what was put in the thread, so that a load which comes back late
+  // cannot overwrite the conversation that was opened after it.
+  const threadRef = useRef(0);
+  const openConversation = useCallback((id: string) => {
+    switchedRef.current = id;
+    const turn = ++threadRef.current;
+    selectConversation(id)
+      .then((messages) => {
+        if (threadRef.current === turn) loadMessages(messages);
+      })
+      .catch(() => {});
+  }, [selectConversation, loadMessages]);
+  const clearThread = useCallback(() => {
+    threadRef.current++;
+    loadMessages([]);
+  }, [loadMessages]);
   useEffect(() => {
     if (!activeId || switchedRef.current === activeId) return;
-    switchedRef.current = activeId;
-    selectConversation(activeId)
-      .then(loadMessages)
-      .catch(() => {});
-  }, [activeId, selectConversation, loadMessages]);
+    openConversation(activeId);
+  }, [activeId, openConversation]);
 
   // Pull the active Solana wallet for profile display. Best-effort; silent on fail.
   useEffect(() => {
@@ -290,9 +303,9 @@ export function CcChat({
   const startConversation = useCallback(async (id: string) => {
     switchedRef.current = id;
     const createdId = await createConversation(model, id);
-    loadMessages([]);
+    clearThread();
     return createdId;
-  }, [createConversation, loadMessages, model]);
+  }, [createConversation, clearThread, model]);
 
   const handleSend = useCallback(
     async (text: string, attachments: AttachmentMeta[]) => {
@@ -334,13 +347,13 @@ export function CcChat({
       // Leave the thread alone if another one was opened while this was deleted.
       if (id === activeId && switchedRef.current === shown) {
         switchedRef.current = null;
-        loadMessages([]);
+        clearThread();
         // No automatic new-chat — user can pick another thread or click + New
       }
     } catch (err) {
       console.error('Failed to delete conversation', err);
     }
-  }, [deleteConversation, loadMessages, activeId]);
+  }, [deleteConversation, clearThread, activeId]);
 
   const layout = isMobile ? 'sidebar-none' : 'sidebar-left';
   const showSidebar = !isMobile;
@@ -367,10 +380,7 @@ export function CcChat({
           walletAddress={walletAddress}
           threads={threads}
           onNewChat={handleNewChat}
-          onSelect={(id) => {
-            switchedRef.current = id;
-            selectConversation(id).then(loadMessages).catch(() => {});
-          }}
+          onSelect={openConversation}
           onLogout={() => auth.logout()}
           onDelete={handleDeleteConversation}
         />
