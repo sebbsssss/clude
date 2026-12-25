@@ -368,9 +368,12 @@ impl Engine {
                 about_a_person: !lesson.names.user.is_empty(),
                 instructions: instructions.as_deref(),
             };
-            let proposed = tokio::time::timeout_at(deadline, reader.find_facts(&question, &mut report.spent))
-                .await
-                .map_err(|_| MemoryError::Unavailable("The model that reads conversations did not answer in time"))??;
+            let answer = tokio::time::timeout_at(deadline, reader.find_facts(&question, &mut report.spent)).await;
+            let Ok(proposed) = answer else {
+                report.spent.add(reader.broken_off(&question));
+                return Err(MemoryError::Unavailable("The model that reads conversations did not answer in time"));
+            };
+            let proposed = proposed?;
             let mut changes = check::check(&proposed, &known)?;
             if round > 1 {
                 changes.retain(|c| matches!(c, Change::Forget { .. }));

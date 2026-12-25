@@ -8,6 +8,10 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+/// What reading conversations may cost us per add, in millionths of a dollar, on average over a month. With
+/// ordinary conversations it is about half of that. See `count_reading` in the database.
+pub const PER_ADD: i64 = 800;
+
 pub static PLANS: LazyLock<Vec<Plan>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../plans.json")).expect("plans.json is checked by a test"));
 

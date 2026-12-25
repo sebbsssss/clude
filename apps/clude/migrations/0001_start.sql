@@ -84,10 +84,17 @@ CREATE TABLE usage (
   chat_messages integer NOT NULL DEFAULT 0,
   -- Millionths of a dollar, everything the chat used: answers, and learning from them.
   chat_cost     bigint NOT NULL DEFAULT 0,
-  -- What reading conversations used outside the chat, so the real cost of each customer is known.
+  -- What reading conversations used outside the chat, and what that has cost, see `count_reading`.
   input_tokens  bigint NOT NULL DEFAULT 0,
   output_tokens bigint NOT NULL DEFAULT 0,
+  read_cost     bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (account_id, period_start)
+);
+
+-- What all free accounts together have cost on one day, in millionths of a dollar, see src/free.rs.
+CREATE TABLE free_days (
+  day  date PRIMARY KEY,
+  cost bigint NOT NULL
 );
 
 -- ── Memories ────────────────────────────────────────────────────────────────────────────────────
@@ -345,7 +352,8 @@ CREATE TABLE oauth_tokens (
   created_at    timestamptz NOT NULL DEFAULT now(),
   expires_at    timestamptz NOT NULL,
   -- A refresh token works once, see `renew_tokens`.
-  used_at       timestamptz
+  used_at       timestamptz,
+  salt          text
 );
 CREATE INDEX oauth_tokens_connection ON oauth_tokens (connection_id);
 CREATE INDEX oauth_tokens_expired ON oauth_tokens (expires_at);
@@ -387,23 +395,29 @@ $$;
 -- Turn a refresh token into new tokens. The old one is used up with that. An app that did not get our
 -- answer, or that runs twice, may show it again for two minutes. Shown later, somebody has a copy of
 -- it, and the connection is closed.
-CREATE FUNCTION renew_tokens(p_token_hash text, p_client_id text, p_access_hash text, p_refresh_hash text) RETURNS text
+--
+-- The new tokens are made from the old one and a salt. The salt that comes back is the one of the first
+-- time, so whoever shows the old one again gets the very same tokens, and not a second row of them.
+CREATE FUNCTION renew_tokens(p_token_hash text, p_client_id text, p_salt text, p_access_hash text, p_refresh_hash text)
+RETURNS TABLE (scope text, salt text)
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
   c record;
 BEGIN
-  SELECT t.used_at, con.id, con.scope INTO c
+  SELECT t.used_at, t.salt, con.id, con.scope INTO c
     FROM oauth_tokens t JOIN connections con ON con.id = t.connection_id
    WHERE t.token_hash = p_token_hash AND t.kind = 'refresh' AND t.expires_at > now() AND con.client_id = p_client_id
      FOR UPDATE OF t;
-  IF NOT FOUND THEN RETURN NULL; END IF;
+  IF NOT FOUND THEN RETURN; END IF;
   IF c.used_at < now() - interval '2 minutes' THEN
     DELETE FROM connections WHERE id = c.id;
-    RETURN NULL;
+    RETURN;
   END IF;
-  UPDATE oauth_tokens SET used_at = COALESCE(used_at, now()) WHERE token_hash = p_token_hash;
-  PERFORM give_tokens(c.id, p_access_hash, p_refresh_hash);
-  RETURN c.scope;
+  IF c.used_at IS NULL THEN
+    UPDATE oauth_tokens t SET used_at = now(), salt = p_salt WHERE t.token_hash = p_token_hash;
+    PERFORM give_tokens(c.id, p_access_hash, p_refresh_hash);
+  END IF;
+  RETURN QUERY SELECT c.scope, coalesce(c.salt, p_salt);
 END
 $$;
 
@@ -548,6 +562,36 @@ LANGUAGE sql SET search_path = clude AS $$
      SET adds     = GREATEST(0, adds     - CASE WHEN p_kind = 'add'    THEN 1 ELSE 0 END),
          searches = GREATEST(0, searches - CASE WHEN p_kind = 'search' THEN 1 ELSE 0 END)
    WHERE account_id = p_account AND period_start = p_period_start
+$$;
+
+-- Something for this account has cost us so much. Always the last step, because all free accounts write to
+-- the same row, and whoever holds it holds up the others.
+CREATE FUNCTION note_cost(p_account uuid, p_cost bigint) RETURNS void
+LANGUAGE sql SET search_path = clude AS $$
+  INSERT INTO free_days AS d (day, cost)
+    SELECT (now() AT TIME ZONE 'utc')::date, p_cost FROM accounts WHERE id = p_account AND plan = 'free' AND p_cost > 0
+  ON CONFLICT (day) DO UPDATE SET cost = d.cost + excluded.cost
+$$;
+
+-- What reading a conversation has used. Over the month an add pays for p_per_add, which is enough for
+-- conversations of common length. Whoever only sends very long ones uses up more than one add with each,
+-- so nobody can cost more than their plan is made for. Returns how many are used now.
+CREATE FUNCTION count_reading(
+  p_account uuid, p_period_start timestamptz, p_input bigint, p_output bigint, p_cost bigint, p_per_add bigint
+) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  v_adds integer;
+BEGIN
+  INSERT INTO usage AS u (account_id, period_start, input_tokens, output_tokens, read_cost)
+    VALUES (p_account, p_period_start, p_input, p_output, p_cost)
+  ON CONFLICT ON CONSTRAINT usage_pkey DO UPDATE
+    SET input_tokens = u.input_tokens + p_input, output_tokens = u.output_tokens + p_output, read_cost = u.read_cost + p_cost,
+        adds = GREATEST(u.adds, LEAST((u.read_cost + p_cost) / p_per_add, (SELECT adds_per_month FROM accounts WHERE id = p_account)))
+  RETURNING u.adds INTO v_adds;
+  PERFORM note_cost(p_account, p_cost);
+  RETURN v_adds;
+END
 $$;
 
 -- ── Changing memories ───────────────────────────────────────────────────────────────────────────
@@ -1117,11 +1161,12 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT octet_length(p_text) / 3 + 4 $$;
 --   p_share           which part of the monthly budget this model may use up
 --   p_history         how many tokens of the chat to send along
 --   p_day             which day it is where the person is
+--   p_free            whether free accounts may go on today
 --
--- Returns {"problem": …} when it cannot be done: gone, writing, busy, files, budget.
+-- Returns {"problem": …} when it cannot be done: gone, writing, busy, files, budget, free.
 CREATE FUNCTION begin_answer(
   p_account uuid, p_chat uuid, p_uses_memory boolean, p_title text, p_model text, p_question text, p_files uuid[],
-  p_again uuid, p_input float8, p_output float8, p_share float8, p_history integer, p_day date
+  p_again uuid, p_input float8, p_output float8, p_share float8, p_history integer, p_day date, p_free boolean
 ) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
@@ -1227,6 +1272,7 @@ BEGIN
     RETURN jsonb_build_object('problem', 'budget', 'used', v_used, 'budget', a.chat_budget,
                               'resets_at', period_end(a.usage_anchor, now()));
   END IF;
+  IF a.plan = 'free' AND NOT p_free THEN RETURN '{"problem": "free"}'; END IF;
 
   -- From here on it is certain. Nothing has been changed before.
   INSERT INTO usage AS u (account_id, period_start, chat_messages, chat_cost) VALUES (p_account, v_start, 1, v_reserved)
@@ -1297,7 +1343,8 @@ $$;
 CREATE FUNCTION charge_chat(p_account uuid, p_period timestamptz, p_answer uuid, p_cost bigint) RETURNS void
 LANGUAGE sql SET search_path = clude AS $$
   UPDATE usage SET chat_cost = chat_cost + p_cost WHERE account_id = p_account AND period_start = p_period;
-  UPDATE messages SET cost = cost + p_cost WHERE id = p_answer
+  UPDATE messages SET cost = cost + p_cost WHERE id = p_answer;
+  SELECT note_cost(p_account, p_cost)
 $$;
 
 -- Without the notes that were deleted in the meantime. That one was forgotten is no such note.
@@ -1327,6 +1374,7 @@ BEGIN
          content = CASE WHEN state = 'stopped' THEN left(p_content, stopped_after) ELSE p_content END,
          alive_at = NULL, model = p_model, recalled = still_there(p_recalled), cost = cost + p_cost
    WHERE id = p_answer RETURNING state INTO v_state;
+  PERFORM note_cost(p_account, p_cost);
   RETURN v_state;
 END
 $$;
@@ -1462,6 +1510,7 @@ LANGUAGE sql SET search_path = clude AS $$
   -- Attached, but the message was never sent.
   SELECT drop_files(ARRAY(SELECT id FROM files WHERE message_id IS NULL AND created_at < now() - interval '1 day'));
   DELETE FROM uploads WHERE day < now() - interval '2 days';
+  DELETE FROM free_days WHERE day < now() - interval '1 year';
   -- The server that wrote these is gone. Should it come back all the same, it can still go on.
   SELECT let_go(NULL);
   DELETE FROM held WHERE alive_at < now() - interval '1 day';

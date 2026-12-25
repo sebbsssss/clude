@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
-    middleware::from_fn,
+    middleware::from_fn_with_state,
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
@@ -31,7 +31,7 @@ use crate::{
     privy::Privy,
 };
 
-pub fn routes() -> Router<Shared> {
+pub fn routes(app: Shared) -> Router<Shared> {
     Router::new()
         .route("/start", get(start))
         .route("/session", post(sign_in).delete(sign_out))
@@ -49,7 +49,7 @@ pub fn routes() -> Router<Shared> {
         .merge(chats::routes())
         .merge(files::routes())
         .fallback(|| async { ApiError::not_found("There is nothing at this address") })
-        .layer(from_fn(guard::own_pages_only))
+        .layer(from_fn_with_state(app, guard::own_pages_only))
 }
 
 // ── Coming and going ─────────────────────────────────────────────────────────────────────────────

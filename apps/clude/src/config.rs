@@ -19,6 +19,9 @@ pub struct Config {
     pub anthropic_key: Option<String>,
     /// `ANTHROPIC_BASE_URL`: only for tests.
     pub anthropic_url: Option<String>,
+    /// `FREE_USD_PER_DAY`: so much all free accounts together may cost on one day (UTC). Then they wait until
+    /// the next. Whoever pays goes on.
+    pub free_usd_per_day: f64,
     /// Without it, search works on words only.
     pub embedding: Option<Embedding>,
     /// Without it nobody can sign in.
@@ -120,6 +123,7 @@ impl Config {
             migrate: flag("DATABASE_MIGRATE")?,
             anthropic_key: text("ANTHROPIC_API_KEY"),
             anthropic_url: text("ANTHROPIC_BASE_URL"),
+            free_usd_per_day: parsed("FREE_USD_PER_DAY", 20.0)?,
             embedding: embedding()?,
             privy: text("PRIVY_APP_ID").map(|app_id| Privy {
                 app_id,

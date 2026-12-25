@@ -152,20 +152,21 @@ impl FromRequestParts<Shared> for Session {
 
 /// A cookie is sent along by the browser, whoever wrote the page that caused the call. So every call
 /// that changes something has to come from our own pages.
-pub async fn own_pages_only(request: Request, next: Next) -> Response {
+pub async fn own_pages_only(State(app): State<Shared>, request: Request, next: Next) -> Response {
     let reads = matches!(*request.method(), Method::GET | Method::HEAD);
-    if !reads && !from_own_page(request.headers()) {
+    if !reads && !from_own_page(request.headers(), &app.config.site, app.config.on_vercel) {
         return ApiError::new(StatusCode::FORBIDDEN, "wrong_origin", "This only works from Clude's own pages").into_response();
     }
     next.run(request).await
 }
 
-fn from_own_page(headers: &HeaderMap) -> bool {
-    let text = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
-    let origin = text(header::ORIGIN).and_then(|origin| origin.split_once("://")).map(|(_, host)| host);
-    // The name in the address bar. A host in front of us passes it on.
-    let own = headers.get("x-forwarded-host").and_then(|v| v.to_str().ok()).or_else(|| text(header::HOST));
-    origin.is_some() && origin == own
+/// Our address, or the one this program was asked under, because a trial copy has another one. Vercel also
+/// writes that into a header of its own, which nobody else can set there.
+fn from_own_page(headers: &HeaderMap, site: &str, on_vercel: bool) -> bool {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(origin) = text("origin") else { return false };
+    let host = origin.split_once("://").map(|(_, host)| host);
+    origin == site || host.is_some() && (host == text("host") || on_vercel && host == text("x-forwarded-host"))
 }
 
 #[cfg(test)]
@@ -196,11 +197,15 @@ mod tests {
 
     #[test]
     fn only_our_own_pages_may_change_things() {
-        assert!(from_own_page(&headers(&[("origin", "https://clude.io"), ("host", "clude.io")])));
-        assert!(from_own_page(&headers(&[("origin", "http://localhost:3000"), ("host", "localhost:3000")])));
-        assert!(from_own_page(&headers(&[("origin", "https://clude.io"), ("host", "127.0.0.1"), ("x-forwarded-host", "clude.io")])));
-        assert!(!from_own_page(&headers(&[("origin", "https://evil.example"), ("host", "clude.io")])));
-        assert!(!from_own_page(&headers(&[("origin", "null"), ("host", "clude.io")])));
-        assert!(!from_own_page(&headers(&[("host", "clude.io")])));
+        let own = |pairs: &[(&'static str, &'static str)], vercel| from_own_page(&headers(pairs), "https://clude.io", vercel);
+        assert!(own(&[("origin", "https://clude.io"), ("host", "clude.io")], false));
+        assert!(own(&[("origin", "https://clude.io"), ("host", "127.0.0.1")], false), "another program in front of us");
+        assert!(own(&[("origin", "http://localhost:3000"), ("host", "localhost:3000")], false));
+        let trial = [("origin", "https://trial.example"), ("host", "127.0.0.1"), ("x-forwarded-host", "trial.example")];
+        assert!(own(&trial, true) && !own(&trial, false));
+        for evil in ["https://evil.example", "null", "https://clude.io.evil.example", "http://clude.io.", ""] {
+            assert!(!own(&[("origin", evil), ("host", "clude.io")], true), "{evil}");
+        }
+        assert!(!own(&[("host", "clude.io")], true));
     }
 }

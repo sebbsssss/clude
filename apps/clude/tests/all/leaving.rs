@@ -97,16 +97,27 @@ async fn everything_can_be_taken_along() {
         let first = world.app(&who, "POST", "/chats", json!({ "text": format!("Question {n}"), "memory": false })).await;
         assert_eq!(first.status, 200);
     }
+    // Somebody goes on with the first one. That does not move it.
+    world
+        .sql(
+            &who,
+            "UPDATE clude.chats SET updated_at = now() + interval '1 hour' WHERE account_id = $1 AND created_at =
+                      (SELECT min(created_at) FROM clude.chats WHERE account_id = $1)",
+        )
+        .await;
+    world.sql(&who, "INSERT INTO clude.memories (account_id, user_id, run_id, memory) VALUES ($1, ' me', 'ben', 'Likes chess')").await;
     let answer = world.app(&who, "GET", "/export", None).await;
     assert!(answer.header("content-disposition").starts_with("attachment; filename=\"clude-20"));
     assert_eq!(answer.header("cache-control"), "no-store");
     let all = answer.ok();
 
     let mine = &all["memories"][0];
-    assert_eq!(all["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(all["memories"].as_array().unwrap().len(), 2);
+    let about = &all["memories"][1];
+    assert_eq!((&about["memory"], &about["about"], about.get("run_id")), (&json!("Likes chess"), &json!("ben"), None));
     assert_eq!((&mine["memory"], &mine["event_date"]), (&json!("Lives in \"Porto\"\nsince May"), &json!("2026-03-01")));
     assert_eq!(mine["before"][0]["memory"], "Lives in Lisbon");
-    assert!(mine.get("user_id").is_none() && mine.get("agent_id").is_none());
+    assert!(["user_id", "agent_id", "run_id", "about"].iter().all(|name| mine.get(*name).is_none()));
 
     let theirs = all["memories_of_your_users"].as_array().unwrap();
     let mut numbers: Vec<i64> = theirs.iter().map(|it| it["metadata"]["n"].as_i64().unwrap()).collect();

@@ -46,9 +46,11 @@ pub struct Caller {
     pub resets_at: Timestamp,
     /// When the call began, by the clock of the database.
     pub opened_at: Timestamp,
+    pub pays: bool,
 }
 
-const CALLER: &str = "account_id, allowed, used, monthly_limit, memories_stored, max_memories, period_starts, resets_at, opened_at";
+const CALLER: &str = "account_id, allowed, used, monthly_limit, memories_stored, max_memories, period_starts, resets_at, opened_at,
+                      plan <> 'free'";
 
 fn caller(row: &Row) -> Caller {
     Caller {
@@ -61,6 +63,7 @@ fn caller(row: &Row) -> Caller {
         period_start: row.get(6),
         resets_at: row.get(7),
         opened_at: row.get(8),
+        pays: row.get(9),
     }
 }
 
@@ -144,7 +147,7 @@ impl Accounts {
     pub async fn open_with_token(&self, token_hash: &str, kind: Kind) -> Result<Option<(Caller, String, String)>> {
         let sql = format!("SELECT {CALLER}, app, scope FROM clude.open_with_token($1, $2)");
         let row = self.db.row(&sql, params![token_hash, kind.name()]).await?;
-        Ok(row.as_ref().map(|row| (caller(row), row.get(9), row.get(10))))
+        Ok(row.as_ref().map(|row| (caller(row), row.get(10), row.get(11))))
     }
 
     pub async fn open(&self, account: Uuid, kind: Kind) -> Result<Caller> {
@@ -159,17 +162,12 @@ impl Accounts {
         Ok(())
     }
 
-    /// Remembers what the model used, so that the real cost of every customer is known.
-    pub async fn count_tokens(&self, caller: &Caller, spent: Spent) -> Result<()> {
-        self.db
-            .rows(
-                "INSERT INTO clude.usage AS u (account_id, period_start, input_tokens, output_tokens) VALUES ($1, $2, $3, $4)
-                 ON CONFLICT (account_id, period_start) DO UPDATE
-                 SET input_tokens = u.input_tokens + excluded.input_tokens, output_tokens = u.output_tokens + excluded.output_tokens",
-                params![caller.account, caller.period_start, spent.input_tokens, spent.output_tokens],
-            )
-            .await?;
-        Ok(())
+    /// Remembers what the model used for a conversation. Returns how many adds are used up by now: very long
+    /// conversations take more than one.
+    pub async fn count_reading(&self, caller: &Caller, spent: Spent) -> Result<i32> {
+        let Spent { input_tokens, output_tokens, cost } = spent;
+        let params = params![caller.account, caller.period_start, input_tokens, output_tokens, cost, plans::PER_ADD];
+        Ok(self.db.one("SELECT clude.count_reading($1, $2, $3, $4, $5, $6)", params).await?.get(0))
     }
 
     pub async fn standing(&self, account: Uuid) -> Result<Standing> {

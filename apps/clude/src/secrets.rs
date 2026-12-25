@@ -1,7 +1,7 @@
 //! Random secrets and their fingerprints. Only fingerprints are ever stored.
 
 use rand::RngExt;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use subtle::ConstantTimeEq;
 
 const LETTERS: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -10,6 +10,11 @@ const LETTERS: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxy
 pub fn random(length: usize) -> String {
     let mut rng = rand::rng();
     (0..length).map(|_| char::from(LETTERS[rng.random_range(0..LETTERS.len())])).collect()
+}
+
+/// Such letters and digits as well, 43 of them, but always the same for the same secret. Nobody finds the way back.
+pub fn made_from(secret: &str) -> String {
+    Sha512::digest(secret.as_bytes()).iter().take(43).map(|byte| char::from(LETTERS[usize::from(*byte) % LETTERS.len()])).collect()
 }
 
 /// SHA-256 in hexadecimal. Enough for our secrets, because they are random and long.

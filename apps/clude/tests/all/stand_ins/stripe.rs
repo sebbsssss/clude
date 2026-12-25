@@ -211,6 +211,7 @@ impl Bank {
                 )
             }
             ("POST", ["customers"]) => self.put(json!({ "id": self.next("cus"), "object": "customer", "metadata": metadata() })),
+            ("GET", ["customers", id]) => self.get(id).ok_or_else(|| missing(id))?,
             ("DELETE", ["customers", id]) => {
                 self.get(id).filter(|it| it["deleted"] != true).ok_or_else(|| missing(id))?;
                 self.change(id, json!({ "deleted": true }));

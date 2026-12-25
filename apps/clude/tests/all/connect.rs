@@ -178,7 +178,8 @@ async fn nobody_is_sent_to_an_address_that_is_not_the_apps() {
         assert_eq!((answer.status, answer.header("location")), (400, ""));
         assert_eq!(world.app(&ana, "POST", &format!("/consent?{asks}"), json!({ "allow": true })).await.refused(400), "invalid_request");
     }
-    // Other mistakes are told to the app.
+    // Other mistakes are told to the app. But everybody can make an app known, so nobody is sent there before
+    // they have seen where that is.
     let resource = asks.replace("%2Fmcp", "%2Felsewhere");
     for (asks, error) in [
         (asks.replace("S256", "plain"), "invalid_request"),
@@ -187,8 +188,15 @@ async fn nobody_is_sent_to_an_address_that_is_not_the_apps() {
         (resource, "invalid_target"),
     ] {
         let answer = world.call("GET", &format!("/oauth/authorize?{asks}"), &[], None).await;
-        assert!(answer.header("location").starts_with(BACK), "{}", answer.text);
-        assert_eq!(value(answer.header("location"), "error").as_deref(), Some(error));
+        assert_eq!(answer.header("location"), format!("{}/app/allow?{asks}", world.site), "{}", answer.text);
+        for (method, body) in [("GET", None), ("POST", Some(json!({ "allow": true })))] {
+            let told = world.app(&ana, method, &format!("/consent?{asks}"), body).await.ok();
+            assert!(!told["problem"].as_str().unwrap().is_empty());
+            assert_eq!(told["leads_to"], "assistant.example");
+            let address = told["redirect_to"].as_str().unwrap();
+            assert!(address.starts_with(BACK), "{address}");
+            assert_eq!((value(address, "error").as_deref(), value(address, "code")), (Some(error), None));
+        }
     }
     for uris in [json!(["http://assistant.example/cb"]), json!(["javascript:alert(1)"]), json!([]), json!(null)] {
         let answer = world.call("POST", "/oauth/register", &[], Some(&json!({ "redirect_uris": uris }))).await;
@@ -225,9 +233,13 @@ async fn refresh_tokens_are_replaced_and_a_stolen_one_closes_the_connection() {
     let first = app.connect(&world, &ana, "").await;
     let second = app.renew(&world, text(&first, "refresh_token")).await.ok();
     assert_ne!(first["access_token"], second["access_token"]);
-    // The answer got lost, so the app asks again.
+    // The answer got lost, so the app asks again, and gets the same once more.
     let third = app.renew(&world, text(&first, "refresh_token")).await.ok();
-    for tokens in [&first, &second, &third] {
+    assert_eq!(second, third);
+    let tokens = "SELECT count(*) FROM clude.oauth_tokens t JOIN clude.connections c ON c.id = t.connection_id WHERE account_id = $1";
+    let there: i64 = world.app.db.one(tokens, clude::params![ana.account]).await.unwrap().get(0);
+    assert_eq!(there, 4, "two at first, and two that followed");
+    for tokens in [&first, &second] {
         ask(&world, text(tokens, "access_token"), "ping", json!({})).await.ok();
     }
     // An access token is no refresh token, and the other way round.

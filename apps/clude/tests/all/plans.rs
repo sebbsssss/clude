@@ -182,6 +182,32 @@ async fn changing_and_cancelling() {
 }
 
 #[tokio::test]
+async fn whoever_was_deleted_at_stripe_can_pay_again() {
+    let world = World::new().await;
+    world.open_shop().await;
+    let bank = &world.outside.bank;
+    let (who, _) = world.payer("starter").await;
+    let mut customers = Vec::new();
+    for _ in 0..2 {
+        // Somebody tidies up at Stripe, which also ends what they pay for.
+        let theirs = bank.all("cus_", "object", "customer").into_iter().find(|it| it["deleted"] != true).unwrap();
+        let id = theirs["id"].as_str().unwrap().to_owned();
+        bank.change(&id, json!({ "deleted": true }));
+        for subscription in bank.all("sub_", "customer", &id) {
+            bank.change(subscription["id"].as_str().unwrap(), json!({ "status": "canceled" }));
+        }
+        customers.push(id);
+        assert_eq!(world.app(&who, "POST", "/portal", None).await.refused(409), "no_subscription");
+        assert_eq!(world.app(&who, "POST", "/usage/refresh", json!({})).await.ok()["plan"], "free");
+        let page = world.checkout(&who, "pro").await;
+        assert_ne!(bank.get(&page).unwrap()["customer"], json!(customers.last()));
+        let subscription = bank.pay(&page);
+        assert_eq!(world.tell("customer.subscription.created", &subscription).await, 204);
+        assert_eq!(world.plan(&who).await, "pro");
+    }
+}
+
+#[tokio::test]
 async fn only_stripe_is_believed() {
     let world = World::new().await;
     world.open_shop().await;

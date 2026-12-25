@@ -126,6 +126,7 @@ impl World {
             migrate: false,
             anthropic_key: Some("test".into()),
             anthropic_url: Some(format!("{}/claude", outside.url)),
+            free_usd_per_day: 1_000.0,
             embedding: Some(Embedding {
                 provider: Provider::Voyage,
                 key: "test".into(),

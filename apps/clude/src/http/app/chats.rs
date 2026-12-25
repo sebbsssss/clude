@@ -27,6 +27,7 @@ use crate::{
         store::{Ask, Begun, Problem},
     },
     error::{ApiError, Result},
+    free,
     http::{
         Shared, calls,
         fields::{Body, Fields, cursor},
@@ -148,7 +149,7 @@ async fn retry(State(app): State<Shared>, session: Session, Path(id): Path<Strin
 /// Answers as a stream of events, see `chat::Event`. The work goes on when the browser is gone.
 async fn answer(app: Shared, ask: Ask, now: ZonedDateTime) -> Result<Response> {
     let chat = chat(&app)?;
-    let turn: Box<Turn> = match chat.store.begin(&ask).await? {
+    let turn: Box<Turn> = match chat.store.begin(&ask, app.free.is_open().await).await? {
         Begun::Open(turn) => turn,
         Begun::Refused(problem) => return Err(explained(problem, ask.model)),
     };
@@ -171,6 +172,7 @@ fn explained(problem: Problem, model: &Model) -> ApiError {
         Problem::Gone => gone(),
         Problem::Writing => conflict("writing", "Clude is still busy with your last message. Try again in a moment"),
         Problem::Files => conflict("files_gone", "An attachment is no longer there. Attach it again"),
+        Problem::Free => free::used_up(),
         Problem::Busy => {
             ApiError::new(StatusCode::TOO_MANY_REQUESTS, "busy", "Three answers are being written already. Wait for one of them")
         }

@@ -1,6 +1,6 @@
 //! Work that takes something from the monthly allowance, whichever door it came through.
 
-use std::future::Future;
+use std::{future::Future, time::Duration};
 
 use axum::http::StatusCode;
 use jiff::{Timestamp, tz::TimeZone};
@@ -10,9 +10,13 @@ use super::{App, Shared, fields::with_commas};
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result, storage_full},
-    memory::{Applied, How, Lesson, Report},
+    free,
+    memory::{Applied, How, Lesson, MemoryError, Report},
     models::Spent,
 };
+
+/// So long a conversation waits until fewer others of the same account are being read.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Does the work, and gives the call back when it failed on our side. The caller's count is kept right.
 pub async fn counted<T>(app: &App, caller: &mut Caller, kind: Kind, work: impl Future<Output = Result<T>>) -> Result<T> {
@@ -40,19 +44,31 @@ pub struct Learned {
 pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Result<Learned>) {
     let (app, mut caller, before) = (app.clone(), caller.clone(), caller);
     let work = async move {
-        let account = caller.account;
-        let (full, period) = (caller.storage_is_full(), caller.clone());
+        let (began, mut used) = (caller.clone(), caller.used);
+        let account = began.account;
         let result = counted(&app, &mut caller, Kind::Add, async {
-            // Otherwise there may be something to correct or to forget.
-            if full && matches!(lesson.how, How::Keep { .. }) {
+            let mut _place = None;
+            if let How::Read { .. } = lesson.how {
+                if !began.pays && !app.free.is_open().await {
+                    return Err(free::used_up());
+                }
+                _place = app.lessons.take(account, PATIENCE).await;
+                if _place.is_none() {
+                    return Err(MemoryError::Busy("Too many conversations at once. Try again in a few seconds").into());
+                }
+            } else if began.storage_is_full() {
+                // When a conversation is read, there may be something to correct or to forget.
                 return Err(storage_full());
             }
             let mut report = Report::default();
             let learned = app.engine.learn(account, &lesson, &mut report).await;
             let Report { applied, left_out, spent } = report;
             let read = spent != Spent::default();
-            if read && app.accounts.count_tokens(&period, spent).await.is_err() {
-                tracing::error!(%account, "what a lesson used could not be counted");
+            if read {
+                match app.accounts.count_reading(&began, spent).await {
+                    Ok(now) => used = now,
+                    Err(_) => tracing::error!(%account, "what a lesson used could not be counted"),
+                }
             }
             match learned {
                 Ok(()) if applied.is_empty() && left_out > 0 => Err(if read { storage_full().counted() } else { storage_full() }),
@@ -62,6 +78,8 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
             }
         })
         .await;
+        // It took more than one, or it was given back since.
+        caller.used += used - began.used;
         (caller, result)
     };
     tokio::spawn(work.in_current_span()).await.unwrap_or_else(|_| (before, Err(ApiError::internal())))

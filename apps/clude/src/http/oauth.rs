@@ -166,8 +166,9 @@ pub enum Problem {
     /// Something is wrong with the app or with the address it wants people sent to. So nobody is
     /// sent there, the person is told instead.
     Tell(ApiError),
-    /// The app made another mistake and hears about it at its own address.
-    Back(String),
+    /// The app made another mistake and hears about it at its own address. Before anybody is sent there,
+    /// they see where that is: everybody can make an app known.
+    Back { address: String, message: &'static str },
 }
 
 impl From<ApiError> for Problem {
@@ -189,7 +190,8 @@ impl Asked {
         };
         let state = Some(take("state")).filter(|state| !state.is_empty());
         let asked = Self { client, redirect_uri, scope: apps::scope_of(&take("scope")), challenge: take("code_challenge"), state };
-        let back = |code, message| Err(Problem::Back(asked.back(app, &[("error", code), ("error_description", message)])));
+        let back =
+            |code, message| Err(Problem::Back { address: asked.back(app, &[("error", code), ("error_description", message)]), message });
 
         if take("response_type") != "code" {
             return back("unsupported_response_type", "response_type must be \"code\"");
@@ -227,8 +229,7 @@ async fn authorize(State(app): State<Shared>, parts: Parts, RawQuery(query): Raw
     }
     let query = query.unwrap_or_default();
     match Asked::read(&app, Some(&query)).await {
-        Ok(_) => lead_to(&format!("{}/app/allow?{query}", app.config.site)),
-        Err(Problem::Back(address)) => lead_to(&address),
+        Ok(_) | Err(Problem::Back { .. }) => lead_to(&format!("{}/app/allow?{query}", app.config.site)),
         Err(Problem::Tell(error)) => page(&error),
     }
 }

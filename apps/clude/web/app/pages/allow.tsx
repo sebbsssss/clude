@@ -15,8 +15,16 @@ interface Asked {
   may_write: boolean;
 }
 
+/** The app has asked in a wrong way. It hears about that when the person goes back to it. */
+interface Wrong {
+  problem: string;
+  leads_to: string;
+  redirect_to: string;
+}
+
 export function Allow() {
   const [asked, setAsked] = useState<Asked | null>(null);
+  const [wrong, setWrong] = useState<Wrong | null>(null);
   const [problem, setProblem] = useState('');
   const [done, setDone] = useState(false);
   /** Back to the app, with the answer. */
@@ -26,31 +34,45 @@ export function Allow() {
   };
   useEffect(() => {
     document.title = 'Connect an app · Clude';
-    call<Asked | { redirect_to: string }>('GET', `/consent${location.search}`).then(
-      (it) => ('redirect_to' in it ? leave(it.redirect_to) : setAsked(it)),
+    call<Asked | Wrong>('GET', `/consent${location.search}`).then(
+      (it) => ('problem' in it ? setWrong(it) : setAsked(it)),
       (error) => setProblem(said(error)),
     );
   }, []);
   const decide = async (allow: boolean) => {
-    const { redirect_to } = await call<{ redirect_to: string }>('POST', `/consent${location.search}`, { allow });
-    leave(redirect_to);
+    const it = await call<{ redirect_to: string } | Wrong>('POST', `/consent${location.search}`, { allow });
+    if ('problem' in it) setWrong(it);
+    else leave(it.redirect_to);
   };
   return (
     <main class="sign-in">
       <a class="logo" href="/" aria-label="Clude, to the website" dangerouslySetInnerHTML={{ __html: logo }} />
       <div class="form">
-        {problem ? (
-          <>
-            <h1>This app cannot be connected</h1>
-            <p>{problem}.</p>
-            <a class="button quiet" href="/app">
-              To Clude
-            </a>
-          </>
-        ) : done ? (
+        {done ? (
           <>
             <h1>Back to {asked?.name ?? 'the app'}</h1>
             <p>You can close this window if nothing else happens.</p>
+          </>
+        ) : problem || wrong ? (
+          <>
+            <h1>This app cannot be connected</h1>
+            <p>{wrong?.problem ?? problem}.</p>
+            {wrong && (
+              <p>
+                It wants you sent back to <b>{wrong.leads_to}</b>. Do that only if you know this address and have just started
+                this yourself.
+              </p>
+            )}
+            <div class="buttons">
+              {wrong && (
+                <button type="button" class="button quiet" onClick={() => leave(wrong.redirect_to)}>
+                  Back to the app
+                </button>
+              )}
+              <a class={wrong ? 'button' : 'button quiet'} href="/app">
+                To Clude
+              </a>
+            </div>
           </>
         ) : !asked ? (
           <Waiting />
@@ -65,7 +87,7 @@ export function Allow() {
             <p>
               {asked.on_this_device ? (
                 <>
-                  The answer goes to <b>a program on this device</b>. Go on only if you have just started this yourself.
+                  The answer goes to <b>{asked.leads_to}</b>. Go on only if you have just started this yourself.
                 </>
               ) : (
                 <>

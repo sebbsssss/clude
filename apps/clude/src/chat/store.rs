@@ -56,6 +56,8 @@ pub enum Problem {
     Files,
     /// Millionths of a dollar.
     Budget { used: i64, budget: i64, resets_at: Timestamp },
+    /// Free accounts have to wait until tomorrow.
+    Free,
 }
 
 #[derive(Debug, Serialize)]
@@ -133,12 +135,13 @@ fn head(row: &tokio_postgres::Row) -> Head {
 impl Store {
     // ── Writing an answer ────────────────────────────────────────────────────────────────────────
 
-    pub async fn begin(&self, ask: &Ask) -> Result<Begun, DbError> {
+    /// `free`: whether free accounts may go on today.
+    pub async fn begin(&self, ask: &Ask, free: bool) -> Result<Begun, DbError> {
         let (input, output) = ask.model.prices();
         let row = self
             .db
             .one(
-                "SELECT clude.begin_answer($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                "SELECT clude.begin_answer($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
                 params![
                     ask.account,
                     ask.chat,
@@ -152,7 +155,8 @@ impl Store {
                     output,
                     ask.model.share,
                     ask.model.history,
-                    ask.day
+                    ask.day,
+                    free
                 ],
             )
             .await?;

@@ -75,8 +75,8 @@ impl Billing {
     /// The page where this account pays for `plan`, or changes the plan it already pays for.
     pub async fn checkout(&self, account: Uuid, plan: &Plan) -> Result<String> {
         let customer = match self.customer_of(account).await? {
-            Some(id) => id,
-            None => self.new_customer(account).await?,
+            Some(id) if self.is_there(&id).await? => id,
+            gone => self.new_customer(account, gone).await?,
         };
         if self.has_subscription(&customer).await? {
             return self.portal_of(&customer).await;
@@ -141,8 +141,8 @@ impl Billing {
     /// Stripe's own page for invoices, cards, changing the plan and cancelling.
     pub async fn portal(&self, account: Uuid) -> Result<String> {
         match self.customer_of(account).await? {
-            Some(customer) => self.portal_of(&customer).await,
-            None => Err(ApiError::new(StatusCode::CONFLICT, "no_subscription", "There is no paid plan yet")),
+            Some(customer) if self.is_there(&customer).await? => self.portal_of(&customer).await,
+            _ => Err(ApiError::new(StatusCode::CONFLICT, "no_subscription", "There is no paid plan yet")),
         }
     }
 
@@ -169,15 +169,33 @@ impl Billing {
         Ok(row.and_then(|row| row.get(0)))
     }
 
-    async fn new_customer(&self, account: Uuid) -> Result<String> {
+    /// false when somebody has deleted them at Stripe, or when we use another account there now.
+    async fn is_there(&self, customer: &str) -> stripe::Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Known {
+            #[serde(default)]
+            deleted: bool,
+        }
+        match self.stripe.get::<Known>(&format!("customers/{customer}"), vec![]).await {
+            Ok(known) => Ok(!known.deleted),
+            Err(error) if error.is_missing() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// `gone`: who they were at Stripe before.
+    async fn new_customer(&self, account: Uuid, gone: Option<String>) -> Result<String> {
         // Two clicks at once give one customer.
         let form = vec![("metadata[account_id]", account.to_string())];
-        let customer: Named = self.stripe.post_once("customers", form, format!("clude-customer-{account}")).await?;
+        let once = format!("clude-customer-{account}-{}", gone.as_deref().unwrap_or("first"));
+        let customer: Named = self.stripe.post_once("customers", form, once).await?;
         let row = self
             .db
             .row(
-                "UPDATE clude.accounts SET stripe_customer_id = coalesce(stripe_customer_id, $2) WHERE id = $1 RETURNING stripe_customer_id",
-                params![account, customer.id],
+                "UPDATE clude.accounts
+                    SET stripe_customer_id = CASE WHEN stripe_customer_id IS NOT DISTINCT FROM $3 THEN $2 ELSE stripe_customer_id END
+                  WHERE id = $1 RETURNING stripe_customer_id",
+                params![account, customer.id, gone],
             )
             .await?;
         row.map(|row| row.get(0)).ok_or_else(|| ApiError::not_found("This account no longer exists"))

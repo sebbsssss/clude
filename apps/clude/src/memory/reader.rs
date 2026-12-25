@@ -98,6 +98,14 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// What an answer has probably cost that took so long that nobody waited for it. Nobody tells us.
+    pub fn broken_off(&self, question: &Question<'_>) -> Spent {
+        let read = material(question.known, question.day, question.conversation).len() as i64 / 4;
+        Spent::of(&self.model, read, 0, 0, MAX_TOKENS / 2)
+    }
+}
+
 /// Whether they would refuse the same text again.
 fn is_about_the_text(error: &CallError) -> bool {
     let CallError::Api(error) = error else { return false };

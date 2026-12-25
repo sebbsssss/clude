@@ -201,14 +201,17 @@ impl Apps {
         Ok(row.get::<_, Option<String>>(0).map(|scope| Tokens { access, refresh, scope }))
     }
 
+    /// Whoever shows the same one twice gets the same tokens twice, see `renew_tokens` in the database.
     pub async fn renew(&self, token: &str, client_id: &str) -> Result<Option<Tokens>> {
-        let (access, refresh) = new_tokens();
-        let hashes = (secrets::fingerprint(&access), secrets::fingerprint(&refresh));
-        let row = self
-            .db
-            .one("SELECT clude.renew_tokens($1, $2, $3, $4)", params![secrets::fingerprint(token), client_id, hashes.0, hashes.1])
-            .await?;
-        Ok(row.get::<_, Option<String>>(0).map(|scope| Tokens { access, refresh, scope }))
+        let salt = secrets::random(43);
+        let (access, refresh) = next_tokens(token, &salt);
+        let hashes = [token, &access, &refresh].map(secrets::fingerprint);
+        let sql = "SELECT scope, salt FROM clude.renew_tokens($1, $2, $3, $4, $5)";
+        let row = self.db.row(sql, params![hashes[0], client_id, salt, hashes[1], hashes[2]]).await?;
+        Ok(row.map(|row| {
+            let (access, refresh) = next_tokens(token, row.get(1));
+            Tokens { access, refresh, scope: row.get(0) }
+        }))
     }
 
     /// The app gives its access back. All its tokens for this person go with it.
@@ -225,6 +228,12 @@ impl Apps {
 
 fn new_tokens() -> (String, String) {
     (format!("{ACCESS_PREFIX}{}", secrets::random(43)), format!("{REFRESH_PREFIX}{}", secrets::random(43)))
+}
+
+/// The ones that follow on this refresh token.
+fn next_tokens(token: &str, salt: &str) -> (String, String) {
+    let next = |kind: &str| secrets::made_from(&format!("{kind} {salt} {token}"));
+    (format!("{ACCESS_PREFIX}{}", next("access")), format!("{REFRESH_PREFIX}{}", next("refresh")))
 }
 
 pub fn is_access_token(text: &str) -> bool {
@@ -265,16 +274,62 @@ fn check_addresses(uris: &[String]) -> std::result::Result<(), &'static str> {
 }
 
 fn address_is_fine(uri: &str) -> bool {
-    // These would run something in our own pages or read files instead of leading to the app.
-    const NEVER: [&str; 10] = ["about", "blob", "chrome", "data", "file", "filesystem", "ftp", "javascript", "vbscript", "view-source"];
     let Ok(url) = Url::parse(uri) else { return false };
     let place = match url.scheme() {
         "https" => true,
         "http" => is_loopback(&url),
-        "ws" | "wss" => false,
-        scheme => !NEVER.contains(&scheme),
+        _ => opens_an_app(&url),
     };
     place && uri.len() <= 2_000 && url.fragment().is_none() && url.username().is_empty() && url.password().is_none()
+}
+
+/// Whether it looks like the address of an app of its own: "cursor://place/path", or the name of a domain
+/// backwards, "com.example.app:/path". Others open documents and settings, or run something.
+fn opens_an_app(url: &Url) -> bool {
+    const NEVER: [&str; 38] = [
+        "about",
+        "blob",
+        "chrome",
+        "chrome-extension",
+        "data",
+        "edge",
+        "feed",
+        "file",
+        "filesystem",
+        "ftp",
+        "gopher",
+        "intent",
+        "itms",
+        "itms-apps",
+        "itms-services",
+        "jar",
+        "javascript",
+        "ldap",
+        "mailto",
+        "moz-extension",
+        "nfs",
+        "rdp",
+        "res",
+        "sftp",
+        "shell",
+        "sip",
+        "skype",
+        "smb",
+        "sms",
+        "ssh",
+        "steam",
+        "tel",
+        "telnet",
+        "vbscript",
+        "view-source",
+        "vnc",
+        "ws",
+        "wss",
+    ];
+    let scheme = url.scheme();
+    let of_its_own = scheme.contains('.') || url.host_str().is_some_and(|host| !host.is_empty());
+    let of_the_system = ["ms-", "search", "x-apple"].iter().any(|start| scheme.starts_with(start));
+    of_its_own && !of_the_system && !NEVER.contains(&scheme)
 }
 
 /// Has to be exactly what the app has registered. Only programs on the device may choose the port
@@ -363,7 +418,14 @@ mod tests {
 
     #[test]
     fn dangerous_addresses_are_refused() {
-        for fine in ["https://a.example/cb?x=1", "http://localhost:1/cb", "http://[::1]/cb", "cursor://x/y", "com.example.app:/oauth"] {
+        for fine in [
+            "https://a.example/cb?x=1",
+            "http://localhost:1/cb",
+            "http://[::1]/cb",
+            "cursor://anysphere.cursor-mcp/oauth/callback",
+            "vscode://ms-vscode.extension/auth",
+            "com.example.app:/oauth",
+        ] {
             assert!(address_is_fine(fine), "{fine}");
         }
         for wrong in [
@@ -375,6 +437,16 @@ mod tests {
             "http://localhost.evil.example/cb",
             "https://a.example/cb#x",
             "https://user@a.example/cb",
+            "ms-word:ofe|u|https://a.example/x.docx",
+            "ms-msdt:/id PCWDiagnostic",
+            "ms-appinstaller://x/?source=https://a.example/x.msix",
+            "search-ms:query=x&crumb=location:a.example",
+            "feed:javascript:alert(1)",
+            "itms-services://x/?action=download-manifest",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "ssh://a.example/",
+            "wss://a.example/",
+            "myapp:/cb",
             "/cb",
             "",
         ] {

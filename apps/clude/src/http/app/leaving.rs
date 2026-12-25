@@ -89,7 +89,9 @@ const PAGE: usize = 500;
 
 const MEMORY: &str = "json_strip_nulls(json_build_object(
     'user_id', nullif(nullif(m.user_id, ''), ' me'), 'agent_id', nullif(m.agent_id, ''), 'app_id', nullif(m.app_id, ''),
-    'run_id', nullif(m.run_id, ''), 'memory', m.memory, 'event_date', m.event_date, 'metadata', nullif(m.metadata, '{}'),
+    'run_id', CASE WHEN m.user_id <> ' me' THEN nullif(m.run_id, '') END,
+    'about', CASE WHEN m.user_id = ' me' THEN nullif(replace(m.run_id, chr(10), ', '), '') END,
+    'memory', m.memory, 'event_date', m.event_date, 'metadata', nullif(m.metadata, '{}'),
     'source', nullif(m.source, ''), 'created_at', m.created_at, 'updated_at', m.updated_at,
     'before', (SELECT json_agg(json_build_object('memory', h.old_memory, 'until', h.changed_at) ORDER BY h.id)
                  FROM clude.memory_history h WHERE h.memory_id = m.id)))::text, m.user_id, m.created_at, m.id";
@@ -163,14 +165,16 @@ impl File {
         }
     }
 
+    /// The newest first. In the order in which they were begun, because a chat that somebody goes on with in
+    /// the meantime must not move.
     async fn chats(&self) -> Result<(), Stop> {
         let mut first = true;
         let mut last: Option<(Timestamp, Uuid)> = None;
         loop {
             let (at, id) = last.unzip();
-            let sql = "SELECT c.id, c.updated_at, json_build_object('title', c.title, 'created_at', c.created_at)::text
-                         FROM clude.chats c WHERE c.account_id = $1 AND ($2 IS NULL OR (c.updated_at, c.id) < ($2, $3))
-                        ORDER BY c.updated_at DESC, c.id DESC LIMIT 100";
+            let sql = "SELECT c.id, c.created_at, json_build_object('title', c.title, 'created_at', c.created_at)::text
+                         FROM clude.chats c WHERE c.account_id = $1 AND ($2 IS NULL OR (c.created_at, c.id) < ($2, $3))
+                        ORDER BY c.created_at DESC, c.id DESC LIMIT 100";
             let chats = self.db.rows(sql, params![self.account, at, id]).await?;
             for chat in &chats {
                 let head: String = chat.get(2);

@@ -39,16 +39,23 @@ use crate::{
     config::Config,
     db::Db,
     error::{ApiError, Result},
+    free::FreeDay,
     memory::{Engine, reader::Reader, vectors::Vectors},
     models,
     privy::Privy,
+    slots::Slots,
 };
+
+/// So many conversations are read at the same time in this program, and so many of one account.
+const LESSONS: (usize, usize) = (256, 32);
 
 /// Everything a request may need.
 pub struct App {
     pub config: Config,
     pub db: Db,
     pub accounts: Accounts,
+    pub free: FreeDay,
+    pub lessons: Slots,
     pub apps: Apps,
     pub engine: Arc<Engine>,
     /// Not without a key for Claude.
@@ -89,6 +96,8 @@ impl App {
             engine,
             privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
             accounts: Accounts { db: db.clone() },
+            free: FreeDay::new(db.clone(), config.free_usd_per_day),
+            lessons: Slots::new(LESSONS.0, LESSONS.1),
             apps: Apps::new(db.clone(), !config.site.starts_with("https://"))?,
             db,
             config,
@@ -110,7 +119,7 @@ fn claude(config: &Config) -> Result<Option<anthropic::Client>, String> {
 pub fn router(app: Shared) -> Router {
     let api = Router::new()
         .nest("/api/v1", v1::routes())
-        .nest("/api/app", app::routes())
+        .nest("/api/app", app::routes(app.clone()))
         .nest("/api/cortex", cortex::routes())
         .layer(from_fn_with_state(app.clone(), guard::per_address::<1_200>));
     // Behind one address of Claude or ChatGPT there are many people.

@@ -243,6 +243,79 @@ async fn only_calls_that_worked_count() {
 }
 
 #[tokio::test]
+async fn very_long_conversations_take_more_than_one() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let left = |answer: &Answer| answer.header("clude-monthly-remaining").to_owned();
+    assert_eq!(left(&world.api(&dev, "POST", "/memories", say("I live in Berlin")).await), "1999");
+    // An add pays for 800 millionths of a dollar on average. This one costs 4,000, and 20 were used before.
+    let mut long = Planned::changes(json!([]));
+    long.answer["usage"]["input_tokens"] = json!(39_900);
+    world.outside.plan(long);
+    assert_eq!(left(&world.api(&dev, "POST", "/memories", say("Once upon a time")).await), "1995");
+    // Short ones after it are free until that is made up for.
+    assert_eq!(left(&world.api(&dev, "POST", "/memories", say("I like tea")).await), "1994");
+    let usage = world.api(&dev, "GET", "/usage", None).await.ok();
+    assert_eq!(usage["adds"]["used"], 6);
+
+    // It never becomes more than all of them.
+    world.set(&dev, "adds_per_month = 8").await;
+    let mut long = Planned::changes(json!([]));
+    long.answer["usage"]["input_tokens"] = json!(90_000);
+    world.outside.plan(long);
+    assert_eq!(left(&world.api(&dev, "POST", "/memories", say("Once upon a time")).await), "0");
+    assert_eq!(world.api(&dev, "GET", "/usage", None).await.ok()["adds"], json!({ "used": 8, "limit": 8 }));
+    assert_eq!(world.api(&dev, "POST", "/memories", say("I like tea")).await.refused(402), "monthly_limit_reached");
+}
+
+#[tokio::test]
+async fn free_accounts_share_what_a_day_may_cost() {
+    let world = World::alone().await;
+    let (free, pays) = (world.customer().await, world.customer().await);
+    world.set(&pays, "plan = 'starter'").await;
+    let cost = async || {
+        let sql = "SELECT coalesce(sum(cost), 0)::bigint, count(*) FROM clude.free_days";
+        let row = world.app.db.one(sql, &[]).await.unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+    world.api(&pays, "POST", "/memories", say("I live in Berlin")).await.ok();
+    world.app(&pays, "POST", "/chats", json!({ "text": "Hello" })).await;
+    assert_eq!(cost().await, (0, 0), "whoever pays is not counted here");
+    world.api(&free, "POST", "/memories", say("I live in Berlin")).await.ok();
+    assert_eq!(cost().await, (20, 1));
+    world.app(&free, "POST", "/chats", json!({ "text": "Hello" })).await;
+    let sql = "SELECT (read_cost + chat_cost)::bigint FROM clude.usage WHERE account_id = $1";
+    let theirs: i64 = world.app.db.one(sql, clude::params![free.account]).await.unwrap().get(0);
+    assert!(theirs > 20);
+    assert_eq!(cost().await, (theirs, 1), "the chat and what is learned from it");
+}
+
+#[tokio::test]
+async fn free_accounts_wait_when_the_day_is_used_up() {
+    let world = World::with(|config| config.free_usd_per_day = 0.0).await;
+    let (free, pays) = (world.customer().await, world.customer().await);
+    world.set(&pays, "plan = 'starter'").await;
+    let refused = world.api(&free, "POST", "/memories", say("I live in Berlin")).await;
+    assert_eq!(refused.refused(429), "free_used_up");
+    let wait: i64 = refused.header("retry-after").parse().unwrap();
+    assert!((1..=86_400).contains(&wait), "{wait}");
+    assert_eq!(world.app(&free, "POST", "/memories/learn", json!({ "text": "I live in Berlin" })).await.refused(429), "free_used_up");
+    let chat = world.app(&free, "POST", "/chats", json!({ "text": "Hello" })).await;
+    assert_eq!(chat.refused(429), "free_used_up");
+    assert_eq!(world.app(&free, "GET", "/chats", None).await.ok()["results"], json!([]));
+    assert!(world.outside.seen("claude").is_empty() && world.outside.seen("chat").is_empty());
+    assert_eq!(world.api(&free, "GET", "/usage", None).await.ok()["adds"]["used"], 0, "given back");
+
+    // What costs next to nothing goes on, and so does everything for those who pay.
+    let kept = json!({ "user_id": "mia", "messages": "Lives in Berlin", "infer": false });
+    assert_eq!(events(&world.api(&free, "POST", "/memories", kept).await), ["ADD"]);
+    let found = world.api(&free, "POST", "/memories/search", json!({ "user_id": "mia", "query": "Berlin" })).await;
+    assert_eq!(texts(&found.ok()), ["Lives in Berlin"]);
+    assert_eq!(events(&world.api(&pays, "POST", "/memories", say("I live in Berlin")).await), ["ADD"]);
+    assert_eq!(world.app(&pays, "POST", "/chats", json!({ "text": "Hello" })).await.status, 200);
+}
+
+#[tokio::test]
 async fn refuses_what_it_does_not_understand() {
     let world = World::new().await;
     let dev = world.customer().await;
