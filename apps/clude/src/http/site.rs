@@ -221,9 +221,10 @@ pub async fn page(State(app): State<Shared>, uri: Uri, headers: HeaderMap) -> Re
     } else if file.policy.is_none() {
         response.header(CACHE_CONTROL, "public, max-age=3600")
     } else {
-        // Vercel keeps a copy near the visitors and throws it away with the next release.
-        response.header(CACHE_CONTROL, "public, max-age=0, must-revalidate").header(ON_VERCEL, "max-age=86400")
+        response.header(CACHE_CONTROL, "public, max-age=0, must-revalidate")
     };
+    // Vercel keeps a copy near the visitors and throws it away with the next release.
+    response = response.header(ON_VERCEL, "max-age=31536000");
     let known = headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok());
     if status == StatusCode::OK && known.is_some_and(|tags| tags.split(',').any(|tag| tag.trim().trim_start_matches("W/") == file.tag)) {
         return finished(response.status(StatusCode::NOT_MODIFIED).body(Body::empty()));

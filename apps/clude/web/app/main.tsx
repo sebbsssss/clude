@@ -12,6 +12,21 @@ import { me, start, welcome } from './state';
 import type { Start } from './types';
 import { Asked, Told } from './ui';
 
+const unreachable = signal(false);
+
+/** A part is missing. Most likely a new version has been put online, and the old parts are gone. */
+function gone(): void {
+  const before = Number(sessionStorage.getItem('clude:again'));
+  // Loading everything anew has just been tried, and it has not helped.
+  if (Date.now() - before < 30_000) {
+    start.value = null;
+    unreachable.value = true;
+    return;
+  }
+  sessionStorage.setItem('clude:again', String(Date.now()));
+  location.reload();
+}
+
 /** A page that is fetched when somebody goes there for the first time. */
 function later(load: () => Promise<ComponentType>): ComponentType {
   let Page: ComponentType | undefined;
@@ -24,8 +39,7 @@ function later(load: () => Promise<ComponentType>): ComponentType {
           Page = it;
           setReady(true);
         },
-        // A new version has been put online, and the old parts are gone.
-        () => location.reload(),
+        gone,
       );
     }, []);
     return Page ? <Page /> : <div class="page">{<Waiting />}</div>;
@@ -40,8 +54,6 @@ const PAGES: Record<string, [string, ComponentType]> = {
   '/app/developers': ['Developers', later(async () => (await import('./pages/developers')).DevelopersPage)],
   '/app/settings': ['Settings', later(async () => (await import('./pages/settings')).SettingsPage)],
 };
-
-const unreachable = signal(false);
 
 /** The page asks for this before the app has even arrived. */
 declare global {

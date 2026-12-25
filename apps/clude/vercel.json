@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "rust",
+  "regions": ["syd1"],
+  "functions": { "src/main.rs": { "maxDuration": 800 } },
+  "crons": [{ "path": "/internal/cron", "schedule": "*/5 * * * *" }]
+}

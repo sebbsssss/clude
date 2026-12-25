@@ -26,6 +26,7 @@ Developers use the same memory for the users of their own apps, through the API.
 | `migrations` | The database, including the rules for memories and allowances |
 | `web` | The pages and the app. Built into the program, so there is nothing else to deploy |
 | `tests` | The whole program against a real Postgres and stand-ins for the outside services |
+| `checks` | Checks for a server that is already running |
 
 Rules the code keeps:
 
@@ -47,14 +48,42 @@ DATABASE_URL=postgres://localhost/clude cargo run -- migrate
 DATABASE_URL=postgres://localhost/clude cargo run     # http://localhost:3000
 ```
 
-All settings are described in `src/config.rs`.
-
 To try it without any account elsewhere, start the stand-ins of the tests. They print the settings
 to use, and sign everybody in with the code 123456:
 
 ```bash
 cargo run --example stand-ins
 ```
+
+## Put it online
+
+It is one program without files of its own, so it runs wherever a program can run. `vercel.json` and
+`Dockerfile` are for the two usual ways. On Vercel, the root directory of the project is this folder.
+
+What is missing switches a part off, and the program says so when it starts. `src/config.rs` explains
+every setting. These are the ones a real server needs:
+
+| Setting | What for |
+|---|---|
+| `CLUDE_SITE` | The address people type, for example `https://clude.io` |
+| `DATABASE_URL` | Postgres. With Supabase, the address of the pooler in "transaction" mode |
+| `ANTHROPIC_API_KEY` | The chat, and learning from conversations |
+| `EMBEDDING_API_KEY` | Finding memories by meaning, through Voyage AI unless `EMBEDDING_PROVIDER` says otherwise |
+| `PRIVY_APP_ID`, `PRIVY_CLIENT_ID` | Signing in. The address of the site has to be allowed at Privy |
+| `PRIVY_APP_SECRET` | Deleting a login together with its account |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Paying |
+| `STRIPE_TAX` | `automatic`: Stripe works out the taxes. `managed`: Stripe also pays them |
+| `COMPANY`, `SUPPORT_EMAIL` | Who runs this and how to reach them, for the privacy page and the terms |
+| `CRON_SECRET` | Only on Vercel, which calls the clean-up from outside. At least 16 characters |
+
+In this order:
+
+1. `clude migrate` creates the tables. They live in a schema of their own, `clude`.
+2. `clude stripe-setup` creates the plans of `plans.json` at Stripe, the page where customers manage
+   them, and the address for Stripe's notices. It prints the secret for `STRIPE_WEBHOOK_SECRET` once.
+   Run it again after a change of the plans.
+3. Start the program, sign in, and create a key.
+4. `CLUDE_API_KEY=… node checks/docs.mjs https://…` tries everything the docs promise.
 
 ## Test it
 
@@ -63,4 +92,5 @@ pgvector installed. Never point them at a server that matters.
 
 ```bash
 TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432 cargo test
+cd web && npm run check
 ```

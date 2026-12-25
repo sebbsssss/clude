@@ -96,6 +96,7 @@ fn say_what_is_missing(config: &Config) {
             "STRIPE_WEBHOOK_SECRET",
             "a cancelled or changed plan is only noticed after a day",
         ),
+        (config.company.is_none(), "COMPANY", "the privacy page and the terms say that they are not finished"),
     ];
     for (_, name, effect) in parts.into_iter().filter(|(missing, ..)| *missing) {
         tracing::warn!("{name} is not set: {effect}");
