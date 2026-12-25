@@ -2249,8 +2249,6 @@ export async function getMemoryStats(): Promise<MemoryStats> {
       .from('memories')
       .select('id', { count: 'exact', head: true });
     countQuery = scopeToOwner(countQuery);
-    const { count: totalCount } = await countQuery;
-    stats.total = totalCount || 0;
 
     // Embedded count — also unfiltered by decay.
     let embeddedQuery = db
@@ -2258,14 +2256,12 @@ export async function getMemoryStats(): Promise<MemoryStats> {
       .select('id', { count: 'exact', head: true })
       .not('embedding', 'is', null);
     embeddedQuery = scopeToOwner(embeddedQuery);
-    const { count: embCount } = await embeddedQuery;
-    stats.embeddedCount = embCount || 0;
 
     // Per-type counts via head queries — one per type. Cheap (no row fetch),
     // and immune to the row-cap pagination bug that previously zeroed byType
     // for users whose memories paginated past Supabase REST's 1000-row default.
     const TYPES: MemoryType[] = ['episodic', 'semantic', 'procedural', 'self_model', 'introspective'];
-    await Promise.all(TYPES.map(async (type) => {
+    const countType = async (type: MemoryType) => {
       let q = db
         .from('memories')
         .select('id', { count: 'exact', head: true })
@@ -2273,15 +2269,20 @@ export async function getMemoryStats(): Promise<MemoryStats> {
       q = scopeToOwner(q);
       const { count } = await q;
       stats.byType[type] = count || 0;
-    }));
+    };
+
+    // Scope to the current owner (dream_logs.owner_wallet — migration 021); otherwise a
+    // brand-new owner sees the GLOBAL dream count (thousands of dreams on an empty store).
+    let dreamQuery = db.from('dream_logs').select('id', { count: 'exact', head: true });
+    dreamQuery = scopeToOwner(dreamQuery);
 
     // Fetch rows for aggregation (importance avg, decay avg, tags, concepts,
     // unique users). Order explicitly so pagination is deterministic; bound
     // to a sane upper limit since these are aggregations, not exhaustive.
     const PAGE_SIZE = 1000;
     const MAX_PAGES = 20;
-    let allMemories: any[] = [];
-    for (let page = 0; page < MAX_PAGES; page++) {
+    const MAX_PARALLEL_PAGES = 5;
+    const fetchPage = async (page: number): Promise<any[]> => {
       let pageQuery = db
         .from('memories')
         .select('importance, decay_factor, created_at, related_user, owner_wallet, tags, concepts')
@@ -2289,9 +2290,47 @@ export async function getMemoryStats(): Promise<MemoryStats> {
         .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
       pageQuery = scopeToOwner(pageQuery);
       const { data: pageData } = await pageQuery;
-      if (!pageData || pageData.length === 0) break;
-      allMemories = allMemories.concat(pageData);
-      if (pageData.length < PAGE_SIZE) break;
+      return pageData || [];
+    };
+
+    // None of these needs another one's answer, so they all go out together.
+    const [
+      { count: totalCount },
+      { count: embCount },
+      { count: dreamCount, error: dreamError },
+      firstPage,
+    ] = await Promise.all([
+      countQuery,
+      embeddedQuery,
+      dreamQuery,
+      fetchPage(0),
+      ...TYPES.map(countType),
+    ]);
+    stats.total = totalCount || 0;
+    stats.embeddedCount = embCount || 0;
+    if (dreamError) {
+      log.warn({ error: dreamError.message }, 'Failed to count dream logs');
+    }
+    stats.totalDreamSessions = dreamCount || 0;
+
+    // Further pages. The total only decides how many to request at once: reading
+    // ends at the first page that is short, empty or failed, so a missing or
+    // outdated total costs time (one page after another) but never rows.
+    const expectedPages = Math.min(MAX_PAGES, Math.ceil(stats.total / PAGE_SIZE));
+    let allMemories = firstPage;
+    let nextPage = 1;
+    let done = firstPage.length < PAGE_SIZE;
+    while (!done && nextPage < MAX_PAGES) {
+      const batchSize = Math.max(1, Math.min(MAX_PARALLEL_PAGES, expectedPages - nextPage));
+      const batch = await Promise.all(
+        Array.from({ length: batchSize }, (_, i) => fetchPage(nextPage + i)),
+      );
+      for (const rows of batch) {
+        allMemories = allMemories.concat(rows);
+        done = rows.length < PAGE_SIZE;
+        if (done) break;
+      }
+      nextPage += batchSize;
     }
 
     if (allMemories.length > 0) {
@@ -2340,17 +2379,6 @@ export async function getMemoryStats(): Promise<MemoryStats> {
       stats.oldestMemory = sorted[0] || null;
       stats.newestMemory = sorted[sorted.length - 1] || null;
     }
-
-    // Scope to the current owner (dream_logs.owner_wallet — migration 021); otherwise a
-    // brand-new owner sees the GLOBAL dream count (thousands of dreams on an empty store).
-    let dreamQuery = db.from('dream_logs').select('id', { count: 'exact', head: true });
-    dreamQuery = scopeToOwner(dreamQuery);
-    const { count, error: dreamError } = await dreamQuery;
-    if (dreamError) {
-      log.warn({ error: dreamError.message }, 'Failed to count dream logs');
-    }
-    stats.totalDreamSessions = count || 0;
-
   } catch (err) {
     log.error({ err }, 'Failed to get memory stats');
   }
