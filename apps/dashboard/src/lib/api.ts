@@ -169,21 +169,19 @@ class CludeAPI {
     consciousness: {
       selfModel: Memory[];
       recentDreams: any[];
-      stats: MemoryStats;
+      stats: MemoryStats | null;
     };
   }> {
     if (this.mode === 'cortex') {
-      const [selfModelResult, stats] = await Promise.all([
-        this.fetch<any>('/api/cortex/self-model'),
-        this.fetch<MemoryStats>('/api/cortex/stats'),
-      ]);
+      // No stats here: the Wiki, the only caller, asks getStats() for them itself.
+      const selfModelResult = await this.fetch<any>('/api/cortex/self-model');
       const selfMems = Array.isArray(selfModelResult) ? selfModelResult : (selfModelResult?.memories || []);
       return {
         memories: selfMems,
         consciousness: {
           selfModel: selfMems,
           recentDreams: [],
-          stats,
+          stats: null,
         },
       };
     }
