@@ -186,15 +186,29 @@ export function CcChat({
     [models, balanceUsdc, walletReady],
   );
 
-  // Load messages for the active conversation (new or selected).
+  // Load messages for the active conversation, unless whoever activated it has
+  // put its id in switchedRef and takes care of the messages itself.
   const switchedRef = useRef<string | null>(null);
+  // Counts what was put in the thread, so that a load which comes back late
+  // cannot overwrite the conversation that was opened after it.
+  const threadRef = useRef(0);
+  const openConversation = useCallback((id: string) => {
+    switchedRef.current = id;
+    const turn = ++threadRef.current;
+    selectConversation(id)
+      .then((messages) => {
+        if (threadRef.current === turn) loadMessages(messages);
+      })
+      .catch(() => {});
+  }, [selectConversation, loadMessages]);
+  const clearThread = useCallback(() => {
+    threadRef.current++;
+    loadMessages([]);
+  }, [loadMessages]);
   useEffect(() => {
     if (!activeId || switchedRef.current === activeId) return;
-    switchedRef.current = activeId;
-    selectConversation(activeId)
-      .then(loadMessages)
-      .catch(() => {});
-  }, [activeId, selectConversation, loadMessages]);
+    openConversation(activeId);
+  }, [activeId, openConversation]);
 
   // Pull the active Solana wallet for profile display. Best-effort; silent on fail.
   useEffect(() => {
@@ -284,6 +298,15 @@ export function CcChat({
     return total;
   }, [settled]);
 
+  // A new conversation starts with an empty thread and has nothing to load.
+  // Loading it anyway would replace the first question while it is answered.
+  const startConversation = useCallback(async (id: string) => {
+    switchedRef.current = id;
+    const createdId = await createConversation(model, id);
+    clearThread();
+    return createdId;
+  }, [createConversation, clearThread, model]);
+
   const handleSend = useCallback(
     async (text: string, attachments: AttachmentMeta[]) => {
       if (isStreaming || !model) return;
@@ -303,32 +326,34 @@ export function CcChat({
       }
       if (!activeId) {
         const idToUse = pendingConvId ?? crypto.randomUUID();
-        const promise = createConversation(model, idToUse);
+        const promise = startConversation(idToUse);
         await sendMessage(text, promise, model, attachments);
       } else {
         await sendMessage(text, activeId, model, attachments);
       }
     },
-    [activeId, pendingConvId, createConversation, sendMessage, model, models, balanceUsdc, walletReady, isStreaming],
+    [activeId, pendingConvId, startConversation, sendMessage, model, models, balanceUsdc, walletReady, isStreaming],
   );
 
   const handleNewChat = useCallback(async () => {
     if (!model) return;
-    switchedRef.current = null;
-    await createConversation(model);
-  }, [createConversation, model]);
+    await startConversation(crypto.randomUUID());
+  }, [startConversation, model]);
 
   const handleDeleteConversation = useCallback(async (id: string) => {
+    const shown = switchedRef.current;
     try {
       await deleteConversation(id);
-      if (id === activeId) {
+      // Leave the thread alone if another one was opened while this was deleted.
+      if (id === activeId && switchedRef.current === shown) {
         switchedRef.current = null;
+        clearThread();
         // No automatic new-chat — user can pick another thread or click + New
       }
     } catch (err) {
       console.error('Failed to delete conversation', err);
     }
-  }, [deleteConversation, activeId]);
+  }, [deleteConversation, clearThread, activeId]);
 
   const layout = isMobile ? 'sidebar-none' : 'sidebar-left';
   const showSidebar = !isMobile;
@@ -355,10 +380,7 @@ export function CcChat({
           walletAddress={walletAddress}
           threads={threads}
           onNewChat={handleNewChat}
-          onSelect={(id) => {
-            switchedRef.current = null;
-            selectConversation(id).then(loadMessages).catch(() => {});
-          }}
+          onSelect={openConversation}
           onLogout={() => auth.logout()}
           onDelete={handleDeleteConversation}
         />
