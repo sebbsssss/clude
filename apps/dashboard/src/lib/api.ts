@@ -9,6 +9,9 @@ import type {
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
 
+/** How long pages share one stats answer. Totals on screen can be this old. */
+const STATS_SHARED_MS = 30_000;
+
 type ApiMode = 'legacy' | 'cortex';
 type RefreshListener = () => void;
 
@@ -37,9 +40,17 @@ class CludeAPI {
   private walletAddress: string | null = null;
   private refreshListeners: Set<RefreshListener> = new Set();
   private authExpiredCallback: (() => void) | null = null;
+  /** The last cortex stats request, finished or still running, and the key and endpoint it was made with. */
+  private sharedStats: {
+    token: string | null;
+    endpoint: string;
+    askedAt: number;
+    answer: Promise<MemoryStats>;
+  } | null = null;
 
   setToken(token: string) {
     this.token = token;
+    this.sharedStats = null;
   }
 
   onAuthExpired(fn: (() => void) | null) {
@@ -48,10 +59,12 @@ class CludeAPI {
 
   setAgentEndpoint(endpoint: string) {
     this.agentEndpoint = endpoint;
+    this.sharedStats = null;
   }
 
   setMode(mode: ApiMode) {
     this.mode = mode;
+    this.sharedStats = null;
   }
 
   getMode(): ApiMode {
@@ -77,6 +90,7 @@ class CludeAPI {
 
   /** Signal all components to clear cached data and re-fetch. */
   emitRefresh() {
+    this.sharedStats = null;
     this.refreshListeners.forEach(fn => fn());
   }
 
@@ -142,9 +156,23 @@ class CludeAPI {
   // Memory Stats
   async getStats(): Promise<MemoryStats & { scoped_to?: string | null }> {
     if (this.mode === 'cortex') {
-      return this.fetch('/api/cortex/stats');
+      return this.getSharedStats();
     }
     return this.fetch(this.appendWallet('/api/memory-stats'));
+  }
+
+  /** Four pages show these numbers, so pages opened shortly after each other share one request. */
+  private getSharedStats(): Promise<MemoryStats> {
+    const { token, agentEndpoint: endpoint } = this;
+    const last = this.sharedStats;
+    if (last && last.token === token && last.endpoint === endpoint && Date.now() - last.askedAt < STATS_SHARED_MS) {
+      return last.answer;
+    }
+    const asked = { token, endpoint, askedAt: Date.now(), answer: this.fetch<MemoryStats>('/api/cortex/stats') };
+    this.sharedStats = asked;
+    // A failed request is not kept. The key may have changed by then, so drop this one only.
+    asked.answer.catch(() => { if (this.sharedStats === asked) this.sharedStats = null; });
+    return asked.answer;
   }
 
   // Recent Memories
@@ -639,6 +667,7 @@ class CludeAPI {
       if (result.error === 'auth_expired') throw new AuthExpiredError();
       throw new Error(`Upload failed (HTTP ${result.status})`);
     }
+    this.sharedStats = null;
 
     return result.data.json();
   }
