@@ -8,21 +8,22 @@
 /* ---------- Webfonts ---------- */
 @font-face {
   font-family: "Funnel Sans";
-  src: url("../fonts/FunnelSans-Variable.ttf") format("truetype-variations");
+  src: url("../fonts/FunnelSans-Variable.woff2") format("woff2");
   font-weight: 300 800;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Funnel Sans";
-  src: url("../fonts/FunnelSans-Italic-Variable.ttf") format("truetype-variations");
+  src: url("../fonts/FunnelSans-Italic-Variable.woff2") format("woff2");
   font-weight: 300 800;
   font-style: italic;
   font-display: swap;
 }
+/* The width axis was removed to save bytes; only font-weight varies. */
 @font-face {
   font-family: "Inconsolata";
-  src: url("../fonts/Inconsolata-Variable.ttf") format("truetype-variations");
+  src: url("../fonts/Inconsolata-Variable.woff2") format("woff2");
   font-weight: 200 900;
   font-style: normal;
   font-display: swap;
