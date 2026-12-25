@@ -14,12 +14,8 @@ use crate::{
     apps::{READ, WRITE},
     error::{ApiError, Result},
     http::{Shared, calls, conversation::MAX_MEMORY, fields::Fields},
-    memory::{Applied, Event, How, Lesson, Memory, Message, Names, Search, Whose},
+    memory::{Applied, Event, How, Lesson, Memory, Message, Names, Search, Whose, instructions::FROM_AN_APP},
 };
-
-/// Added to what the model that finds the facts is told. An app writes about "the user".
-const NOTED_BY_AN_APP: &str = "The text was noted by an AI app the person uses, at the person's wish or because it matters \
-    to them. \"The user\", \"they\" or a name without another explanation means the person. Keep every lasting fact in it.";
 
 pub fn list() -> &'static Value {
     static LIST: LazyLock<Value> = LazyLock::new(|| {
@@ -166,7 +162,7 @@ async fn store(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value>
     fields.done()?;
     let caller = app.accounts.open(guest.account, Kind::Add).await?;
     let how = if app.engine.can_read() {
-        How::Read { day: calls::day_of(caller.opened_at), instructions: Some(NOTED_BY_AN_APP.into()) }
+        How::Read { day: calls::day_of(caller.opened_at), instructions: Some(FROM_AN_APP.into()) }
     } else {
         How::Keep { event_date: None }
     };

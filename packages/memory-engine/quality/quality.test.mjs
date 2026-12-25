@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CASES, GROUPS } from './cases.mjs';
+import { CASES, GROUPS } from '../../../apps/clude/checks/cases.mjs';
 import { grade, isRight } from './grade.mjs';
 
 const target = (n, testCase) => ({ id: `m${n}`, memory: testCase.known[n - 1][0], eventDate: null });

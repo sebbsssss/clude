@@ -6,7 +6,7 @@
  * MODEL picks another Claude model, TIMES asks everything more than once, ALL=1 prints every answer.
  */
 import { checkChanges, claudeFacts, DEFAULT_MODEL } from '../dist/index.js';
-import { CASES, DAY, GROUPS } from './cases.mjs';
+import { CASES, DAY, GROUPS } from '../../../apps/clude/checks/cases.mjs';
 import { grade, isRight } from './grade.mjs';
 
 const { ANTHROPIC_API_KEY: apiKey, MODEL: model = DEFAULT_MODEL, TIMES = '1', ALL } = process.env;

@@ -1,7 +1,7 @@
 // Long texts: they go to the server in pieces, and lists only show how they begin.
 
 /** Cuts between two lines where that is possible, otherwise between two sentences or two words. */
-export function pieces(text: string, most = 30_000): string[] {
+export function pieces(text: string, most: number): string[] {
   const all: string[] = [];
   let rest = text.trim();
   while (rest.length > most) {

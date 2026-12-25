@@ -85,6 +85,10 @@ In this order:
    Run it again after a change of the plans.
 3. Start the program, sign in, and create a key.
 4. `CLUDE_API_KEY=… node checks/docs.mjs https://…` tries everything the docs promise.
+5. `CLUDE_API_KEY=… node checks/memory.mjs https://…` plays a hundred invented conversations and
+   shows what the memory made of them. It uses the real model, so it costs about ten cents. Run it
+   again after every change of the words in `src/memory/instructions.rs` and after every change of
+   the model.
 
 ## Bring people over
 

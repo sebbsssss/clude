@@ -22,7 +22,7 @@ use uuid::Uuid;
 use self::store::{Overdue, Store};
 use crate::{
     error::{ApiError, Result},
-    memory::{Applied, Engine, Event as Change, How, Lesson, MemoryError, Message, Names, Role, text},
+    memory::{Applied, Engine, Event as Change, How, Lesson, MemoryError, Message, Names, Role, instructions::FROM_THE_CHAT, text},
     models::{self, Model, Spent},
 };
 
@@ -335,7 +335,7 @@ fn lesson(before: Option<&str>, question: &str, day: Date, since: Timestamp) -> 
     Lesson {
         names: Names::me(),
         conversation: before.into_iter().chain([Message::user(question)]).collect(),
-        how: How::Read { day, instructions: Some(rules::LEARNING.into()) },
+        how: How::Read { day, instructions: Some(FROM_THE_CHAT.into()) },
         metadata: json!({}),
         source: "chat".into(),
         since,

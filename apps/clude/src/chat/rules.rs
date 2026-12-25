@@ -44,11 +44,6 @@ pub fn own_instructions(text: &str) -> String {
     )
 }
 
-/// Added to what the memory is told when it reads along in the chat.
-pub const LEARNING: &str = "Only the last message is new. If there is a message of the assistant before it, that is only there so that you \
-                            understand what the person refers to. Take nothing from it that the person does not confirm. Texts, code or \
-                            lists the person pasted in to have something done with them are not about the person.";
-
 pub const TITLE: &str = "Write a title for a conversation that begins with the message below. At most six words, in the language of the \
                          message, without quotation marks and without a full stop. It names the subject, it does not answer the message. \
                          Answer with the title only.";

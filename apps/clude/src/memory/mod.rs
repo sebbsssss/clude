@@ -1,7 +1,7 @@
 //! What Clude knows about people: learns from conversations, finds, corrects and forgets.
 
 pub mod check;
-mod instructions;
+pub mod instructions;
 mod pieces;
 pub mod reader;
 mod store;

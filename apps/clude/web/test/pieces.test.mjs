@@ -5,13 +5,13 @@ import { load } from './load.mjs';
 const { beginning, pieces } = await load('app/pieces.ts');
 
 test('a short text stays whole', () => {
-  assert.deepEqual(pieces('  I like tea.\n'), ['I like tea.']);
-  assert.deepEqual(pieces(' \n '), []);
+  assert.deepEqual(pieces('  I like tea.\n', 100), ['I like tea.']);
+  assert.deepEqual(pieces(' \n ', 100), []);
 });
 
 test('a long list is cut between two lines, and nothing gets lost', () => {
   const lines = Array.from({ length: 4000 }, (_, n) => `Fact number ${n} about me. It has two sentences.`);
-  const parts = pieces(lines.join('\n'));
+  const parts = pieces(lines.join('\n'), 30_000);
   assert.ok(parts.length > 5);
   assert.ok(parts.every((it) => it.length <= 30_000 && it.startsWith('Fact number')));
   assert.equal(parts.join('\n'), lines.join('\n'));

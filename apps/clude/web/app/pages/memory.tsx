@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { call, said } from '../api';
+import { call, Problem, said } from '../api';
 import { Icon, Waiting } from '../icons';
 import { Card, counted, forgetWithRegret, from, keepNote, NoteForm } from '../notes';
 import { pieces } from '../pieces';
@@ -261,37 +261,47 @@ function Note({ note, change, back }: { note: Memory; change: (how: (it: Memory)
 
 const QUESTION = `Write down everything you know about me, from our conversations and from what you have saved about me. One fact per line, in plain sentences that begin with "I" or "My". Include my name, where I live, my work, the people and animals in my life, what I like and dislike, my health and food rules, my plans, what I am working on, and how I want to be answered. Add the date where you know it. Don't summarise, don't leave anything out, and write nothing else.`;
 
+/** So many characters are read at a time. One reading can only find so many facts. */
+const READ_AT_ONCE = 6_000;
+
 function Import({ onClose }: { onClose: (changed: boolean) => void }) {
   const [text, setText] = useState('');
   const [step, setStep] = useState<[number, number] | null>(null);
-  const [learned, setLearned] = useState<Change[] | null>(null);
+  const [learned, setLearned] = useState<Change[]>([]);
+  const [done, setDone] = useState(false);
   const [problem, setProblem] = useState('');
   const read = async () => {
-    const parts = pieces(text);
-    const all: Change[] = [];
+    const parts = pieces(text, READ_AT_ONCE);
+    const all = [...learned];
     setProblem('');
-    for (const [n, part] of parts.entries()) {
+    for (let n = 0; n < parts.length; n++) {
+      const part = parts[n]!;
       setStep([n + 1, parts.length]);
       try {
         const { results } = await call<{ results: Change[] }>('POST', '/memories/learn', { text: part });
         all.push(...results.filter((it) => it.event !== 'NONE'));
         counted(results.filter((it) => it.event === 'ADD').length);
       } catch (error) {
+        // Very short lines: too many facts even for this part.
+        if (error instanceof Problem && error.code === 'too_long' && part.length > 200) {
+          parts.splice(n--, 1, ...pieces(part, Math.ceil(part.length / 2)));
+          continue;
+        }
         // What has been read stays. The rest can be tried again.
         setText(parts.slice(n).join('\n'));
         setProblem(said(error));
         setStep(null);
-        if (all.length) setLearned(all);
+        setLearned(all);
         return;
       }
     }
     setStep(null);
-    setText('');
     setLearned(all);
+    setDone(true);
   };
   return (
-    <Dialog title="Bring over notes from another app" onClose={() => !step && onClose(!!learned?.length)}>
-      {!learned || problem ? (
+    <Dialog title="Bring over notes from another app" onClose={() => !step && onClose(!!learned.length)}>
+      {!done ? (
         <>
           <ol class="steps">
             <li>
@@ -308,11 +318,11 @@ function Import({ onClose }: { onClose: (changed: boolean) => void }) {
           </ol>
           {problem && (
             <p class="refused" role="alert">
-              {problem}. {learned && `${some(learned.length, 'note')} from the first part are kept already.`}
+              {problem}. {learned.length > 0 && `Already kept: ${some(learned.length, 'note')} from the part before.`}
             </p>
           )}
           <div class="buttons">
-            <button type="button" class="button quiet" disabled={!!step} onClick={() => onClose(!!learned?.length)}>
+            <button type="button" class="button quiet" disabled={!!step} onClick={() => onClose(!!learned.length)}>
               Cancel
             </button>
             <button type="button" class="button" disabled={!!step || !text.trim()} onClick={() => void read()}>

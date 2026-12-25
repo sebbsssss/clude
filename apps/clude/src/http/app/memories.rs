@@ -20,7 +20,7 @@ use crate::{
         conversation::MAX_MEMORY,
         fields::{Body, Fields, cursor},
     },
-    memory::{Applied, Before, How, Lesson, Memory, Message, Names, Search, Whose, check::clean_date},
+    memory::{Applied, Before, How, Lesson, Memory, Message, Names, Search, Whose, check::clean_date, instructions::FROM_A_PASTED_TEXT},
 };
 
 pub fn routes() -> Router<Shared> {
@@ -103,10 +103,7 @@ async fn learn(State(app): State<Shared>, session: Session, Body(body): Body) ->
     let text = Fields::needed("text", text, "must be a text of 1 to 32,000 characters")?;
     fields.done()?;
     let day = calls::day_of(Timestamp::now());
-    let instructions = "The person has pasted a text about themselves, for example what another assistant has noted \
-                        about them. Whoever the text calls \"the user\" or by name without saying otherwise is this person. \
-                        Keep every lasting fact in it.";
-    let how = How::Read { day, instructions: Some(instructions.into()) };
+    let how = How::Read { day, instructions: Some(FROM_A_PASTED_TEXT.into()) };
     Ok(Json(json!({ "results": teach(&app, &session, Names::me(), &text, how, "import").await? })))
 }
 
