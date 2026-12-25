@@ -387,7 +387,10 @@ export function chatRoutes(): Router {
       res.flushHeaders();
 
       const abortController = new AbortController();
-      req.on('close', () => abortController.abort());
+      // Listen on the response: the request already closes once its body is read.
+      res.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
       const llmTimeout = setTimeout(() => abortController.abort(), 30000); // 30s max
 
       // Try all models in parallel — first successful response wins
@@ -427,6 +430,8 @@ export function chatRoutes(): Router {
       try {
         winner = await Promise.any(attempts);
       } catch {
+        // The visitor left. Not signal.aborted: after the timeout above somebody still waits for the message.
+        if (res.destroyed) return;
         log.error('All guest chat models failed');
         res.write(`data: ${JSON.stringify({ error: 'All models are currently unavailable. Please try again later.' })}\n\n`);
         res.end();
