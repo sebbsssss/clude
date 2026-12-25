@@ -9,7 +9,7 @@ use axum::{
     extract::{Path, RawQuery, State},
     http::HeaderValue,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use jiff::Timestamp;
 use serde::Serialize;
@@ -25,7 +25,7 @@ use super::{
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result},
-    memory::{Before, Filter, How, Lesson, Memory, Search, Whose},
+    memory::{Before, Filter, Found, How, Lesson, Memory, Search, Whose},
 };
 
 pub fn routes() -> Router<Shared> {
@@ -34,6 +34,8 @@ pub fn routes() -> Router<Shared> {
         .route("/memories/search", post(search))
         .route("/memories/{id}", get(one).patch(change).delete(delete_one))
         .route("/memories/{id}/history", get(history))
+        .route("/passages", get(list_passages).delete(delete_passages))
+        .route("/passages/{id}", delete(delete_passage))
         .route("/users", get(users))
         .route("/usage", get(usage))
         .fallback(no_such_address)
@@ -81,15 +83,22 @@ async fn add(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Resul
     let lesson = Lesson {
         names: add.names,
         conversation: add.conversation,
-        how: if add.infer { How::Read { day, instructions: add.instructions } } else { How::Keep { event_date: None } },
+        how: if add.infer {
+            How::Read { day, instructions: add.instructions, passages: add.passages }
+        } else {
+            How::Keep { event_date: None }
+        },
         metadata: add.metadata.unwrap_or_else(|| json!({})),
         source: "api".into(),
         since: caller.opened_at,
         said: said.min(caller.opened_at),
     };
     let (caller, learned) = calls::learn(&app, caller, lesson).await;
-    let shown = learned.map(|calls::Learned { applied, left_out }| {
+    let shown = learned.map(|calls::Learned { applied, left_out, passages }| {
         let mut answer = json!({ "results": applied });
+        if add.passages {
+            answer["passages"] = passages.into();
+        }
         if left_out > 0 {
             answer["left_out"] = left_out.into();
         }
@@ -98,11 +107,19 @@ async fn add(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Resul
     Ok(Answer(caller, shown))
 }
 
+/// How many passages come along when nobody says how many.
+const PASSAGES: i32 = 5;
+
+/// A memory or a passage, and how well it fits the question.
 #[derive(Serialize)]
-struct Found {
+struct Scored<T> {
     #[serde(flatten)]
-    memory: Memory,
+    it: T,
     score: f64,
+}
+
+fn scored<T: Serialize>(found: Vec<(T, f64)>) -> Vec<Scored<T>> {
+    found.into_iter().map(|(it, score)| Scored { it, score: (score * 1e4).round() / 1e4 }).collect()
 }
 
 async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Result<Answer> {
@@ -111,6 +128,7 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     let names = fields.names()?;
     let filter = Filter { metadata: fields.wanted_metadata()?, ..Filter::default() };
     let limit = fields.limit(10)?;
+    let passages = fields.number("passages", 0, 20)?.unwrap_or(PASSAGES);
     let min_score = fields.take("min_score", "must be a number from 0 to 1", |v| v.as_f64().filter(|n| (0.0..=1.0).contains(n)))?;
     let query = Fields::needed("query", query, "must be a text of 1 to 2,000 characters")?;
     fields.done_for(&names)?;
@@ -118,10 +136,10 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     let mut caller = open(&app, key, Kind::Search).await?;
     let account = caller.account;
     let search = Search { names: &names, query: &query, filter, limit, min_score: min_score.unwrap_or(0.0) };
-    let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(account, search).await?) }).await;
-    let shown = found.map(|found| {
-        results(found.into_iter().map(|(memory, score)| Found { memory, score: (score * 1e4).round() / 1e4 }).collect::<Vec<_>>())
-    });
+    let work = async { Ok(app.engine.search(account, search, passages).await?) };
+    let shown = calls::counted(&app, &mut caller, Kind::Search, work)
+        .await
+        .map(|Found { memories, passages }| Json(json!({ "results": scored(memories), "passages": scored(passages) })).into_response());
     Ok(Answer(caller, shown))
 }
 
@@ -131,7 +149,7 @@ async fn list(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery
     let names = fields.names()?;
     let filter = Filter { metadata: fields.wanted_metadata()?, ..Filter::default() };
     let limit = fields.limit(50)?;
-    let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(created_at, id)| Before { created_at, id });
+    let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(at, id)| Before { at, id });
     fields.done_for(&names)?;
 
     let kind = if filter.looks_inside() { Kind::Search } else { Kind::Nothing };
@@ -204,6 +222,38 @@ async fn delete_one(State(app): State<Shared>, key: KeyHash, Path(id): Path<Stri
     Ok(Json(json!({ "deleted": 1 })).into_response())
 }
 
+// ── What was said itself ─────────────────────────────────────────────────────────────────────────
+
+async fn list_passages(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery) -> Result<Response> {
+    let mut fields = Fields::of_query(query.as_deref())?;
+    let names = fields.names()?;
+    let limit = fields.limit(50)?;
+    let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(at, id)| Before { at, id });
+    fields.done_for(&names)?;
+    let account = account_of(&app, key).await?;
+    let passages = app.engine.passages(account, &names, limit, before).await?;
+    let next = passages.last().filter(|_| passages.len() == limit as usize).map(|p| cursor((p.said_at, p.id)));
+    Ok(Json(json!({ "results": passages, "next_cursor": next })).into_response())
+}
+
+async fn delete_passages(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery) -> Result<Response> {
+    let mut fields = Fields::of_query(query.as_deref())?;
+    let names = fields.names()?;
+    fields.done_for(&names)?;
+    let account = account_of(&app, key).await?;
+    Ok(Json(json!({ "deleted": app.engine.delete_passages(account, &names).await? })).into_response())
+}
+
+async fn delete_passage(State(app): State<Shared>, key: KeyHash, Path(id): Path<String>) -> Result<Response> {
+    let gone = || ApiError::not_found("There is no such passage");
+    let id = id.parse().map_err(|_| gone())?;
+    let account = account_of(&app, key).await?;
+    if !app.engine.delete_passage(account, id).await? {
+        return Err(gone());
+    }
+    Ok(Json(json!({ "deleted": 1 })).into_response())
+}
+
 async fn users(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery) -> Result<Response> {
     let mut fields = Fields::of_query(query.as_deref())?;
     let limit = fields.limit(50)?;
@@ -224,6 +274,7 @@ async fn usage(State(app): State<Shared>, key: KeyHash) -> Result<Response> {
         "adds": used(s.adds),
         "searches": used(s.searches),
         "memories": { "stored": s.memories.0, "limit": s.memories.1 },
+        "passages": { "stored": s.passages, "limit": s.memories.1 },
         "period_start": s.period_start,
         "resets_at": s.resets_at,
     });

@@ -39,7 +39,7 @@ async fn learns_replaces_finds_and_forgets() {
     let id = change["id"].as_str().unwrap();
 
     let nothing = world.api(&dev, "POST", "/memories", say("Thanks, that was helpful!")).await.ok();
-    assert_eq!(nothing, json!({ "results": [] }));
+    assert_eq!(nothing, json!({ "results": [], "passages": 1 }));
 
     let find = async |query: &str, who: &str| {
         world.api(&dev, "POST", "/memories/search", json!({ "user_id": who, "query": query, "limit": 3 })).await.ok()
@@ -50,7 +50,7 @@ async fn learns_replaces_finds_and_forgets() {
     assert_eq!(city["results"][0]["agent_id"], Value::Null);
     assert!(city["results"][0]["score"].as_f64().unwrap() > 0.5);
     assert_eq!(texts(&find("What should I not cook?", "mia").await)[0], "Is allergic to peanuts");
-    assert_eq!(find("Where does this person live?", "ben").await, json!({ "results": [] }));
+    assert_eq!(find("Where does this person live?", "ben").await, json!({ "results": [], "passages": [] }));
 
     let history = world.api(&dev, "GET", &format!("/memories/{id}/history"), None).await.ok();
     let versions: Vec<_> =

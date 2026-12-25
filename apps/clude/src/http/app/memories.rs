@@ -78,7 +78,7 @@ async fn list(State(app): State<Shared>, session: Session, RawQuery(query): RawQ
     let mut fields = Fields::of_query(query.as_deref())?;
     let (names, _) = whose(&mut fields)?;
     let limit = fields.limit(50)?;
-    let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(created_at, id)| Before { created_at, id });
+    let before = fields.cursor::<(Timestamp, Uuid)>()?.map(|(at, id)| Before { at, id });
     fields.done()?;
     Ok(page(app.engine.list(session.account, &names, &Filter::default(), limit, before).await?, limit))
 }
@@ -91,8 +91,8 @@ async fn search(State(app): State<Shared>, session: Session, Body(body): Body) -
     fields.done()?;
     let mut caller = app.accounts.open(session.account, Kind::Search).await?;
     let search = Search { names: &names, query: &query, filter: Filter::default(), limit: 30, min_score: 0.0 };
-    let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(session.account, search).await?) }).await?;
-    Ok(Json(json!({ "results": found.into_iter().map(|(memory, _)| Shown::from(memory)).collect::<Vec<_>>() })))
+    let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(session.account, search, 0).await?) }).await?;
+    Ok(Json(json!({ "results": found.memories.into_iter().map(|(memory, _)| Shown::from(memory)).collect::<Vec<_>>() })))
 }
 
 /// Written by hand, so it is stored word for word.
@@ -117,8 +117,8 @@ async fn learn(State(app): State<Shared>, session: Session, Body(body): Body) ->
     let text = Fields::needed("text", text, "must be a text of 1 to 32,000 characters")?;
     fields.done()?;
     let day = calls::day_of(Timestamp::now());
-    let how = How::Read { day, instructions: Some(FROM_A_PASTED_TEXT.into()) };
-    let Learned { applied, left_out } = teach(&app, &session, Names::me(), &text, how, "import").await?;
+    let how = How::Read { day, instructions: Some(FROM_A_PASTED_TEXT.into()), passages: false };
+    let Learned { applied, left_out, .. } = teach(&app, &session, Names::me(), &text, how, "import").await?;
     Ok(Json(json!({ "results": applied, "left_out": left_out })))
 }
 

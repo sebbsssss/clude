@@ -1,7 +1,12 @@
 //! What Clude knows about people: learns from conversations, finds, corrects and forgets.
+//!
+//! There are two layers. Memories are short facts, always as they are now: somebody moves, and the old address
+//! is replaced. Passages are what was said itself, word for word, with its date: they answer what nobody
+//! thought worth noting.
 
 pub mod check;
 pub mod instructions;
+mod passages;
 mod pieces;
 pub mod reader;
 mod store;
@@ -19,8 +24,9 @@ use uuid::Uuid;
 pub use self::store::Before;
 use self::{
     check::Change,
+    passages::{Passages, passages},
     pieces::lookup_pieces,
-    reader::{Question, Reader},
+    reader::{Action, Question, Reader},
     store::Store,
     vectors::Vectors,
 };
@@ -154,6 +160,23 @@ pub struct Memory {
     pub updated_at: Timestamp,
 }
 
+/// Something that was said, word for word. Written out the way developers get to see it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Passage {
+    pub id: Uuid,
+    pub text: String,
+    pub user_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub app_id: Option<String>,
+    pub run_id: Option<String>,
+    pub metadata: Value,
+    /// From our own chat: the answer it ends with.
+    #[serde(skip)]
+    pub message: Option<Uuid>,
+    pub said_at: Timestamp,
+    pub created_at: Timestamp,
+}
+
 /// A fact already stored, as shown to the model that compares it with a new conversation.
 #[derive(Clone, Debug)]
 pub struct Known {
@@ -204,6 +227,8 @@ pub struct Report {
     pub applied: Vec<Applied>,
     /// So many new memories had no room in the storage of the plan.
     pub left_out: usize,
+    /// So many passages of the conversation are kept.
+    pub passages: usize,
     /// What the model used.
     pub spent: Spent,
 }
@@ -220,6 +245,7 @@ pub struct Version {
 pub struct Person {
     pub user_id: String,
     pub memories: i64,
+    pub passages: i64,
     pub last_added_at: Timestamp,
 }
 
@@ -245,6 +271,8 @@ pub enum How {
         day: Date,
         /// Extra rules.
         instructions: Option<String>,
+        /// Whether what was said is kept itself, too.
+        passages: bool,
     },
     /// Store every message word for word, with the day it is about if that is known.
     Keep { event_date: Option<Date> },
@@ -256,6 +284,13 @@ pub struct Search<'a> {
     pub filter: Filter,
     pub limit: i32,
     pub min_score: f64,
+}
+
+/// What fits a question, the best first, with a score from 0 to 1.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub memories: Vec<(Memory, f64)>,
+    pub passages: Vec<(Passage, f64)>,
 }
 
 /// Which memories are wanted. What is not given does not matter.
@@ -309,7 +344,8 @@ impl Engine {
         self.stored_vectors(&["Lives in Lisbon"]).await.map(drop)
     }
 
-    /// Store what is new, replace what is outdated, forget what was asked. `report` is filled on the way,
+    /// Store what is new, replace what is outdated, forget what was asked, and keep what was said if that is
+    /// wanted. `report` is filled on the way,
     /// so it also says what was done and used when the lesson fails in the end.
     ///
     /// Run it in a task of its own: when a caller hangs up, the work is finished all the same.
@@ -358,7 +394,40 @@ impl Engine {
         deadline: Instant,
         report: &mut Report,
     ) -> Result<(), MemoryError> {
-        let How::Read { day, instructions } = &lesson.how else { return Ok(()) };
+        let How::Read { passages: keep, .. } = lesson.how else { return Ok(()) };
+        // The vectors are made while the model is reading. So nobody waits for them.
+        let mut said = if keep { passages(&lesson.conversation, &[]) } else { Passages::default() };
+        let (private, vectors) =
+            tokio::join!(self.read(account, lesson, reader, turn, deadline, report), self.passage_vectors(&said.texts));
+        let private = private?;
+        if !keep || private.wish {
+            return Ok(());
+        }
+        let mut vectors = vectors?;
+        if !private.lines.is_empty() {
+            said = passages(&lesson.conversation, &private.lines);
+            vectors = self.passage_vectors(&said.texts).await?;
+        }
+        if !said.texts.is_empty() {
+            let taught = report.applied.iter().filter(|a| a.event != Event::Delete).map(|a| a.id).collect();
+            report.passages = self.store.keep_passages(account, lesson, None, said, vectors, taught, Some(turn)).await?;
+        }
+        Ok(())
+    }
+
+    /// Lets the model find out what the conversation changes, and changes it.
+    async fn read(
+        &self,
+        account: Uuid,
+        lesson: &Lesson,
+        reader: &Reader,
+        turn: i64,
+        deadline: Instant,
+        report: &mut Report,
+    ) -> Result<Private, MemoryError> {
+        let mut private = Private::default();
+        let How::Read { day, instructions, .. } = &lesson.how else { return Ok(private) };
+        let mut forgotten: Vec<String> = Vec::new();
         for round in 1.. {
             let (known, more) = self.what_is_known(account, lesson).await?;
             let question = Question {
@@ -373,10 +442,19 @@ impl Engine {
                 report.spent.add(reader.broken_off(&question));
                 return Err(MemoryError::Unavailable("The model that reads conversations did not answer in time"));
             };
-            let proposed = proposed?;
-            let mut changes = check::check(&proposed, &known)?;
+            let proposal = proposed?;
+            let mut changes = check::check(&proposal.changes, &known)?;
             if round > 1 {
                 changes.retain(|c| matches!(c, Change::Forget { .. }));
+            } else {
+                private.lines = proposal.secret_lines.iter().filter_map(|n| usize::try_from(*n).ok()?.checked_sub(1)).collect();
+                private.wish = proposal.changes.iter().any(|p| p.action == Action::Forget);
+            }
+            let mut topics = check::topics(&proposal.changes);
+            topics.retain(|topic| !forgotten.contains(topic));
+            if !topics.is_empty() {
+                self.forget_topics(account, &lesson.names, &topics).await?;
+                forgotten.append(&mut topics);
             }
             let forgets = changes.iter().any(|c| matches!(c, Change::Forget { .. }));
             self.write(account, lesson, Some(turn), &changes, &known, report).await?;
@@ -391,7 +469,16 @@ impl Engine {
                 ));
             }
         }
-        Ok(())
+        Ok(private)
+    }
+
+    /// Deletes what was said about this. The memories about it are deleted one by one, see `write`.
+    async fn forget_topics(&self, account: Uuid, names: &Names, topics: &[String]) -> Result<(), MemoryError> {
+        let vectors = match &self.vectors {
+            Some(vectors) => vectors.of_questions(&topics.iter().map(String::as_str).collect::<Vec<_>>()).await?,
+            None => Vec::new(),
+        };
+        self.store.forget_topics(account, names, topics, vectors).await
     }
 
     async fn write(
@@ -452,7 +539,7 @@ impl Engine {
         let newest = limited(self.store.known(account, &lesson.names, KNOWN_MAX, Vec::new()).await?);
         let Some(vectors) = self.vectors.as_ref().filter(|_| newest.1) else { return Ok(newest) };
         let pieces = lookup_pieces(&lesson.conversation);
-        let near = vectors.of_stored(&pieces.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+        let near = vectors.of_passages(&pieces.iter().map(String::as_str).collect::<Vec<_>>()).await?;
         Ok(limited(self.store.known(account, &lesson.names, KNOWN_MAX, near).await?))
     }
 
@@ -483,13 +570,28 @@ impl Engine {
         }
     }
 
-    /// The memories that best answer a question, with a score from 0 to 1.
-    pub async fn search(&self, account: Uuid, search: Search<'_>) -> Result<Vec<(Memory, f64)>, MemoryError> {
+    async fn passage_vectors(&self, texts: &[String]) -> Result<Vec<f32>, MemoryError> {
+        match &self.vectors {
+            Some(vectors) => vectors.of_passages(&texts.iter().map(String::as_str).collect::<Vec<_>>()).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// What best answers a question: memories, and so many passages.
+    pub async fn search(&self, account: Uuid, search: Search<'_>, passages: i32) -> Result<Found, MemoryError> {
         let vector = match &self.vectors {
             Some(vectors) => Some(vectors.of_question(search.query).await?),
             None => None,
         };
-        self.store.search(account, &search, vector).await
+        let memories = self.store.search(account, &search, vector.clone());
+        let passages = async {
+            if passages == 0 {
+                return Ok(Vec::new());
+            }
+            self.store.search_passages(account, &search, passages, Vec::new(), vector.clone()).await
+        };
+        let (memories, passages) = tokio::try_join!(memories, passages)?;
+        Ok(Found { memories, passages })
     }
 
     /// What to keep in mind while answering the account holder: what is closest to the question, then the
@@ -608,6 +710,21 @@ impl Engine {
         self.store.restore(account, deleted, None, true).await
     }
 
+    /// What was said last comes first.
+    pub async fn passages(&self, account: Uuid, names: &Names, limit: i32, before: Option<Before>) -> Result<Vec<Passage>, MemoryError> {
+        self.store.list_passages(account, names, limit, before).await
+    }
+
+    /// false when there is no such passage.
+    pub async fn delete_passage(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
+        Ok(self.store.delete_passages(account, Some(id), &Names::default()).await? > 0)
+    }
+
+    /// All of one person, as with `wipe`. What was learned from them stays.
+    pub async fn delete_passages(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
+        self.store.delete_passages(account, None, names).await
+    }
+
     /// Delete everything about one person (or one agent, app or run without a person). A lesson that
     /// began earlier does not bring any of it back, see `wipes` in the database.
     pub async fn wipe(&self, account: Uuid, names: &Names) -> Result<i32, MemoryError> {
@@ -617,6 +734,16 @@ impl Engine {
     pub async fn people(&self, account: Uuid, after: &str, limit: i32) -> Result<Vec<Person>, MemoryError> {
         self.store.people(account, after, limit).await
     }
+}
+
+/// What must not be kept of a conversation, as the model has noticed.
+#[derive(Default)]
+struct Private {
+    /// The places of the messages with a password or the like.
+    lines: Vec<usize>,
+    /// The person has asked to have something forgotten. Then nothing is, because nobody can say for sure
+    /// what else in the conversation has to do with it.
+    wish: bool,
 }
 
 /// As many as fit into one question to the model. Long texts would make every add expensive.

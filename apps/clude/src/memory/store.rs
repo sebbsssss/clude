@@ -8,7 +8,9 @@ use serde_json::Value;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::{Applied, Event, Filter, Known, ME, Memory, MemoryError, Names, Person, Search, Version, Whose};
+use super::{
+    Applied, Event, Filter, Known, Lesson, ME, Memory, MemoryError, Names, Passage, Person, Search, Version, Whose, passages::Passages,
+};
 use crate::{
     db::{Db, DbError},
     params,
@@ -18,10 +20,11 @@ pub struct Store {
     pub db: Db,
 }
 
-/// A page of memories begins after this one.
+/// A page begins after this memory, or this passage.
 #[derive(Clone, Copy)]
 pub struct Before {
-    pub created_at: Timestamp,
+    /// When the memory was stored, or the passage was said.
+    pub at: Timestamp,
     pub id: Uuid,
 }
 
@@ -173,7 +176,7 @@ impl Store {
                     filter.about_me,
                     filter.since,
                     limit,
-                    before.map(|b| b.created_at),
+                    before.map(|b| b.at),
                     before.map(|b| b.id)
                 ],
             )
@@ -266,19 +269,159 @@ impl Store {
         Ok(row.get(0))
     }
 
-    /// The people a developer has stored memories about, by id, after the one given.
+    /// The people a developer has stored something about, by id, after the one given.
     pub async fn people(&self, account: Uuid, after: &str, limit: i32) -> Result<Vec<Person>, MemoryError> {
         let rows = self
             .db
             .look_through(
                 account,
-                "SELECT user_id, count(*), max(created_at) FROM clude.memories
-                  WHERE account_id = $1 AND user_id > $2 AND user_id <> $4
-                  GROUP BY user_id ORDER BY user_id LIMIT $3::int",
+                "SELECT user_id, sum(memories)::bigint, sum(passages)::bigint, max(at) FROM (
+                   (SELECT user_id, count(*) AS memories, 0 AS passages, max(created_at) AS at FROM clude.memories
+                     WHERE account_id = $1 AND user_id > $2 AND user_id <> $4 GROUP BY user_id ORDER BY user_id LIMIT $3::int)
+                    UNION ALL
+                   (SELECT user_id, 0, count(*), max(created_at) FROM clude.passages
+                     WHERE account_id = $1 AND user_id > $2 AND user_id <> $4 GROUP BY user_id ORDER BY user_id LIMIT $3::int)
+                 ) both_layers GROUP BY user_id ORDER BY user_id LIMIT $3::int",
                 params![account, after, limit, ME],
             )
             .await?;
-        Ok(rows.iter().map(|row| Person { user_id: row.get(0), memories: row.get(1), last_added_at: row.get(2) }).collect())
+        let person = |row: &Row| Person { user_id: row.get(0), memories: row.get(1), passages: row.get(2), last_added_at: row.get(3) };
+        Ok(rows.iter().map(person).collect())
+    }
+
+    // ── Passages ─────────────────────────────────────────────────────────────────────────────────
+
+    /// `taught` are the memories that were learned from the same conversation, `message` is the answer of our
+    /// own chat it ends with. Returns how many of them are kept now.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn keep_passages(
+        &self,
+        account: Uuid,
+        lesson: &Lesson,
+        message: Option<Uuid>,
+        said: Passages,
+        vectors: Vec<f32>,
+        taught: Vec<Uuid>,
+        turn: Option<i64>,
+    ) -> Result<usize, MemoryError> {
+        let names = &lesson.names;
+        let Passages { texts, outgrown } = said;
+        let row = self
+            .db
+            .one(
+                "SELECT clude.keep_passages($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                params![
+                    account,
+                    names.user,
+                    names.agent,
+                    names.app,
+                    names.run,
+                    message,
+                    texts,
+                    vectors,
+                    outgrown,
+                    lesson.metadata,
+                    taught,
+                    lesson.since,
+                    lesson.said,
+                    turn
+                ],
+            )
+            .await?;
+        Ok(usize::try_from(row.get::<_, i32>(0)).unwrap_or_default())
+    }
+
+    /// `without`: not what these answers of our own chat are about.
+    pub async fn search_passages(
+        &self,
+        account: Uuid,
+        search: &Search<'_>,
+        limit: i32,
+        without: Vec<Uuid>,
+        vector: Option<Vec<f32>>,
+    ) -> Result<Vec<(Passage, f64)>, MemoryError> {
+        let Search { names, query, filter, min_score, .. } = search;
+        let rows = self
+            .db
+            .look_through(
+                account,
+                "SELECT id, passage, user_id, agent_id, app_id, run_id, metadata, message_id, said_at, created_at, score
+                   FROM clude.search_passages($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                params![
+                    account,
+                    names.user,
+                    names.agent,
+                    names.app,
+                    names.run,
+                    filter.metadata,
+                    without,
+                    *query,
+                    vector,
+                    limit,
+                    *min_score
+                ],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| (passage(row), row.get(10))).collect())
+    }
+
+    pub async fn list_passages(
+        &self,
+        account: Uuid,
+        names: &Names,
+        limit: i32,
+        before: Option<Before>,
+    ) -> Result<Vec<Passage>, MemoryError> {
+        let (at, id) = before.map(|b| (b.at, b.id)).unzip();
+        let rows = self
+            .db
+            .look_through(
+                account,
+                "SELECT id, passage, user_id, agent_id, app_id, run_id, metadata, message_id, said_at, created_at
+                   FROM clude.list_passages($1, $2, $3, $4, $5, $6, $7, $8)",
+                params![account, names.user, names.agent, names.app, names.run, limit, at, id],
+            )
+            .await?;
+        Ok(rows.iter().map(passage).collect())
+    }
+
+    /// One, or all under these names. Returns how many went.
+    pub async fn delete_passages(&self, account: Uuid, id: Option<Uuid>, names: &Names) -> Result<i32, MemoryError> {
+        let row = self
+            .db
+            .one(
+                "SELECT clude.delete_passages($1, $2, $3, $4, $5, $6)",
+                params![account, id, names.user, names.agent, names.app, names.run],
+            )
+            .await?;
+        Ok(row.get(0))
+    }
+
+    /// Deletes what was said about these topics. `vectors` are those of questions, all in one row.
+    pub async fn forget_topics(&self, account: Uuid, names: &Names, topics: &[String], vectors: Vec<f32>) -> Result<(), MemoryError> {
+        self.db
+            .one(
+                "SELECT clude.forget_topics($1, $2, $3, $4, $5, $6, $7)",
+                params![account, names.user, names.agent, names.app, names.run, topics.to_vec(), vectors],
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+fn passage(row: &Row) -> Passage {
+    let name = |i: usize| Some(row.get::<_, String>(i)).filter(|n| !n.is_empty());
+    Passage {
+        id: row.get(0),
+        text: row.get(1),
+        user_id: name(2),
+        agent_id: name(3),
+        app_id: name(4),
+        run_id: name(5),
+        metadata: row.get(6),
+        message: row.get(7),
+        said_at: row.get(8),
+        created_at: row.get(9),
     }
 }
 

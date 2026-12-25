@@ -26,6 +26,8 @@ pub struct Add {
     pub conversation: Vec<Message>,
     pub metadata: Option<Value>,
     pub infer: bool,
+    /// Whether the conversation is kept itself, next to what is learned from it.
+    pub passages: bool,
     pub instructions: Option<String>,
     /// The day of the conversation where it took place, and the moment, see `when`.
     pub when: Option<(Date, Timestamp)>,
@@ -37,6 +39,7 @@ pub fn read_add(body: Value) -> Result<Add> {
     let names = fields.names()?;
     let metadata = fields.metadata()?;
     let infer = fields.flag("infer")?.unwrap_or(true);
+    let passages = fields.flag("passages")?;
     let instructions = fields.text("instructions", 1_500)?;
     let when = fields.take("timestamp", TIMESTAMP_RULE, when)?;
     let conversation = read_messages(&messages)?;
@@ -52,7 +55,12 @@ pub fn read_add(body: Value) -> Result<Add> {
     if !infer && conversation.iter().any(|m| text::length(&m.content) > MAX_MEMORY) {
         return Err(ApiError::refused("With \"infer\": false every message becomes a memory, and a memory can have 8,000 characters"));
     }
-    Ok(Add { names, conversation, metadata, infer, instructions, when })
+    if !infer && passages == Some(true) {
+        return Err(ApiError::refused(
+            "With \"infer\": false every message is stored word for word already, so there are no passages to keep",
+        ));
+    }
+    Ok(Add { names, conversation, metadata, infer, passages: passages.unwrap_or(infer), instructions, when })
 }
 
 /// A text, or a list of messages with `role` and `content`. Their extra fields are allowed and not used.
@@ -231,6 +239,7 @@ mod tests {
         let long = "x".repeat(8_001);
         assert_eq!(read(json!({ "user_id": "mia", "messages": long })).conversation.len(), 1);
         assert!(problem(json!({ "user_id": "mia", "messages": long, "infer": false })).contains("8,000"));
+        assert!(problem(json!({ "user_id": "mia", "messages": "Hi", "infer": false, "passages": true })).contains("no passages"));
         assert!(problem(json!({ "user_id": "mia", "messages": "x".repeat(32_001) })).contains("32,000"));
     }
 

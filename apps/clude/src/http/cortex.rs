@@ -179,8 +179,8 @@ async fn find(app: &Shared, key: KeyHash, wanted: Wanted, limit: usize) -> Resul
             let newest = app.engine.list(account, &me, &filter, limit, None).await?;
             return Ok(newest.into_iter().map(|memory| (memory, None)).collect());
         };
-        let found = app.engine.search(account, Search { names: &me, query, filter, limit, min_score: 0.0 }).await?;
-        Ok(found.into_iter().map(|(memory, score)| (memory, Some(score))).collect())
+        let found = app.engine.search(account, Search { names: &me, query, filter, limit, min_score: 0.0 }, 0).await?;
+        Ok(found.memories.into_iter().map(|(memory, score)| (memory, Some(score))).collect())
     };
     calls::counted(app, &mut caller, kind, work).await
 }

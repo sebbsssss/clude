@@ -78,7 +78,9 @@ async fn everything_can_be_taken_along() {
     let who = world.customer().await;
     world.app(&who, "PUT", "/instructions", json!({ "instructions": "Say \"hello\" first" })).await;
     let empty = world.app(&who, "GET", "/export", None).await.ok();
-    assert_eq!((&empty["memories"], &empty["memories_of_your_users"], &empty["chats"]), (&json!([]), &json!([]), &json!([])));
+    for list in ["memories", "memories_of_your_users", "passages_of_your_users", "chats"] {
+        assert_eq!(empty[list], json!([]), "{list}");
+    }
     assert_eq!(empty["account"], json!({ "signed_in_as": "test", "plan": "free", "instructions": "Say \"hello\" first" }));
 
     // More than fits on a page, for three people, one of them alone with more than a page.
@@ -106,6 +108,14 @@ async fn everything_can_be_taken_along() {
         )
         .await;
     world.sql(&who, "INSERT INTO clude.memories (account_id, user_id, run_id, memory) VALUES ($1, ' me', 'ben', 'Likes chess')").await;
+    world
+        .sql(
+            &who,
+            "INSERT INTO clude.passages (account_id, user_id, passage, said_at)
+             SELECT $1, CASE WHEN n <= 600 THEN 'ana' WHEN n <= 1200 THEN 'ben' ELSE ' me' END, 'Passage ' || n,
+                    now() - make_interval(secs => n % 7) FROM generate_series(1, 1201) n",
+        )
+        .await;
     let answer = world.app(&who, "GET", "/export", None).await;
     assert!(answer.header("content-disposition").starts_with("attachment; filename=\"clude-20"));
     assert_eq!(answer.header("cache-control"), "no-store");
@@ -124,6 +134,12 @@ async fn everything_can_be_taken_along() {
     numbers.sort_unstable();
     assert_eq!(numbers, (1..=1400).collect::<Vec<_>>(), "each exactly once");
     assert_eq!(theirs.iter().filter(|it| it["user_id"] == "ana").count(), 700);
+
+    let said = all["passages_of_your_users"].as_array().unwrap();
+    let mut numbers: Vec<i64> = said.iter().map(|it| it["text"].as_str().unwrap()[8..].parse().unwrap()).collect();
+    numbers.sort_unstable();
+    assert_eq!(numbers, (1..=1200).collect::<Vec<_>>(), "each exactly once, and not our own");
+    assert!(said[0]["user_id"] == "ana" && said[0]["said_at"].is_string() && said[0].get("agent_id").is_none());
 
     let chats = all["chats"].as_array().unwrap();
     assert_eq!(chats.len(), 3);

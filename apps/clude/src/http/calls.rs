@@ -38,6 +38,8 @@ pub struct Learned {
     pub applied: Vec<Applied>,
     /// So many new memories had no room. What was corrected or forgotten is done all the same.
     pub left_out: usize,
+    /// So many passages of the conversation are kept.
+    pub passages: usize,
 }
 
 /// Learn from a conversation. The work goes on when the caller hangs up, because it is paid for already.
@@ -62,7 +64,7 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
             }
             let mut report = Report::default();
             let learned = app.engine.learn(account, &lesson, &mut report).await;
-            let Report { applied, left_out, spent } = report;
+            let Report { applied, left_out, passages, spent } = report;
             let read = spent != Spent::default();
             if read {
                 match app.accounts.count_reading(&began, spent).await {
@@ -72,7 +74,7 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
             }
             match learned {
                 Ok(()) if applied.is_empty() && left_out > 0 => Err(if read { storage_full().counted() } else { storage_full() }),
-                Ok(()) => Ok(Learned { applied, left_out }),
+                Ok(()) => Ok(Learned { applied, left_out, passages }),
                 Err(error) if applied.is_empty() => Err(error.into()),
                 Err(error) => Err(ApiError::from(error).after(&applied)),
             }

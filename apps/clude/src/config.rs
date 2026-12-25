@@ -59,6 +59,9 @@ pub struct Embedding {
     pub model: String,
     /// `EMBEDDING_QUERY_MODEL`: a faster one for questions, if it shares its numbers with the other.
     pub query_model: String,
+    /// `EMBEDDING_PASSAGE_MODEL`: a cheaper one for what was said itself, which is long. It has to share its
+    /// numbers with the others, too.
+    pub passage_model: String,
     /// `EMBEDDING_URL`
     pub url: String,
 }
@@ -203,6 +206,9 @@ fn embedding() -> Result<Option<Embedding>, ConfigError> {
         provider,
         key,
         query_model: text("EMBEDDING_QUERY_MODEL").unwrap_or_else(|| model.clone()),
+        // All of this family speak the same language, so the smallest is good enough for the long texts.
+        passage_model: text("EMBEDDING_PASSAGE_MODEL")
+            .unwrap_or_else(|| if model.starts_with("voyage-4") { "voyage-4-lite".into() } else { model.clone() }),
         model,
         url: address("EMBEDDING_URL").unwrap_or_else(|| url.into()),
     }))

@@ -9,6 +9,7 @@ mod chat;
 mod connect;
 mod from_before;
 mod leaving;
+mod passages;
 mod plans;
 mod site;
 mod stand_ins;

@@ -26,6 +26,7 @@ pub struct Vectors {
 #[derive(Clone, Copy)]
 enum Kind {
     Stored,
+    Passage,
     Question,
 }
 
@@ -59,8 +60,17 @@ impl Vectors {
         self.ask(texts, Kind::Stored).await
     }
 
+    /// The same for long texts, with a cheaper model. They can be compared with those above.
+    pub async fn of_passages(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
+        self.ask(texts, Kind::Passage).await
+    }
+
     pub async fn of_question(&self, text: &str) -> Result<Vec<f32>, MemoryError> {
-        self.ask(&[text], Kind::Question).await
+        self.of_questions(&[text]).await
+    }
+
+    pub async fn of_questions(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
+        self.ask(texts, Kind::Question).await
     }
 
     async fn ask(&self, texts: &[&str], kind: Kind) -> Result<Vec<f32>, MemoryError> {
@@ -70,6 +80,7 @@ impl Vectors {
         let texts: Vec<&str> = texts.iter().map(|t| super::text::cut(t, MAX_LENGTH)).collect();
         let model = match kind {
             Kind::Stored => &self.settings.model,
+            Kind::Passage => &self.settings.passage_model,
             Kind::Question => &self.settings.query_model,
         };
         let mut body = json!({ "model": model, "input": texts, "encoding_format": "base64" });
@@ -77,7 +88,7 @@ impl Vectors {
             Provider::Voyage => {
                 body["output_dimension"] = SIZE.into();
                 body["input_type"] = match kind {
-                    Kind::Stored => "document",
+                    Kind::Stored | Kind::Passage => "document",
                     Kind::Question => "query",
                 }
                 .into();

@@ -1,12 +1,14 @@
 -- 0001: everything Clude stores.
 --
--- Clude keeps short facts ("memories") about people. An account is somebody who signed in. Their own
--- memory is shared by the chat and all apps they connect. A developer's account also holds memories
--- about the people who use the developer's app, each under the id the developer gave them.
+-- Clude keeps short facts ("memories") about people, and next to them passages of the conversations
+-- these come from. An account is somebody who signed in. Their own memory is shared by the chat and all
+-- apps they connect. A developer's account also holds memories about the people who use the developer's
+-- app, each under the id the developer gave them.
 --
---   * Memories are returned only when the person is named. There is no way to ask for "everyone's",
---     so one end user can never see another's.
---   * They stay until somebody deletes them. Deleting removes the text and its history for good.
+--   * Memories and passages are returned only when the person is named. There is no way to ask for
+--     "everyone's", so one end user can never see another's.
+--   * Memories stay until somebody deletes them. Deleting removes the text and its history for good, and
+--     the passages that say the same.
 --
 -- All of this lives in its own schema, which only the server's database user may enter. The rules
 -- for memories and allowances are in the functions below, so a filter that is forgotten in the
@@ -30,6 +32,8 @@ CREATE TABLE accounts (
   -- What the chat may cost us in a month, in millionths of a dollar.
   chat_budget            bigint NOT NULL CHECK (chat_budget >= 0),
   memories_stored        integer NOT NULL DEFAULT 0,
+  -- Kept by `count_passages`. There is room for as many as for memories.
+  passages_stored        integer NOT NULL DEFAULT 0,
   -- The monthly allowance starts again on this day of each month.
   usage_anchor           timestamptz NOT NULL DEFAULT now(),
   stripe_customer_id     text UNIQUE,
@@ -180,7 +184,8 @@ CREATE TABLE wipes (
   agent_id   text NOT NULL,
   app_id     text NOT NULL,
   run_id     text NOT NULL,
-  -- The fingerprint of the one memory that was deleted, or empty: everything under these names.
+  -- The fingerprint of the one memory that was deleted, or empty: everything under these names. 'wish':
+  -- the person has asked to have something forgotten, 'passages': only these were deleted.
   memory     text NOT NULL DEFAULT '',
   -- The fingerprint of all that `delete_memory` has returned, so that exactly this can be restored.
   whole      text,
@@ -223,6 +228,9 @@ CREATE TABLE messages (
   -- How learning from the question before went. later: not yet, it is tried again. full: there was no
   -- room for all of it. failed: it was given up.
   lesson        text NOT NULL DEFAULT 'done' CHECK (lesson IN ('done', 'later', 'full', 'failed')),
+  -- The question holds a password or the like, or the wish to have something forgotten. Then no passages
+  -- are made of it.
+  private       boolean NOT NULL DEFAULT false,
   model         text NOT NULL DEFAULT '',
   -- Millionths of a dollar.
   cost          bigint NOT NULL DEFAULT 0,
@@ -231,6 +239,41 @@ CREATE TABLE messages (
 );
 CREATE INDEX messages_writing ON messages (chat_id) WHERE state = 'writing';
 CREATE INDEX messages_with_notes ON messages (chat_id) WHERE recalled <> '[]' OR learned <> '[]';
+
+-- What was said itself, word for word, in passages of about 1,200 characters (src/memory/passages.rs). A
+-- memory is one short sentence. Here is the rest: what the assistant had suggested, a name mentioned in
+-- passing, the exact day. Nothing that somebody asked to have forgotten, and no lines with passwords and
+-- the like, as far as the model that reads the conversation notices them.
+CREATE TABLE passages (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  -- As in `memories`.
+  user_id    text NOT NULL DEFAULT '',
+  agent_id   text NOT NULL DEFAULT '',
+  app_id     text NOT NULL DEFAULT '',
+  run_id     text NOT NULL DEFAULT '',
+  -- From our own chat: the answer it ends with. Goes when that goes.
+  message_id uuid REFERENCES messages(id) ON DELETE CASCADE,
+  passage    text NOT NULL CHECK (char_length(passage) BETWEEN 1 AND 8000),
+  metadata   jsonb NOT NULL DEFAULT '{}',
+  -- When it was said, the first time.
+  said_at    timestamptz NOT NULL,
+  -- The memories that were learned from the same conversation. When one of them is deleted, this goes too.
+  taught     uuid[] NOT NULL DEFAULT '{}',
+  embedding  halfvec(1024),
+  words      tsvector GENERATED ALWAYS AS (to_tsvector('simple', passage)) STORED,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (user_id <> '' OR agent_id <> '' OR app_id <> '' OR run_id <> '')
+) WITH (toast_tuple_target = 4080);
+-- Every search reads the numbers and words of all passages of a person, so these stay in the row. The
+-- text, which is only needed of the few that are found, moves out when there is no room for it.
+ALTER TABLE passages ALTER COLUMN embedding SET STORAGE PLAIN;
+ALTER TABLE passages ALTER COLUMN words SET STORAGE MAIN;
+-- Some apps hand in the whole conversation again after every message.
+CREATE UNIQUE INDEX passages_once ON passages (account_id, user_id, agent_id, app_id, run_id, message_id, md5(passage)) NULLS NOT DISTINCT;
+CREATE INDEX passages_person ON passages (account_id, user_id, said_at, id);
+CREATE INDEX passages_oldest ON passages (account_id, said_at);
+CREATE INDEX passages_message ON passages (message_id);
 
 -- What is set aside for an answer while it is written, in millionths of a dollar. Its server keeps saying
 -- what it has cost so far. When that one falls silent, the rest is given back, see `let_go`. An answer can
@@ -807,6 +850,7 @@ BEGIN
     IF v_op = 'forget' OR (v_op = 'undo' AND v_text IS NULL) THEN
       v_was := was(v_target, false);
       DELETE FROM memories m WHERE m.id = v_target.id;
+      PERFORM forget_said(v_target);
       v_delta := v_delta - 1;
       v_gone := v_gone || v_target.id;
       RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, v_was;
@@ -833,6 +877,8 @@ BEGIN
       IF v_twin IS NOT NULL THEN
         v_was := was(v_target, false);
         DELETE FROM memories m WHERE m.id = v_target.id;
+        UPDATE passages p SET taught = array_replace(p.taught, v_target.id, v_twin)
+         WHERE p.account_id = p_account AND p.user_id = p_user AND p.taught @> ARRAY[v_target.id];
         v_delta := v_delta - 1;
         v_gone := v_gone || v_target.id;
         RETURN QUERY SELECT 'DELETE'::text, v_target.id, NULL::text, v_target.memory, NULL::date, v_target.event_date, v_was;
@@ -918,6 +964,7 @@ BEGIN
   IF NOT FOUND THEN RETURN NULL; END IF;
   v_was := was(v_gone, true); -- so that nobody has to be asked for the vector
   DELETE FROM memories m WHERE m.id = p_id;
+  PERFORM forget_said(v_gone);
   UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored - 1), updated_at = now() WHERE a.id = p_account;
   INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory, whole)
     VALUES (p_account, v_gone.user_id, v_gone.agent_id, v_gone.app_id, v_gone.run_id, md5(v_gone.memory), md5(v_was));
@@ -931,7 +978,7 @@ END
 $$;
 
 -- Bring back a memory that was deleted by mistake, as it was. That also works when there is no room any
--- more, but not without end. Returns its id.
+-- more, but not without end. Returns its id. The passages that went with it are gone.
 -- p_by_hand: p_was comes from somebody's browser. So it has to be exactly what `delete_memory` returned
 -- a while ago, otherwise nothing happens and nothing is returned.
 CREATE FUNCTION restore_memory(p_account uuid, p_was text, p_vector real[], p_by_hand boolean) RETURNS uuid
@@ -985,6 +1032,10 @@ BEGIN
   IF v_gone > 0 THEN
     UPDATE accounts a SET memories_stored = GREATEST(0, a.memories_stored - v_gone), updated_at = now() WHERE a.id = p_account;
   END IF;
+  DELETE FROM passages p
+   WHERE p.account_id = p_account AND p.user_id = p_user
+     AND (p_agent = '' OR p.agent_id = p_agent) AND (p_app = '' OR p.app_id = p_app)
+     AND (p_run = '' OR p.run_id = p_run);
   IF p_user = ' me' AND p_agent = '' AND p_app = '' AND p_run = '' THEN
     PERFORM forget_in_chats(p_account, NULL);
     DELETE FROM unread u WHERE u.account_id = p_account;
@@ -1005,6 +1056,224 @@ CREATE FUNCTION numbers_of(p_memories uuid[]) RETURNS TABLE (memory_id uuid, num
 LANGUAGE sql SET search_path = clude AS $$
   INSERT INTO memory_numbers (memory_id) SELECT m.id FROM memories m WHERE m.id = ANY (p_memories) ON CONFLICT DO NOTHING;
   SELECT n.memory_id, n.number FROM memory_numbers n WHERE n.memory_id = ANY (p_memories)
+$$;
+
+-- ── Passages ────────────────────────────────────────────────────────────────────────────────────
+
+-- How many there are is counted here and not by those who write, because passages can also go along with
+-- something else that is deleted.
+CREATE FUNCTION count_passages() RETURNS trigger
+LANGUAGE plpgsql SET search_path = clude AS $$
+BEGIN
+  UPDATE accounts a SET passages_stored = GREATEST(0, a.passages_stored + CASE TG_OP WHEN 'INSERT' THEN n.many ELSE -n.many END)
+    FROM (SELECT account_id, count(*)::integer AS many FROM changed GROUP BY account_id) n WHERE a.id = n.account_id;
+  RETURN NULL;
+END
+$$;
+CREATE TRIGGER passages_came AFTER INSERT ON passages REFERENCING NEW TABLE AS changed
+  FOR EACH STATEMENT EXECUTE FUNCTION count_passages();
+CREATE TRIGGER passages_went AFTER DELETE ON passages REFERENCING OLD TABLE AS changed
+  FOR EACH STATEMENT EXECUTE FUNCTION count_passages();
+
+-- Keep what was said itself, after everything was learned from it. `p_vectors` holds the numbers of all
+-- passages in one row, in their order, or nothing. `p_outgrown` are shorter forms of these: the question,
+-- handed in before there was an answer. `p_taught` are the memories that were learned from it. p_since and
+-- p_turn: as in `apply_changes`. When there is no room any more, the oldest passages of the account go.
+-- Returns how many of these are kept now.
+CREATE FUNCTION keep_passages(
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_message uuid, p_passages text[], p_vectors real[],
+  p_outgrown text[], p_metadata jsonb, p_taught uuid[], p_since timestamptz, p_said timestamptz, p_turn bigint
+) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude, public, extensions AS $$
+DECLARE
+  v_max  integer;
+  v_kept integer;
+BEGIN
+  SELECT a.max_memories INTO v_max FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unknown account'; END IF;
+  IF p_turn IS NOT NULL AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.number = p_turn AND q.alive_until > clock_timestamp()) THEN
+    RAISE EXCEPTION 'too_late';
+  END IF;
+  IF p_message IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = p_message) THEN RETURN 0; END IF;
+  -- Whatever was deleted since may stand in here as well, in other words.
+  IF EXISTS (SELECT 1 FROM wipes w
+              WHERE w.account_id = p_account AND w.at >= p_since AND w.user_id = p_user
+                AND (p_user = ' me' OR ((w.agent_id = '' OR w.agent_id = p_agent) AND (w.app_id = '' OR w.app_id = p_app)
+                                        AND (w.run_id = '' OR w.run_id = p_run)))) THEN
+    RETURN 0;
+  END IF;
+
+  DELETE FROM passages p
+   WHERE p.account_id = p_account AND p.user_id = p_user AND p.agent_id = p_agent AND p.app_id = p_app AND p.run_id = p_run
+     AND p.message_id IS NULL AND md5(p.passage) IN (SELECT md5(o) FROM unnest(p_outgrown) o);
+
+  INSERT INTO passages AS p (account_id, user_id, agent_id, app_id, run_id, message_id, passage, metadata, said_at, taught, embedding)
+    SELECT p_account, p_user, p_agent, p_app, p_run, p_message, t.passage, p_metadata, p_said, p_taught,
+           CASE WHEN cardinality(p_vectors) > 0 THEN p_vectors[(min(t.place) - 1) * 1024 + 1 : min(t.place) * 1024]::halfvec(1024) END
+      FROM unnest(p_passages) WITH ORDINALITY AS t(passage, place) GROUP BY t.passage
+  ON CONFLICT (account_id, user_id, agent_id, app_id, run_id, message_id, md5(passage)) DO UPDATE
+    SET said_at = LEAST(p.said_at, excluded.said_at), metadata = merged(p.metadata, excluded.metadata),
+        taught = p.taught || (SELECT coalesce(array_agg(e), '{}') FROM unnest(excluded.taught) e WHERE e <> ALL (p.taught));
+  GET DIAGNOSTICS v_kept = ROW_COUNT;
+
+  DELETE FROM passages p
+   WHERE p.id IN (SELECT o.id FROM passages o WHERE o.account_id = p_account ORDER BY o.said_at, o.id
+                   LIMIT GREATEST(0, (SELECT a.passages_stored FROM accounts a WHERE a.id = p_account) - v_max));
+  RETURN v_kept;
+END
+$$;
+
+-- How well a person's passages fit a question, the best first. As in `search_memories`, with one
+-- difference: passages are long, and hardly any of them has most of the question's words. So the one that
+-- has the most counts as having all. Without a vector only the words count, as they are. `p_without`: not
+-- what these answers of our own chat are about.
+CREATE FUNCTION near_passages(
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_metadata jsonb, p_without uuid[],
+  p_query text, p_meaning halfvec, p_limit integer, p_min_score float8
+)
+RETURNS TABLE (id uuid, score float8)
+LANGUAGE plpgsql STABLE
+SET search_path = clude, public, extensions
+SET plan_cache_mode = force_custom_plan
+SET jit = off
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_words text[]  := tsvector_to_array(to_tsvector('simple', left(p_query, 1000)));
+  v_any   tsquery := replace(plainto_tsquery('simple', left(p_query, 1000))::text, ' & ', ' | ')::tsquery;
+BEGIN
+  RETURN QUERY
+  WITH mine AS MATERIALIZED (
+    SELECT p.id, GREATEST(0, coalesce(1 - (p.embedding <=> p_meaning), 0))::float8 AS closeness,
+           CASE WHEN p.words @@ v_any
+                THEN tsvector_to_array(ts_filter(setweight(p.words, 'A', v_words), '{a}')) END AS found
+      FROM passages p
+     WHERE p.account_id = p_account AND p.user_id = p_user
+       AND (p_agent = '' OR p.agent_id = p_agent) AND (p_app = '' OR p.app_id = p_app) AND (p_run = '' OR p.run_id = p_run)
+       AND (p_metadata IS NULL OR p.metadata @> p_metadata) AND (p.message_id IS NULL OR p.message_id <> ALL (p_without))
+     ORDER BY p.said_at DESC, p.id DESC LIMIT 20000
+  ), mixes AS MATERIALIZED (
+    SELECT mine.found, count(*) AS n FROM mine WHERE mine.found IS NOT NULL GROUP BY mine.found
+  ), rare AS MATERIALIZED (
+    SELECT w.word, ln(1 + ((SELECT count(*) FROM mine) - sum(x.n) + 0.5) / (sum(x.n) + 0.5))::float8 AS weight
+      FROM mixes x, unnest(x.found) AS w(word) GROUP BY w.word
+  ), wording AS MATERIALIZED (
+    SELECT x.found, sum(rare.weight) AS weight
+      FROM mixes x, unnest(x.found) AS w(word) JOIN rare ON rare.word = w.word GROUP BY x.found
+  ), whole AS MATERIALIZED (
+    SELECT CASE WHEN p_meaning IS NULL THEN (SELECT sum(rare.weight) FROM rare) ELSE max(wording.weight) END AS weight FROM wording
+  ), mixed AS (
+    SELECT mine.id, mine.closeness + (1 - mine.closeness) * CASE WHEN p_meaning IS NULL THEN 1 ELSE 0.25 END
+                      * coalesce(wording.weight / (SELECT whole.weight FROM whole), 0) AS score
+      FROM mine LEFT JOIN wording ON wording.found = mine.found
+  )
+  SELECT m.id, m.score FROM mixed m WHERE m.score > 0 AND m.score >= p_min_score ORDER BY m.score DESC, m.id LIMIT p_limit;
+END
+$$;
+
+CREATE FUNCTION search_passages(
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_metadata jsonb, p_without uuid[],
+  p_query text, p_embedding real[], p_limit integer, p_min_score float8
+)
+RETURNS TABLE (
+  id uuid, passage text, user_id text, agent_id text, app_id text, run_id text, metadata jsonb, message_id uuid,
+  said_at timestamptz, created_at timestamptz, score float8
+)
+LANGUAGE sql STABLE SET search_path = clude, public, extensions AS $$
+  SELECT p.id, p.passage, p.user_id, p.agent_id, p.app_id, p.run_id, p.metadata, p.message_id, p.said_at, p.created_at, n.score
+    FROM near_passages(p_account, p_user, p_agent, p_app, p_run, p_metadata, p_without, p_query, p_embedding::halfvec(1024),
+                       p_limit, p_min_score) n
+    JOIN passages p ON p.id = n.id
+   ORDER BY n.score DESC, p.said_at DESC, p.id
+$$;
+
+-- A page of passages, what was said last first.
+CREATE FUNCTION list_passages(
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_limit integer, p_before timestamptz, p_before_id uuid
+)
+RETURNS TABLE (
+  id uuid, passage text, user_id text, agent_id text, app_id text, run_id text, metadata jsonb, message_id uuid,
+  said_at timestamptz, created_at timestamptz
+)
+LANGUAGE sql STABLE SET search_path = clude SET plan_cache_mode = force_custom_plan AS $$
+  SELECT p.id, p.passage, p.user_id, p.agent_id, p.app_id, p.run_id, p.metadata, p.message_id, p.said_at, p.created_at
+    FROM passages p
+   WHERE p.account_id = p_account AND p.user_id = p_user
+     AND (p_agent = '' OR p.agent_id = p_agent) AND (p_app = '' OR p.app_id = p_app) AND (p_run = '' OR p.run_id = p_run)
+     AND (p_before IS NULL OR (p.said_at, p.id) < (p_before, p_before_id))
+   ORDER BY p.said_at DESC, p.id DESC LIMIT p_limit
+$$;
+
+-- Whose passages somebody means who wants something forgotten under these names: of a person all that the
+-- names leave open, as with `wipe`. In the account holder's own memory all of them. And where nobody is
+-- named only exactly these, because others may stand behind them.
+CREATE FUNCTION meant(p passages, p_account uuid, p_user text, p_agent text, p_app text, p_run text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT p.account_id = p_account AND p.user_id = p_user
+     AND (p_user = ' me' OR ((p.agent_id = p_agent OR (p_user <> '' AND p_agent = ''))
+                             AND (p.app_id = p_app OR (p_user <> '' AND p_app = ''))
+                             AND (p.run_id = p_run OR (p_user <> '' AND p_run = ''))))
+$$;
+
+-- When a memory goes, everything goes that was said in the conversations it was learned from, and all else
+-- that comes close to it. Tried with 2,839 memories of LongMemEval: from this score on, that finds 99.8%
+-- of the places a memory was learned from, and one in a hundred other passages goes with them.
+CREATE FUNCTION forget_said(m memories) RETURNS void
+LANGUAGE sql SET search_path = clude, public, extensions AS $$
+  DELETE FROM passages p
+   WHERE p.account_id = m.account_id AND p.user_id = m.user_id AND meant(p, m.account_id, m.user_id, m.agent_id, m.app_id, m.run_id)
+     AND (p.taught @> ARRAY[m.id]
+          OR p.id IN (SELECT n.id FROM near_passages(m.account_id, m.user_id, '', '', '', NULL, '{}', m.memory, m.embedding, 20000, 0.5) n))
+$$;
+
+-- Somebody has asked to have something forgotten. `p_topics` says in a few words what that is, `p_vectors`
+-- holds their numbers as those of questions. What is still being read and was said before is not kept
+-- either, see `keep_passages`. From this score on, 150 such wishes found every place they were about.
+CREATE FUNCTION forget_topics(
+  p_account uuid, p_user text, p_agent text, p_app text, p_run text, p_topics text[], p_vectors real[]
+) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude, public, extensions AS $$
+DECLARE
+  v_gone integer;
+BEGIN
+  PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory) VALUES (p_account, p_user, p_agent, p_app, p_run, 'wish');
+  DELETE FROM passages p
+   WHERE p.account_id = p_account AND p.user_id = p_user AND meant(p, p_account, p_user, p_agent, p_app, p_run)
+     AND ('everything' = ANY (p_topics) OR p.id IN (
+       SELECT n.id FROM unnest(p_topics) WITH ORDINALITY AS t(topic, place),
+              near_passages(p_account, p_user, '', '', '', NULL, '{}', t.topic,
+                CASE WHEN cardinality(p_vectors) > 0 THEN p_vectors[(t.place - 1) * 1024 + 1 : t.place * 1024]::halfvec(1024) END,
+                20000, 0.35) n));
+  GET DIAGNOSTICS v_gone = ROW_COUNT;
+  RETURN v_gone;
+END
+$$;
+
+-- Delete one passage, or with p_id null all that match the names, as in `wipe`. Never one from the account
+-- holder's own memory. Returns how many went.
+CREATE FUNCTION delete_passages(p_account uuid, p_id uuid, p_user text, p_agent text, p_app text, p_run text) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  v_gone integer;
+BEGIN
+  IF p_id IS NULL AND p_user = '' AND p_agent = '' AND p_app = '' AND p_run = '' THEN
+    RAISE EXCEPTION 'nothing named to delete';
+  END IF;
+  PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
+  IF p_id IS NULL THEN
+    INSERT INTO wipes (account_id, user_id, agent_id, app_id, run_id, memory) VALUES (p_account, p_user, p_agent, p_app, p_run, 'passages');
+    DELETE FROM passages p
+     WHERE p.account_id = p_account AND p.user_id = p_user AND p.user_id <> ' me'
+       AND (p_agent = '' OR p.agent_id = p_agent) AND (p_app = '' OR p.app_id = p_app)
+       AND (p_run = '' OR p.run_id = p_run);
+  ELSE
+    DELETE FROM passages p WHERE p.id = p_id AND p.account_id = p_account AND p.user_id <> ' me';
+  END IF;
+  GET DIAGNOSTICS v_gone = ROW_COUNT;
+  RETURN v_gone;
+END
 $$;
 
 -- ── Finding memories ────────────────────────────────────────────────────────────────────────────
@@ -1429,6 +1698,8 @@ LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
   v_gone integer;
 BEGIN
+  -- Passages go with them, which are counted there.
+  PERFORM 1 FROM accounts a WHERE a.id = p_account FOR NO KEY UPDATE;
   PERFORM drop_files(ARRAY(
     SELECT f.id FROM files f JOIN messages m ON m.id = f.message_id JOIN chats c ON c.id = m.chat_id
      WHERE c.account_id = p_account AND (p_chat IS NULL OR c.id = p_chat)));
@@ -1476,6 +1747,12 @@ BEGIN
     GET DIAGNOSTICS v_moved = ROW_COUNT;
     UPDATE accounts SET memories_stored = memories_stored + v_moved, max_memories = max_memories + v_moved, updated_at = now()
      WHERE id = v_home;
+    UPDATE passages p SET account_id = v_home
+     WHERE p.account_id = v_old AND NOT EXISTS (
+       SELECT 1 FROM passages o WHERE o.account_id = v_home AND o.user_id = p.user_id AND o.agent_id = p.agent_id AND o.app_id = p.app_id
+          AND o.run_id = p.run_id AND o.message_id IS NOT DISTINCT FROM p.message_id AND md5(o.passage) = md5(p.passage));
+    GET DIAGNOSTICS v_moved = ROW_COUNT;
+    UPDATE accounts SET passages_stored = passages_stored + v_moved WHERE id = v_home;
     UPDATE chats SET account_id = v_home WHERE account_id = v_old;
     UPDATE files SET account_id = v_home WHERE account_id = v_old;
     UPDATE unread SET account_id = v_home WHERE account_id = v_old;

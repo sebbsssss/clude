@@ -132,6 +132,7 @@ impl World {
                 key: "test".into(),
                 model: "voyage-4-large".into(),
                 query_model: "voyage-4-large".into(),
+                passage_model: "voyage-4-lite".into(),
                 url: format!("{}/vectors", outside.url),
             }),
             privy: Some(Privy {

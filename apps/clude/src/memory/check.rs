@@ -15,6 +15,9 @@ use super::{
 };
 
 pub const MAX_CHANGES: usize = 200;
+/// How long the name of what is to be forgotten can be, and how many there can be at once.
+const MAX_TOPIC_LENGTH: usize = 200;
+const MAX_TOPICS: usize = 20;
 pub const MAX_FACT_LENGTH: usize = 1_000;
 
 /// `target` is the place in the list of known memories.
@@ -35,6 +38,23 @@ pub fn clean_date(raw: Option<&str>) -> Option<Date> {
     }
     raw.parse::<Date>().ok().filter(|date| date.year() >= 1000)
 }
+
+/// What the person wants forgotten, in a few words, also where no memory says it. "everything" is meant so.
+pub fn topics(proposed: &[Proposed]) -> Vec<String> {
+    let mut topics: Vec<String> = Vec::new();
+    for p in proposed.iter().filter(|p| p.action == Action::Forget) {
+        let topic = one_line(&p.memory, MAX_TOPIC_LENGTH);
+        let topic = if gist(&topic) == EVERYTHING { EVERYTHING.into() } else { topic };
+        if !topic.is_empty() && !topics.contains(&topic) {
+            topics.push(topic);
+        }
+    }
+    topics.truncate(MAX_TOPICS);
+    topics
+}
+
+/// As the model is told to write it, and as `forget_topics` in the database understands it.
+const EVERYTHING: &str = "everything";
 
 pub fn check(proposed: &[Proposed], known: &[Known]) -> Result<Vec<Change>, MemoryError> {
     // Numbers are counted from 1.
@@ -167,6 +187,20 @@ mod tests {
     fn a_text_stored_word_for_word_is_never_written_over() {
         let long = "x".repeat(MAX_FACT_LENGTH + 1);
         assert_eq!(check(&[p(Action::Replace, Some(1), "Short", None)], &known(&[&long])).unwrap(), [add("Short")]);
+    }
+
+    #[test]
+    fn what_is_to_be_forgotten_is_named_once() {
+        let proposed = [
+            p(Action::Forget, Some(1), "Trip to  Rome", None),
+            p(Action::Forget, None, "Trip to Rome", None),
+            p(Action::Forget, Some(2), " ", None),
+            p(Action::Add, None, "Likes tea", None),
+            p(Action::Forget, None, "Everything.", None),
+        ];
+        assert_eq!(topics(&proposed), ["Trip to Rome", "everything"]);
+        let many: Vec<_> = (0..50).map(|i| p(Action::Forget, None, &format!("Topic {i}"), None)).collect();
+        assert_eq!(topics(&many).len(), MAX_TOPICS);
     }
 
     #[test]

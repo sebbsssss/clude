@@ -102,6 +102,8 @@ impl File {
         self.memories_of(ME, &mut true).await?;
         self.send("\n],\n\"memories_of_your_users\": [".into()).await?;
         self.memories_of_users().await?;
+        self.send("\n],\n\"passages_of_your_users\": [".into()).await?;
+        self.passages_of_users().await?;
         self.send("\n],\n\"chats\": [".into()).await?;
         self.chats().await?;
         self.send("\n]\n}\n".into()).await
@@ -162,6 +164,33 @@ impl File {
             let user: String = row.get(1);
             self.memories_after(&user, Some((row.get(2), row.get(3))), &mut first).await?;
             after = Some(user);
+        }
+    }
+
+    /// One user after the other, the oldest first. Those from our own chat are not in here, the chats are.
+    async fn passages_of_users(&self) -> Result<(), Stop> {
+        let sql = format!(
+            "SELECT json_strip_nulls(json_build_object(
+                      'user_id', nullif(p.user_id, ''), 'agent_id', nullif(p.agent_id, ''), 'app_id', nullif(p.app_id, ''),
+                      'run_id', nullif(p.run_id, ''), 'text', p.passage, 'metadata', nullif(p.metadata, '{{}}'),
+                      'said_at', p.said_at))::text, p.user_id, p.said_at, p.id
+               FROM clude.passages p
+              WHERE p.account_id = $1 AND p.user_id <> ' me' AND ($2 IS NULL OR (p.user_id, p.said_at, p.id) > ($2, $3, $4))
+              ORDER BY p.user_id, p.said_at, p.id LIMIT {PAGE}"
+        );
+        let mut first = true;
+        let mut last: Option<(String, Timestamp, Uuid)> = None;
+        loop {
+            let (user, at, id) = match &last {
+                Some((user, at, id)) => (Some(user.as_str()), Some(*at), Some(*id)),
+                None => (None, None, None),
+            };
+            let rows = self.db.rows(&sql, params![self.account, user, at, id]).await?;
+            self.send_all(rows.iter().map(|row| row.get(0)), &mut first).await?;
+            match rows.last() {
+                Some(row) if rows.len() == PAGE => last = Some((row.get(1), row.get(2), row.get(3))),
+                _ => return Ok(()),
+            }
         }
     }
 

@@ -34,13 +34,17 @@ pub struct Proposed {
     pub action: Action,
     /// Number of the known memory it is about, counted from 1.
     pub number: Option<i64>,
+    /// Its text, or what is to be forgotten.
     pub memory: String,
     pub date: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Proposal {
-    changes: Vec<Proposed>,
+#[derive(Debug, Deserialize)]
+pub struct Proposal {
+    pub changes: Vec<Proposed>,
+    /// Numbers of the lines that hold a password or the like, counted from 1.
+    #[serde(default)]
+    pub secret_lines: Vec<i64>,
 }
 
 pub struct Question<'a> {
@@ -60,7 +64,7 @@ pub struct Reader {
 
 impl Reader {
     /// `spent` is told what each answer used, also when the answer turns out to be useless.
-    pub async fn find_facts(&self, question: &Question<'_>, spent: &mut Spent) -> Result<Vec<Proposed>, MemoryError> {
+    pub async fn find_facts(&self, question: &Question<'_>, spent: &mut Spent) -> Result<Proposal, MemoryError> {
         // The rules are the same for every customer, so they are read from the cache on busy days.
         let rules =
             TextBlockParam::new(instructions(question.about_a_person, question.instructions)).cache_control(CacheControl::ephemeral());
@@ -86,8 +90,8 @@ impl Reader {
                     return Err(MemoryError::TooLong("Too many facts for one call. Split the conversation into smaller parts"));
                 }
                 Some(StopReason::EndTurn) => {
-                    if let Some(changes) = parse(&answer) {
-                        return Ok(changes);
+                    if let Some(proposal) = parse(&answer) {
+                        return Ok(proposal);
                     }
                 }
                 _ => {}
@@ -115,12 +119,12 @@ fn is_about_the_text(error: &CallError) -> bool {
 }
 
 /// Thinking comes first, so the answer is the last text, not the first block.
-fn parse(answer: &Answer) -> Option<Vec<Proposed>> {
+fn parse(answer: &Answer) -> Option<Proposal> {
     let text = answer.content.iter().rev().find_map(|block| match block {
         ContentBlock::Text(block) => Some(&block.text),
         _ => None,
     })?;
-    serde_json::from_str::<Proposal>(text).ok().map(|p| p.changes)
+    serde_json::from_str(text).ok()
 }
 
 fn schema() -> Value {
@@ -140,9 +144,10 @@ fn schema() -> Value {
                     "required": ["action", "number", "memory", "date"],
                     "additionalProperties": false
                 }
-            }
+            },
+            "secret_lines": { "type": "array", "items": { "type": "integer" } }
         },
-        "required": ["changes"],
+        "required": ["changes", "secret_lines"],
         "additionalProperties": false
     })
 }

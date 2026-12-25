@@ -292,7 +292,7 @@ impl Chat {
     ) -> (Vec<Learned>, Outcome) {
         let mut report = Report::default();
         let result = self.engine.learn(account, lesson, &mut report).await;
-        let Report { applied, left_out, spent } = report;
+        let Report { applied, left_out, spent, .. } = report;
         let changed = applied.into_iter().filter(|change| change.event != Change::None);
         let new: Vec<Learned> = changed.map(|change| Learned { change, undone: false }).collect();
         let outcome = match result {
@@ -422,7 +422,7 @@ fn lesson(before: &str, question: &str, day: Date, said: Timestamp) -> Lesson {
     Lesson {
         names: Names::me(),
         conversation: before.into_iter().chain([Message::user(question)]).collect(),
-        how: How::Read { day, instructions: Some(FROM_THE_CHAT.into()) },
+        how: How::Read { day, instructions: Some(FROM_THE_CHAT.into()), passages: false },
         metadata: json!({}),
         source: "chat".into(),
         // What was deleted after that is not to come back, however late this is.

@@ -149,8 +149,8 @@ async fn recall(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
         Some(query) => {
             let mut caller = app.accounts.open(guest.account, Kind::Search).await?;
             let search = Search { names: &names, query, filter, limit, min_score: 0.0 };
-            let work = async { Ok(app.engine.search(guest.account, search).await?) };
-            calls::counted(app, &mut caller, Kind::Search, work).await?.into_iter().map(|(memory, _)| memory).collect()
+            let work = async { Ok(app.engine.search(guest.account, search, 0).await?) };
+            calls::counted(app, &mut caller, Kind::Search, work).await?.memories.into_iter().map(|(memory, _)| memory).collect()
         }
     };
     Ok(json!({ "memories": found.iter().map(shown).collect::<Vec<_>>() }))
@@ -162,7 +162,7 @@ async fn store(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value>
     fields.done()?;
     let caller = app.accounts.open(guest.account, Kind::Add).await?;
     let how = if app.engine.can_read() {
-        How::Read { day: calls::day_of(caller.opened_at), instructions: Some(FROM_AN_APP.into()) }
+        How::Read { day: calls::day_of(caller.opened_at), instructions: Some(FROM_AN_APP.into()), passages: false }
     } else {
         How::Keep { event_date: None }
     };
@@ -176,7 +176,7 @@ async fn store(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value>
         said: caller.opened_at,
     };
     let (_, learned) = calls::learn(app, caller, lesson).await;
-    let calls::Learned { applied, left_out } = learned?;
+    let calls::Learned { applied, left_out, .. } = learned?;
     if left_out == 0 && applied.iter().all(|change| change.event == Event::None) {
         return Ok(json!({ "changes": [], "note": "Nothing was stored: this is known already, or it will not matter later" }));
     }

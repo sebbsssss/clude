@@ -49,8 +49,9 @@ pub async fn answer(State(own): State<StandIns>, Json(request): Json<Value>) -> 
         sleep(planned.wait).await;
         return (StatusCode::from_u16(planned.status).unwrap(), Json(planned.answer)).into_response();
     }
-    let changes = facts_in(&serde_json::from_str(last_text(&request)).unwrap_or_default());
-    Json(message(model, &json!({ "changes": changes }).to_string(), "end_turn")).into_response()
+    let material = serde_json::from_str(last_text(&request)).unwrap_or_default();
+    let found = json!({ "changes": facts_in(&material), "secret_lines": secrets_in(&material) });
+    Json(message(model, &found.to_string(), "end_turn")).into_response()
 }
 
 fn last_text(request: &Value) -> &str {
@@ -245,6 +246,11 @@ pub async fn count(Json(request): Json<Value>) -> Response {
 
 // ── Finding facts ────────────────────────────────────────────────────────────────────────────────
 
+fn secrets_in(material: &Value) -> Vec<Value> {
+    let lines = material["conversation"].as_array().into_iter().flatten();
+    lines.filter(|l| l["text"].as_str().is_some_and(|t| t.contains("password is"))).map(|l| l["line"].clone()).collect()
+}
+
 /// What the person says about themselves, in a few set phrases.
 fn facts_in(material: &Value) -> Vec<Value> {
     let empty = Vec::new();
@@ -258,9 +264,12 @@ fn facts_in(material: &Value) -> Vec<Value> {
             let lower = sentence.to_lowercase();
             if let Some((_, what)) = lower.split_once("forget ") {
                 let topics = topics_of(what);
-                for (number, _) in known.iter().filter(|(_, fact)| topics_of(fact).iter().any(|t| topics.contains(t))) {
-                    changes.push(json!({ "action": "forget", "number": number, "memory": "", "date": null }));
+                let about = known.iter().filter(|(_, fact)| what == "everything" || topics_of(fact).iter().any(|t| topics.contains(t)));
+                let mut numbers: Vec<Value> = about.map(|(number, _)| json!(number)).collect();
+                if numbers.is_empty() {
+                    numbers.push(Value::Null);
                 }
+                changes.extend(numbers.iter().map(|n| json!({ "action": "forget", "number": n, "memory": what, "date": null })));
                 continue;
             }
             // How people say it, how it is stored, and what it replaces.

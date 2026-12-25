@@ -113,12 +113,15 @@ impl Fields {
 
     /// How many to return.
     pub fn limit(&mut self, otherwise: i32) -> Result<i32> {
+        Ok(self.number("limit", 1, 100)?.unwrap_or(otherwise))
+    }
+
+    pub fn number(&mut self, name: &str, least: i32, most: i32) -> Result<Option<i32>> {
         let from_address = self.from_address;
-        let read = |value| {
+        self.take(name, &format!("must be a whole number from {least} to {most}"), |value| {
             let number = Self::unpacked(from_address, value)?.as_f64()?;
-            (number.fract() == 0.0 && (1.0..=100.0).contains(&number)).then_some(number as i32)
-        };
-        Ok(self.take("limit", "must be a whole number from 1 to 100", read)?.unwrap_or(otherwise))
+            (number.fract() == 0.0 && (least.into()..=most.into()).contains(&number)).then_some(number as i32)
+        })
     }
 
     /// Extra data of the developer, stored with a memory.
