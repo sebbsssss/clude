@@ -35,6 +35,7 @@ type ProbeError = { message: string } | null;
 // `rpcErrors`, and exec_sql invocations are counted.
 function fakeDb(opts: {
   tableErrors?: Record<string, ProbeError>;
+  tableStatus?: Record<string, number>;
   rpcErrors?: Record<string, ProbeError>;
   onExecSql?: () => void;
   // After exec_sql runs, table/rpc errors are cleared (simulates successful bootstrap).
@@ -46,7 +47,11 @@ function fakeDb(opts: {
     from: (table: string) => ({
       select: (_cols: string, _o?: unknown) => ({
         limit: (_n: number) =>
-          Promise.resolve({ data: null, error: healed() ? null : (opts.tableErrors?.[table] ?? null) }),
+          Promise.resolve({
+            data: null,
+            error: healed() ? null : (opts.tableErrors?.[table] ?? null),
+            status: opts.tableStatus?.[table] ?? 200,
+          }),
       }),
     }),
     rpc: (name: string, _args: unknown) => {
@@ -240,6 +245,15 @@ describe('schema probes', () => {
     expect(getSchemaDriftReport()).toMatchObject({ status: 'unknown', missingTables: [], brokenRpcs: [] });
     expect(logSpies.warn).toHaveBeenCalledWith(
       { probeErrors: ['agent_keys: socket closed', 'match_memories: timed out'] },
+      expect.stringContaining('inconclusive'),
+    );
+  });
+
+  it('is UNKNOWN, not verified, when the client passes a 404 on as status 204 without an error', async () => {
+    await initDatabase(fakeDb({ tableStatus: { chat_messages: 204 } }));
+    expect(getSchemaDriftReport()?.status).toBe('unknown');
+    expect(logSpies.warn).toHaveBeenCalledWith(
+      { probeErrors: ['chat_messages: not confirmed (404)'] },
       expect.stringContaining('inconclusive'),
     );
   });

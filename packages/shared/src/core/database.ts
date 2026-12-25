@@ -1045,8 +1045,10 @@ interface ProbeResult {
 
 async function probeTable(db: SupabaseClient, table: (typeof CORE_TABLES)[number]): Promise<ProbeResult> {
   try {
-    const { error } = await db.from(table).select(PROBE_COLUMNS[table] ?? 'id', { head: true }).limit(1);
-    if (!error) return {};
+    const { error, status } = await db.from(table).select(PROBE_COLUMNS[table] ?? 'id', { head: true }).limit(1);
+    // For a 404 without a body, which is all a HEAD request gets, the client reports no error but status 204.
+    // Such a table is not confirmed, so the schema must not be reported as verified.
+    if (!error) return status === 204 ? { probeError: `${table}: not confirmed (404)` } : {};
     return MISSING_RE.test(error.message ?? '') ? { missing: table } : { probeError: `${table}: ${error.message}` };
   } catch (err) {
     return { probeError: `${table}: ${err instanceof Error ? err.message : String(err)}` };
