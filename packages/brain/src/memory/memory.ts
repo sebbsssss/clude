@@ -46,6 +46,7 @@ import { encryptForStorage, delegationStateForWrite } from './memory-encryption'
 import { generateOpenRouterResponse, isOpenRouterEnabled } from '@clude/shared/core/openrouter-client';
 import { isEncryptionEnabled, getEncryptionPubkey, encryptContent } from '@clude/shared/core/encryption';
 import { decryptMemories } from './memory-decryption';
+import { recallColumns } from './recall-columns';
 import { eventBus } from '../events/event-bus';
 
 // ---- EMBEDDING CACHE ---- //
@@ -332,6 +333,8 @@ export interface RecallOptions {
   _bm25Scores?: Map<number, number>;
   /** Skip LLM-based query expansion for faster recall (saves ~500-800ms). */
   skipExpansion?: boolean;
+  /** Also read the on-chain proof columns. A self-hosted database may lack them, and then recall finds nothing (internal use). */
+  _includeAttestation?: boolean;
 }
 
 // ---- CONCEPT ONTOLOGY ---- //
@@ -1104,6 +1107,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
   const db = getDb();
   const limit = opts.limit || 5;
   const minDecay = opts.minDecay ?? 0.1;
+  const columns = recallColumns(opts._includeAttestation);
 
   try {
     // Phase 0: Query expansion — generate alternative phrasings for broader recall
@@ -1218,7 +1222,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
     // Run two queries in parallel: importance-ranked + text-search for diversity
     let importanceQuery = db
       .from('memories')
-      .select('*')
+      .select<string, Memory>(columns)
       .gte('decay_factor', minDecay)
       .not('source', 'in', '("demo","demo-maas")')
       .not('provider_delegated', 'is', false) // exclude revoked (encryption §7); vector + BM25 self-exclude via sealing
@@ -1267,6 +1271,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
 
     // Phase 2b: Always fetch knowledge-seed memories (small fixed set, ~20 rows)
     // These are curated factual memories that must compete in scoring regardless of vector pool
+    // The only recall query that needs whole rows: the merge below compares their embedding.
     let knowledgeSeedQuery = db
       .from('memories')
       .select('*')
@@ -1329,7 +1334,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
         if (!existingIds.has(r.id)) bm25MissingIds.push(r.id);
       }
       if (bm25MissingIds.length > 0) {
-        let bm25Query = db.from('memories').select('*').in('id', bm25MissingIds);
+        let bm25Query = db.from('memories').select<string, Memory>(columns).in('id', bm25MissingIds);
         bm25Query = scopeToOwner(bm25Query);
         const { data: bm25Data } = await bm25Query;
         if (bm25Data) {
@@ -1357,7 +1362,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
       if (missingIds.length > 0) {
         let vectorQuery = db
           .from('memories')
-          .select('*')
+          .select<string, Memory>(columns)
           .in('id', missingIds)
           // P0.3: the backfill used to trust upstream filtering. The memory-level
           // lane does filter by decay, but the FRAGMENT lane (pre-migration-043)
@@ -1418,6 +1423,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
             const entityMemories = await decryptMemories(await getMemoriesByEntity(entity.id, {
               limit: Math.ceil(limit / 2),
               memoryTypes: opts.memoryTypes,
+              columns,
             }));
             for (const mem of entityMemories) {
               addLinkPath(mem.id, 'entity');
@@ -1443,6 +1449,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
               const coMems = await decryptMemories(await getMemoriesByEntity(cooc.related_entity_id, {
                 limit: 3,
                 memoryTypes: opts.memoryTypes,
+                columns,
               }));
               for (const mem of coMems) {
                 if (cooccurrenceAdded >= limit) break;
@@ -1494,7 +1501,7 @@ export async function recallMemories(opts: RecallOptions): Promise<Memory[]> {
           if (graphCandidateIds.length > 0) {
             let graphQuery = db
               .from('memories')
-              .select('*')
+              .select<string, Memory>(columns)
               .in('id', graphCandidateIds)
               .not('provider_delegated', 'is', false); // exclude revoked linked rows (encryption §7)
             graphQuery = scopeToOwner(graphQuery);
