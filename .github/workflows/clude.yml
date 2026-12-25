@@ -42,9 +42,7 @@ jobs:
           cache-dependency-path: apps/clude/web/package-lock.json
 
       - name: Rust
-        run: |
-          rustup toolchain install 1.97.0 --profile minimal --component clippy --component rustfmt
-          rustup default 1.97.0
+        run: rustup toolchain install # the one in rust-toolchain.toml
 
       - uses: actions/cache@v4
         with:

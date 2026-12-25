@@ -9,7 +9,7 @@ COPY plans.json /clude/
 COPY web ./
 RUN node build.mjs
 
-FROM rust:1.97-slim-bookworm AS program
+FROM rust:1.97.0-slim-bookworm AS program
 WORKDIR /clude
 COPY . .
 COPY --from=pages /clude/web/dist web/dist
