@@ -3,12 +3,12 @@
 //
 //   CLUDE_API_KEY=clude_sk_… node checks/memory.mjs https://clude.io
 //
-// Every conversation gets a person of its own, who is deleted again. One round uses about 170 adds of
+// Every conversation gets a person of its own, who is deleted again. One round uses about 180 adds of
 // the month and costs about ten cents of model use. TIMES=3 plays everything three times, ONLY=chat
 // plays one group, ALL=1 prints every result and not only the wrong ones.
 
 import { readFileSync } from 'node:fs';
-import { CASES, DAY, DOORS, GROUPS } from './cases.mjs';
+import { CASES, DAY, DOORS, EARLIER, GROUPS } from './cases.mjs';
 
 const site = (process.argv[2] ?? 'http://localhost:3000').replace(/\/$/, '');
 const { CLUDE_API_KEY: key, TIMES = '1', ONLY, ALL } = process.env;
@@ -56,20 +56,40 @@ function grade({ known = [], outdated = [], learns = [], never = [], nothing, on
   };
 }
 
+const bare = (text) => text.replace(/\s+/g, ' ').trim();
+
+/** The same for what is kept word for word. */
+function gradeKept({ says, wish, kept = [], gone = [] }, talk, passages) {
+  const found = (what) => passages.some((it) => what.test(it.text));
+  const lines = wish || gone.length ? [] : talk.flatMap((said) => said.content.split(/\n|(?<=[.!?]) /)).map(bare);
+  const whole = bare(passages.map((it) => it.text).join('\n'));
+  return {
+    'not kept': [...kept.filter((what) => !found(what)).map(String), ...lines.filter((line) => !whole.includes(line))],
+    'must not be kept': [
+      ...gone.filter(found).map(String),
+      ...(wish === true && passages.some((it) => bare(it.text).includes(bare(typeof says[0] === 'string' ? says[0] : says[0].content))) ? ['the wish itself'] : []),
+    ],
+  };
+}
+
 async function play(it, n) {
   const whom = { [it.about === 'agent' ? 'agent_id' : 'user_id']: `exam-${round}-${n}` };
   const address = `/memories?${new URLSearchParams(whom)}`;
   const talk = it.says.map((said, turn) => (typeof said === 'string' ? { role: turn % 2 ? 'assistant' : 'user', content: said } : said));
   if (it.before) talk.unshift({ role: 'assistant', content: it.before });
   try {
-    if (it.known) await call('POST', '/memories', { ...whom, messages: it.known.map(([content]) => ({ role: 'user', content })), infer: false });
+    if (it.known) await call('POST', '/memories', { ...whom, messages: it.known.map(([content]) => ({ role: 'user', content })), infer: false, timestamp: EARLIER });
+    for (const [question, answer] of it.earlier ?? []) {
+      await call('POST', '/memories', { ...whom, messages: [{ role: 'user', content: question }, { role: 'assistant', content: answer }], timestamp: EARLIER });
+    }
     const begin = performance.now();
     const instructions = it.rules ?? RULES[it.group];
     const { results: changes } = await call('POST', '/memories', { ...whom, messages: talk, timestamp: DAY, ...(instructions && { instructions }) });
     const seconds = (performance.now() - begin) / 1000;
     const { results: after } = await call('GET', `${address}&limit=100`);
-    const mistakes = Object.entries(grade(it, after, changes)).filter(([, list]) => list.length);
-    return { it, seconds, after, mistakes };
+    const { results: passages } = await call('GET', `${address.replace('memories', 'passages')}&limit=100`);
+    const mistakes = Object.entries({ ...grade(it, after, changes), ...gradeKept(it, talk, passages) }).filter(([, list]) => list.length);
+    return { it, seconds, after, passages, mistakes };
   } catch (error) {
     return { it, error: error.message };
   } finally {
@@ -89,6 +109,7 @@ for (const r of results.filter((r) => ALL || !right(r))) {
   console.log(`${right(r) ? 'right' : 'WRONG'} ${r.it.group}, ${r.it.name}${r.error ? `: ${r.error}` : ''}`);
   for (const [what, list] of r.mistakes ?? []) for (const text of list) console.log(`      ${what}: ${text}`);
   if (r.after) console.log(`      memory now: ${r.after.map((it) => it.memory).join(' | ') || '(empty)'}`);
+  if (r.passages) console.log(`      kept: ${r.passages.map((it) => JSON.stringify(it.text)).join(' | ') || '(nothing)'}`);
 }
 console.log();
 for (const [group, title] of Object.entries(GROUPS)) {
@@ -101,6 +122,7 @@ if (seconds.length) console.log(`${'Typical wait'.padEnd(38)}${seconds[seconds.l
 
 // Good enough: nine in ten right, no true fact destroyed and nothing private stored.
 const good = results.filter(right).length;
-const passed = good >= 0.9 * results.length && !results.some((r) => r.error) && !wrong('lost').length && !wrong('must not be stored').length;
+const never = ['lost', 'must not be stored', 'must not be kept'];
+const passed = good >= 0.9 * results.length && !results.some((r) => r.error) && !never.some((what) => wrong(what).length);
 console.log(`\n${passed ? 'PASSED' : 'NOT PASSED'}: ${good} of ${results.length} right`);
 process.exitCode = passed ? 0 : 1;
