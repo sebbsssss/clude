@@ -1,0 +1,15 @@
+{
+  "name": "Clude",
+  "short_name": "Clude",
+  "description": "One memory for all your AI",
+  "start_url": "/app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2244ff",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-full-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

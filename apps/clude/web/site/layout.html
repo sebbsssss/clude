@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="https://clude.io{{address}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="https://clude.io{{address}}">
+<meta property="og:image" content="https://clude.io/picture.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2244ff">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="preload" href="{{font}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{siteLook}}">
+<script type="module" src="{{siteScript}}"></script>
+</head>
+<body class="{{look}}">
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top">
+  <a class="logo" href="/">{{logo}}</a>
+  <nav aria-label="Pages">
+    <a href="/#apps">Apps</a>
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+  </nav>
+  <a class="button small enter" href="/app"><span data-out>Sign in</span><span data-in hidden>Open Clude</span></a>
+</header>
+<main id="main">
+{{body}}
+</main>
+<footer class="foot">
+  <a class="logo" href="/">{{logo}}</a>
+  <nav aria-label="More pages">
+    <a href="/pricing">Pricing</a>
+    <a href="/docs">Docs</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+    <a href="https://github.com/sebbsssss/clude">Source code</a>
+    <a data-support href="mailto:support@example.invalid">Help</a>
+  </nav>
+  <small>© {{year}} Clude</small>
+</footer>
+</body>
+</html>

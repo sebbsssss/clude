@@ -1,0 +1,205 @@
+/* What the website and the app have in common: letters, colours, buttons, and the card. */
+
+@font-face {
+  font-family: 'Funnel Sans';
+  src: url('../fonts/funnel-sans.woff2') format('woff2');
+  font-weight: 300 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Funnel Sans';
+  src: url('../fonts/funnel-sans-italic.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inconsolata';
+  src: url('../fonts/inconsolata.woff2') format('woff2');
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --blue: #2244ff;
+  --blue-hover: #1a36d8;
+  --blue-pressed: #1229b5;
+  --blue-text: #2244ff;
+  --on-blue: #ffffff;
+  --paper: #ffffff;
+  --wash: #f5f6fd;
+  --raised: #ffffff;
+  --ink: #111219;
+  --ink-2: #4a4e60;
+  --ink-3: #686d82;
+  --line: #e1e4f0;
+  --line-strong: #c6cbdf;
+  --card: #e8ecff;
+  --card-ink: #14205e;
+  --card-ink-2: #4a578f;
+  --red: #c4281c;
+  --red-soft: #fdeceb;
+  --shadow: 0 1px 2px rgb(17 18 40 / 6%), 0 12px 32px rgb(17 18 40 / 10%);
+  --sans: 'Funnel Sans', ui-sans-serif, system-ui, sans-serif;
+  --mono: 'Inconsolata', ui-monospace, Menlo, Consolas, monospace;
+  --round: 8px;
+  /* How much of the corner of a card is cut off. */
+  --cut: 14px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--paper);
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  font: 400 17px/1.55 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+ol,
+ul,
+figure,
+pre,
+blockquote {
+  margin: 0;
+  padding: 0;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+a {
+  color: var(--blue-text);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--mono);
+  font-size: 0.95em;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--blue-text);
+  outline-offset: 2px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: var(--round);
+  background: var(--blue);
+  color: var(--on-blue);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.15s;
+}
+.button:hover {
+  background: var(--blue-hover);
+}
+.button:active {
+  background: var(--blue-pressed);
+}
+.button.quiet {
+  background: transparent;
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.button.quiet:hover {
+  background: var(--wash);
+}
+.button.small {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 15px;
+}
+.button.danger {
+  background: var(--red);
+  color: #fff;
+}
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Something Clude remembers. The cut corner is that of the logo, and that of a punched card. */
+.card {
+  position: relative;
+  isolation: isolate;
+  padding: 12px 16px 12px 20px;
+  color: var(--card-ink);
+}
+.card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--card);
+  clip-path: polygon(var(--cut) 0, 100% 0, 100% 100%, 0 100%, 0 var(--cut));
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

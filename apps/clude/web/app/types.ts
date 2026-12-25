@@ -1,0 +1,137 @@
+// What the server answers, see src/http/app.
+
+export interface Start {
+  site: string;
+  support: string | null;
+  sign_in: { app_id: string; client_id: string | null; url: string } | null;
+  chat: boolean;
+  largest_file: number;
+  payments: boolean;
+  models: Model[];
+  me: Me | null;
+  usage?: Usage;
+}
+
+export interface Model {
+  id: string;
+  name: string;
+  about: string;
+}
+
+export interface Me {
+  label: string;
+  instructions: string;
+}
+
+export interface Usage {
+  plan: string;
+  adds: Used;
+  searches: Used;
+  memories: Used;
+  /** From 0 to 1. */
+  chat: number;
+  resets_at: string;
+  /** Known at the payment service. */
+  customer: boolean;
+  subscription: string | null;
+}
+
+export interface Used {
+  used: number;
+  limit: number;
+}
+
+export interface Memory {
+  id: string;
+  memory: string;
+  event_date: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Change {
+  id: string;
+  event: 'ADD' | 'UPDATE' | 'DELETE' | 'NONE';
+  memory: string | null;
+  previous_memory: string | null;
+  event_date: string | null;
+  undone?: boolean;
+}
+
+export interface Page<T> {
+  results: T[];
+  next_cursor: string | null;
+}
+
+export interface ChatHead {
+  id: string;
+  title: string;
+  memory: boolean;
+  model: string;
+  updated_at: string;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'pdf' | 'text';
+  preview: boolean;
+}
+
+export type State = 'done' | 'writing' | 'stopped' | 'cut' | 'declined' | 'failed';
+
+export interface Message {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  state: State;
+  files: Attachment[];
+  recalled: { id: string; memory: string }[];
+  learned: Change[];
+  model: string;
+  created_at: string;
+  // Only known while the page is open:
+  /** Stays the same when the server gives it its real id. */
+  key?: string;
+  without_memory?: boolean;
+  problem?: string | null;
+  full?: boolean;
+}
+
+export type ChatEvent =
+  | { type: 'start'; chat: string; title: string; question: string; answer: string; learned: Change[] }
+  | { type: 'text'; text: string }
+  | {
+      type: 'answer';
+      state: State;
+      model: string;
+      recalled: Message['recalled'];
+      without_memory: boolean;
+      problem: string | null;
+    }
+  | { type: 'title'; title: string }
+  | { type: 'learned'; learned: Change[]; full: boolean }
+  | { type: 'usage'; usage: Usage }
+  | { type: 'end' };
+
+export interface Key {
+  id: string;
+  name: string;
+  prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface Connection {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface Person {
+  user_id: string;
+  memories: number;
+  last_added_at: string;
+}

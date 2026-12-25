@@ -1,0 +1,215 @@
+import { useEffect, useState } from 'preact/hooks';
+import plans from '../../../plans.json';
+import { call, said } from '../api';
+import { forgetChats } from '../chats';
+import { go } from '../router';
+import { signOut } from '../sidebar';
+import { me, put, setTheme, signedOut, start, theme, type Theme, usage } from '../state';
+import type { Usage } from '../types';
+import { count, Doing, sure, tell } from '../ui';
+import { Meter } from './developers';
+
+export function SettingsPage() {
+  useEffect(() => {
+    document.title = 'Settings · Clude';
+  }, []);
+  return (
+    <main class="page">
+      <header>
+        <h1>Settings</h1>
+      </header>
+      <Plan />
+      <Manner />
+      <Look />
+      <Data />
+      <section>
+        <h2>Signing in</h2>
+        <p>You are signed in as {me.value?.label || 'this account'}.</p>
+        <Doing class="button quiet" onClick={signOut}>
+          Sign out
+        </Doing>
+      </section>
+    </main>
+  );
+}
+
+// ── Plan ────────────────────────────────────────────────────────────────────────────────────────
+
+const pay = async (path: string, body?: object) => location.assign((await call<{ url: string }>('POST', path, body ?? {})).url);
+
+function Plan() {
+  const now = usage.value;
+  const query = new URLSearchParams(location.search);
+  const [wished] = useState(query.get('plan'));
+  const [paid] = useState(query.has('paid'));
+  useEffect(() => {
+    if (location.search) go('/app/settings', true);
+    // Somebody comes back from paying. The payment service tells the server a moment later.
+    const look = () => call<Usage>('GET', '/usage').then((it) => put({ usage: it }), () => {});
+    void look();
+    const timers = paid ? [2, 5, 10].map((seconds) => setTimeout(look, seconds * 1000)) : [];
+    return () => timers.forEach(clearTimeout);
+  }, []);
+  if (!now) return null;
+  const mine = plans.find((it) => it.id === now.plan) ?? plans[0]!;
+  const day = new Date(now.resets_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' });
+  return (
+    <section>
+      <h2>Your plan is {mine.name}</h2>
+      {paid && <p class="good">Thank you. {mine.monthly_usd ? `${mine.name} is active.` : 'Your new plan is active in a moment.'}</p>}
+      {now.subscription === 'past_due' && (
+        <p class="refused" role="alert">
+          The last payment did not work. Check your card, so that your plan stays as it is.
+        </p>
+      )}
+      <Meter name="Chat" used={now.chat} limit={1} text={`${Math.floor(now.chat * 100)}% used`} />
+      <Meter name="Memory" {...now.memories} />
+      <Meter name="Additions by apps" {...now.adds} />
+      <Meter name="Searches by apps" {...now.searches} />
+      <p class="hint">Everything but the memory starts again on {day}. You never pay more than the price of your plan.</p>
+      {start.value!.payments && (
+        <div class="offers">
+          {plans.map((it) => (
+            <div key={it.id} class={it.id === now.plan ? 'mine' : it.id === wished ? 'wished' : undefined}>
+              <h3>{it.name}</h3>
+              <p>
+                <b>${it.monthly_usd}</b> {it.monthly_usd ? 'a month' : ''}
+              </p>
+              <p>
+                {it.monthly_usd > 0 && `${Math.round(it.chat_usd / plans[0]!.chat_usd)} times the chat of Free, `}
+                {count(it.memories)} notes, {count(it.adds)} additions and {count(it.searches)} searches by apps
+              </p>
+              {it.id === now.plan ? (
+                <span class="now">Your plan</span>
+              ) : now.subscription ? (
+                <Doing class="button quiet small" onClick={() => pay('/portal')}>
+                  Change to {it.name}
+                </Doing>
+              ) : (
+                it.monthly_usd > 0 && (
+                  <Doing class={`button small ${it.id === (wished ?? 'starter') ? '' : 'quiet'}`} onClick={() => pay('/checkout', { plan: it.id })}>
+                    Choose {it.name}
+                  </Doing>
+                )
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {start.value!.payments && now.customer && (
+        <Doing class="button quiet" onClick={() => pay('/portal')}>
+          Card, invoices and cancelling
+        </Doing>
+      )}
+    </section>
+  );
+}
+
+// ── How Clude answers, and how it looks ─────────────────────────────────────────────────────────
+
+const MOST = 2_000;
+
+function Manner() {
+  const before = me.value?.instructions ?? '';
+  const [text, setText] = useState(before);
+  const save = async () => {
+    await call('PUT', '/instructions', { instructions: text.trim() });
+    put({ me: { ...me.value!, instructions: text.trim() } });
+    tell('Kept. It applies from the next answer on');
+  };
+  if (!start.value!.chat) return null;
+  return (
+    <section>
+      <h2>How Clude should answer you</h2>
+      <label class="field">
+        <span>In your own words. Clude reads it before every answer.</span>
+        <textarea
+          rows={4}
+          maxLength={MOST}
+          placeholder="Short answers, please. Metric units. Tell me when you are not sure."
+          value={text}
+          onInput={(event) => setText(event.currentTarget.value)}
+        />
+      </label>
+      <Doing class="button quiet" onClick={save} disabled={text.trim() === before}>
+        Save
+      </Doing>
+    </section>
+  );
+}
+
+const LOOKS: [Theme, string][] = [
+  ['auto', 'Like the device'],
+  ['light', 'Light'],
+  ['dark', 'Dark'],
+];
+
+function Look() {
+  return (
+    <section>
+      <h2>Appearance</h2>
+      <fieldset class="choice">
+        <legend class="sr">Appearance</legend>
+        {LOOKS.map(([id, name]) => (
+          <label key={id}>
+            <input type="radio" name="look" checked={theme.value === id} onChange={() => setTheme(id)} />
+            {name}
+          </label>
+        ))}
+      </fieldset>
+    </section>
+  );
+}
+
+// ── What is kept ────────────────────────────────────────────────────────────────────────────────
+
+function Data() {
+  const deleteChats = async () => {
+    const yes = await sure({
+      title: 'Delete all chats?',
+      text: 'All your chats and their attachments are deleted for good. Your notes stay.',
+      action: 'Delete all chats',
+      type: 'delete',
+    });
+    if (!yes) return;
+    await call('DELETE', '/chats');
+    forgetChats();
+    tell('All chats are deleted');
+  };
+  const deleteAccount = async () => {
+    const paying = usage.value?.subscription ? ' Your subscription ends at once, without a refund for the rest of the month.' : '';
+    const yes = await sure({
+      title: 'Delete your account?',
+      text: `Your notes, chats, attachments, keys and connected apps are deleted for good.${paying} This cannot be undone.`,
+      action: 'Delete my account',
+      type: 'delete',
+    });
+    if (!yes) return;
+    await call('DELETE', '/account', { confirm: 'delete' });
+    forgetChats();
+    signedOut();
+    location.assign('/');
+  };
+  return (
+    <section>
+      <h2>Your data</h2>
+      <p>You can take everything with you as one file, and delete it whenever you like.</p>
+      <div class="buttons left">
+        <a class="button quiet" href="/api/app/export" download>
+          Save everything as a file
+        </a>
+        {start.value!.chat && (
+          <Doing class="button quiet" onClick={() => deleteChats().catch((error) => tell(said(error)))}>
+            Delete all chats
+          </Doing>
+        )}
+        <Doing class="button quiet red" onClick={() => deleteAccount().catch((error) => tell(said(error)))}>
+          Delete account
+        </Doing>
+      </div>
+      <p class="hint">
+        To delete your notes, go to <a href="/app/memory">Memory</a>.
+      </p>
+    </section>
+  );
+}

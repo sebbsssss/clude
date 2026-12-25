@@ -1,0 +1,160 @@
+title: Clude: one memory for all your AI
+description: Tell Clude something once, and every AI app you connect knows it. You can read, correct and delete everything it remembers.
+look: home
+---
+<section class="hero">
+  <div class="opening">
+    <h1>One memory for all your AI</h1>
+    <div class="lead">
+      <p>Tell Clude something once, and every AI app you connect knows it. You can read everything it has noted, correct it, and delete it.</p>
+      <form class="say" action="/app">
+        <label class="sr" for="say">Something Clude should remember about you</label>
+        <input id="say" data-say maxlength="2000" autocomplete="off" placeholder="I'm vegetarian and I live in Lisbon">
+        <button class="button">Start</button>
+      </form>
+      <p class="aside">Free to start. No card needed.</p>
+    </div>
+  </div>
+
+  <figure class="flow">
+    <figcaption>Example</figcaption>
+    <div class="window first">
+      <h2>In Clude, on Monday</h2>
+      <p class="me">We're moving to Porto in March. And please never forget: I'm allergic to peanuts.</p>
+    </div>
+    <ul class="kept" aria-label="What Clude remembers">
+      <li class="card">Is moving to Porto in March</li>
+      <li class="card">Is allergic to peanuts</li>
+    </ul>
+    <div class="later">
+      <div class="window">
+        <h2>In ChatGPT, two weeks later</h2>
+        <p class="me">What should I sort out first?</p>
+        <p>The flat in Porto. March is only nine weeks away.</p>
+      </div>
+      <div class="window">
+        <h2>In Claude, on a Thursday</h2>
+        <p class="me">What can I cook for six tonight?</p>
+        <p>A big vegetable curry with rice. I left the peanut sauce out.</p>
+      </div>
+    </div>
+  </figure>
+</section>
+
+<section class="part notes">
+  <div class="words">
+    <h2>You can read everything it knows</h2>
+    <p>Clude turns what you say into short notes in plain sentences. Each one shows where it came from. If a note is wrong, correct it or delete it, and every connected app works with the change.</p>
+    <p>When your life changes, so do the notes. The new city takes the place of the old one, and you can still look up what a note said before.</p>
+  </div>
+  <figure>
+    <figcaption>Example</figcaption>
+    <ul>
+      <li class="card"><p>Lives in Porto</p><small>from Clude, before: Lives in Lisbon</small></li>
+      <li class="card open"><p>Is allergic to peanuts</p><small>from Clude</small><span aria-hidden="true">Edit</span><span aria-hidden="true">Delete</span></li>
+      <li class="card"><p>Works as a nurse, mostly at night</p><small>from Claude</small></li>
+      <li class="card"><p>Has a dog called Rex</p><small>from ChatGPT</small></li>
+      <li class="card"><p>Likes short answers without small talk</p><small>written by you</small></li>
+    </ul>
+  </figure>
+</section>
+
+<section class="part apps" id="apps">
+  <div class="words">
+    <h2>Works with the apps you already use</h2>
+    <p>Give the app this address and sign in. From then on it can look up your notes and add new ones. You can disconnect it whenever you like.</p>
+    <p class="address"><code id="address">https://clude.io/mcp</code><button class="button small" data-copy="address">Copy</button></p>
+  </div>
+  <dl>
+    <div>
+      <dt>Claude</dt>
+      <dd>Open <a href="https://claude.ai/customize/connectors">Connectors</a>, choose Add, then “Add custom connector”, and paste the address. Clude is then there in the browser, on the desktop and on the phone.</dd>
+    </div>
+    <div>
+      <dt>ChatGPT</dt>
+      <dd>In the browser, open Settings, Apps, Advanced settings and switch on Developer mode. Then choose “Create app” and paste the address. OpenAI decides which plans may do this.</dd>
+    </div>
+    <div>
+      <dt>Claude Code</dt>
+      <dd><code>claude mcp add --transport http --scope user clude https://clude.io/mcp</code> Then type <code>/mcp</code> to sign in.</dd>
+    </div>
+    <div>
+      <dt>Cursor</dt>
+      <dd><a data-cursor href="/app/connect">Add Clude to Cursor</a>, then sign in.</dd>
+    </div>
+    <div>
+      <dt>Other apps</dt>
+      <dd>Clude speaks MCP, the standard most AI apps use to connect to other services. Wherever you can add an MCP server, you can add Clude.</dd>
+    </div>
+  </dl>
+</section>
+
+<section class="part build">
+  <div class="words">
+    <h2>Give your own app a memory</h2>
+    <p>Two calls are enough. Ask Clude before your model answers, and hand over the conversation afterwards. Clude picks out the facts, replaces the outdated ones, and forgets what people ask it to forget.</p>
+    <p><a class="button" href="/docs">Read the docs</a></p>
+  </div>
+  <pre tabindex="0" aria-label="Example"><code><i># After a conversation</i>
+curl https://clude.io/api/v1/memories \
+  -H "Authorization: Bearer $CLUDE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "mia", "messages": "I moved to Lisbon"}'
+
+<b>{"results": [{"event": "UPDATE",
+  "memory": "Lives in Lisbon",
+  "previous_memory": "Lives in Berlin", …}]}</b>
+
+<i># Before the next answer</i>
+curl https://clude.io/api/v1/memories/search \
+  -H "Authorization: Bearer $CLUDE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "mia", "query": "Where does she live?"}'</code></pre>
+</section>
+
+<section class="part prices">
+  <h2>Start free, pay when it grows</h2>
+  <div class="plans">
+{{plans}}
+  </div>
+  <p class="aside">You never pay more than the price of your plan. When something is used up, it waits for the next month, and nothing gets deleted. <a href="/pricing">More about the plans</a></p>
+</section>
+
+<section class="part questions">
+  <h2>Questions</h2>
+  <div>
+    <details>
+      <summary>What if I don't want something to be remembered?</summary>
+      <p>Clude shows what it has noted right below the answer, with a button to undo it. You can also start a chat without memory. Clude then neither looks anything up nor keeps anything.</p>
+    </details>
+    <details>
+      <summary>Can I delete everything?</summary>
+      <p>Yes: a single note, all notes, a chat, or your whole account with everything in it. It takes one click and a confirmation, and nobody has to approve it.</p>
+    </details>
+    <details>
+      <summary>Who answers me in Clude's chat?</summary>
+      <p>Claude, the AI models of Anthropic. You choose between Opus, Sonnet and Haiku. In a connected app, that app's own model answers and uses your notes.</p>
+    </details>
+    <details>
+      <summary>Can a connected app read my chats?</summary>
+      <p>No. It can search and list your notes, and add or change them if you allowed that. It never sees your chats with Clude, your attachments or your account.</p>
+    </details>
+    <details>
+      <summary>I have used ChatGPT for years. Can I bring that along?</summary>
+      <p>Yes. Clude gives you a sentence to send to your other assistant. Paste its answer into Clude, and it becomes notes that you can check one by one.</p>
+    </details>
+    <details>
+      <summary>Where are my notes?</summary>
+      <p>In our database, and only your account can reach them. The <a href="/privacy">privacy page</a> says which companies work for us and what each of them gets to see.</p>
+    </details>
+  </div>
+</section>
+
+<section class="closing">
+  <h2>What should it remember first?</h2>
+  <form class="say" action="/app">
+    <label class="sr" for="say-2">Something Clude should remember about you</label>
+    <input id="say-2" data-say maxlength="2000" autocomplete="off" placeholder="My name is…">
+    <button class="button">Start</button>
+  </form>
+</section>

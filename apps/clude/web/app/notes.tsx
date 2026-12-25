@@ -1,0 +1,109 @@
+// The cards: what Clude remembers, wherever it is shown.
+
+import type { ComponentChildren } from 'preact';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { call, said } from './api';
+import { usage, put } from './state';
+import type { Memory } from './types';
+import { grow, tell } from './ui';
+
+const SOURCES: Record<string, string> = {
+  chat: 'from your chats',
+  api: 'through the API',
+  import: 'brought over',
+  you: 'written by you',
+  mcp: 'from a connected app',
+};
+export const from = (source: string): string => SOURCES[source] ?? `from ${source}`;
+
+/** Keeps the numbers at the side right without asking the server again. */
+export function counted(difference: number): void {
+  const now = usage.value;
+  if (now) put({ usage: { ...now, memories: { ...now.memories, used: Math.max(0, now.memories.used + difference) } } });
+}
+
+export async function forgetNote(id: string): Promise<void> {
+  await call('DELETE', `/memories/${id}`);
+  counted(-1);
+}
+
+/** Deletes at once. Who did not mean it can take it back for a moment. */
+export async function forgetWithRegret(note: Pick<Memory, 'id' | 'memory' | 'event_date'>, back: (note: Memory) => void): Promise<boolean> {
+  try {
+    await forgetNote(note.id);
+  } catch (error) {
+    tell(said(error));
+    return false;
+  }
+  tell('Deleted', {
+    label: 'Undo',
+    run: () =>
+      call<Memory>('POST', '/memories', { memory: note.memory, ...(note.event_date && { event_date: note.event_date }) }).then(
+        (it) => {
+          counted(1);
+          back(it);
+        },
+        (error) => tell(said(error)),
+      ),
+  });
+  return true;
+}
+
+/** Writing or correcting a note, inside its card. */
+export function NoteForm({ text, onSave, onCancel, label = 'Save' }: { text: string; onSave: (text: string) => Promise<unknown>; onCancel: () => void; label?: string }) {
+  const [now, setNow] = useState(text);
+  const [busy, setBusy] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const it = field.current!;
+    it.focus();
+    it.setSelectionRange(it.value.length, it.value.length);
+  }, []);
+  useLayoutEffect(() => grow(field.current), [now]);
+  const save = async () => {
+    if (!now.trim() || busy) return;
+    if (now.trim() === text) return onCancel();
+    setBusy(true);
+    try {
+      await onSave(now.trim());
+    } catch (error) {
+      tell(said(error));
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      class="note-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') onCancel();
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          void save();
+        }
+      }}
+    >
+      <textarea ref={field} rows={1} maxLength={8000} aria-label="The note" value={now} onInput={(event) => setNow(event.currentTarget.value)} />
+      <div class="buttons">
+        <button type="button" class="button quiet small" onClick={onCancel}>
+          Cancel
+        </button>
+        <button class="button small" disabled={busy || !now.trim()}>
+          {label}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function Card({ children, about, class: look = '' }: { children: ComponentChildren; about?: ComponentChildren; class?: string }) {
+  return (
+    <div class={`card ${look}`}>
+      <div class="note">{children}</div>
+      {about && <div class="about">{about}</div>}
+    </div>
+  );
+}
