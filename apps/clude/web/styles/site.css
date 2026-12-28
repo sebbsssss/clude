@@ -318,6 +318,26 @@ figcaption {
   text-decoration-thickness: 1px;
 }
 
+/* The same the other way round, and below two notes stands what they say together. */
+.dreaming {
+  padding-top: 0;
+}
+.dreaming figure {
+  order: -1;
+}
+.dreaming .open {
+  margin-top: 40px;
+}
+.dreaming .open::after {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  left: 44px;
+  width: 1px;
+  height: 40px;
+  background: var(--blue);
+}
+
 .apps {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
@@ -670,6 +690,9 @@ details p {
   .questions,
   .closing {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .dreaming figure {
+    order: 0;
   }
   .apps .words {
     position: static;

@@ -100,6 +100,8 @@ impl File {
     async fn write(&self, start: String) -> Result<(), Stop> {
         self.send(format!("{start}\"memories\": [")).await?;
         self.memories_of(ME, &mut true).await?;
+        self.send("\n],\n\"dreams\": [".into()).await?;
+        self.dreams().await?;
         self.send("\n],\n\"memories_of_your_users\": [".into()).await?;
         self.memories_of_users().await?;
         self.send("\n],\n\"passages_of_your_users\": [".into()).await?;
@@ -144,6 +146,16 @@ impl File {
                 _ => return Ok(()),
             }
         }
+    }
+
+    /// Never more than a few, the newest first.
+    async fn dreams(&self) -> Result<(), Stop> {
+        let sql = "SELECT json_build_object('dream', d.dream, 'created_at', d.created_at, 'from',
+                            (SELECT json_agg(m.memory ORDER BY note.place) FROM unnest(d.rests_on) WITH ORDINALITY AS note(id, place)
+                               JOIN clude.memories m ON m.id = note.id))::text
+                     FROM clude.dreams d WHERE d.account_id = $1 AND d.dream IS NOT NULL ORDER BY d.created_at DESC";
+        let rows = self.db.rows(sql, params![self.account]).await?;
+        self.send_all(rows.iter().map(|row| row.get(0)), &mut true).await
     }
 
     /// One user after the other. Each page begins with whoever comes after the last one, so that also

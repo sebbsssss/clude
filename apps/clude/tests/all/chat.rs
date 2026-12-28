@@ -339,7 +339,7 @@ async fn a_late_lesson_changes_nothing_that_was_said_since() {
     world.outside.plan(Planned::failed(400));
     again(8).await;
     assert_eq!(world.messages(&gus, &last.chat()).await[1]["lesson"], "failed");
-    assert_eq!(world.app.db.one("SELECT count(*) FROM clude.jobs", &[]).await.unwrap().get::<_, i64>(0), 0);
+    assert_eq!(world.app.db.one("SELECT count(*) FROM clude.jobs WHERE kind <> 'dream'", &[]).await.unwrap().get::<_, i64>(0), 0);
 }
 
 #[tokio::test]
@@ -533,7 +533,7 @@ async fn what_could_not_be_kept_at_once_is_kept_later() {
     }
     assert_eq!((world.known(&gus).await, world.number(&gus, PASSAGES).await), (vec!["Lives in Turin".to_owned()], 1));
     let taught = "SELECT count(*) FROM clude.passages p JOIN clude.memories m ON p.taught = ARRAY[m.id] WHERE p.account_id = $1";
-    let left = "SELECT count(*) FROM clude.jobs WHERE $1::uuid IS NOT NULL";
+    let left = "SELECT count(*) FROM clude.jobs WHERE kind <> 'dream' AND $1::uuid IS NOT NULL";
     assert_eq!((world.number(&gus, taught).await, world.number(&gus, left).await), (1, 0));
 
     // An answer that broke off is not worth keeping.

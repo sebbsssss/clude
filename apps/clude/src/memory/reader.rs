@@ -1,4 +1,5 @@
-//! Asks Claude what a conversation changes. The one place where the memory uses a model.
+//! Asks Claude what a conversation changes. The one place where the memory uses a model, also to dream, see
+//! `dreams`.
 
 use anthropic::{
     ApiErrorKind, CallError,
@@ -8,7 +9,7 @@ use anthropic::{
     },
 };
 use jiff::civil::Date;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::{
@@ -63,15 +64,18 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// `spent` is told what each answer used, also when the answer turns out to be useless.
     pub async fn find_facts(&self, question: &Question<'_>, spent: &mut Spent) -> Result<Proposal, MemoryError> {
+        let rules = instructions(question.about_a_person, question.instructions);
+        self.ask(&rules, material(question.known, question.day, question.conversation), schema(), spent).await
+    }
+
+    /// An answer in this form. `spent` is told what each one used, also when it turns out to be useless.
+    pub async fn ask<T: DeserializeOwned>(&self, rules: &str, material: String, form: Value, spent: &mut Spent) -> Result<T, MemoryError> {
         // The rules are the same for every customer, so they are read from the cache on busy days.
-        let rules =
-            TextBlockParam::new(instructions(question.about_a_person, question.instructions)).cache_control(CacheControl::ephemeral());
-        let question = MessageParam::user(material(question.known, question.day, question.conversation));
-        let params = MessageCreateParams::new(self.model.as_str(), [question], MAX_TOKENS)
+        let rules = TextBlockParam::new(rules).cache_control(CacheControl::ephemeral());
+        let params = MessageCreateParams::new(self.model.as_str(), [MessageParam::user(material)], MAX_TOKENS)
             .system([rules])
-            .output_config(OutputConfig::new().effort(EffortLevel::Low).format(JsonOutputFormat::new(schema())));
+            .output_config(OutputConfig::new().effort(EffortLevel::Low).format(JsonOutputFormat::new(form)));
 
         // A second try only for an answer that came back in the wrong form.
         for _ in 0..2 {
@@ -90,8 +94,8 @@ impl Reader {
                     return Err(MemoryError::TooLong("Too many facts for one call. Split the conversation into smaller parts"));
                 }
                 Some(StopReason::EndTurn) => {
-                    if let Some(proposal) = parse(&answer) {
-                        return Ok(proposal);
+                    if let Some(good) = parse(&answer) {
+                        return Ok(good);
                     }
                 }
                 _ => {}
@@ -119,7 +123,7 @@ fn is_about_the_text(error: &CallError) -> bool {
 }
 
 /// Thinking comes first, so the answer is the last text, not the first block.
-fn parse(answer: &Answer) -> Option<Proposal> {
+fn parse<T: DeserializeOwned>(answer: &Answer) -> Option<T> {
     let text = answer.content.iter().rev().find_map(|block| match block {
         ContentBlock::Text(block) => Some(&block.text),
         _ => None,

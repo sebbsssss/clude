@@ -2,9 +2,10 @@
 //!
 //! There are two layers. Memories are short facts, always as they are now: somebody moves, and the old address
 //! is replaced. Passages are what was said itself, word for word, with its date: they answer what nobody
-//! thought worth noting.
+//! thought worth noting. Dreams are neither: they are guesses about what some of the facts mean together.
 
 pub mod check;
+mod dreams;
 pub mod instructions;
 mod passages;
 mod pieces;
@@ -21,7 +22,6 @@ use serde_json::{Value, json};
 use tokio::{sync::OnceCell, time::Instant};
 use uuid::Uuid;
 
-pub use self::store::Before;
 use self::{
     check::Change,
     passages::{Passages, passages},
@@ -30,6 +30,7 @@ use self::{
     store::Store,
     vectors::Vectors,
 };
+pub use self::{dreams::Dream, store::Before};
 use crate::{db::Db, models::Spent, secrets::fingerprint};
 
 /// How many known facts are shown to the model next to a new conversation, and how long they are together.
@@ -45,6 +46,9 @@ const RECALLED_LENGTH: usize = 10_000;
 /// to do with a question, two in three fit less.
 const SAID: i32 = 4;
 const SAID_MIN_SCORE: f64 = 0.4;
+/// So many dreams come along that rest on one of the few notes that fit the question best.
+const DREAMS: usize = 3;
+const BEST: usize = 5;
 /// The basics are what fits this best. They help with almost anything, but the question does not ask for
 /// them: a letter is signed with a name, a recipe leaves out what somebody is allergic to.
 const ABOUT: &str = "The person's name, home, family, work, languages, health and allergies, and how they want to be answered";
@@ -306,8 +310,26 @@ pub struct Found {
 #[derive(Debug, Default)]
 pub struct Recalled {
     pub notes: Vec<Memory>,
+    /// With the numbers of the notes they rest on, counted from 1.
+    pub dreams: Vec<(String, Vec<usize>)>,
     /// From earlier chats, word for word.
     pub said: Vec<Passage>,
+}
+
+impl Recalled {
+    /// Their numbers, when there is room for all of them. Those that are there already are not added again.
+    fn add(&mut self, notes: Vec<Memory>, room: &mut usize) -> Option<Vec<usize>> {
+        let place = |all: &[Memory], id: Uuid| all.iter().position(|note| note.id == id);
+        let new = notes.iter().filter(|note| place(&self.notes, note.id).is_none());
+        *room = room.checked_sub(new.map(|note| text::length(&note.memory)).sum())?;
+        let number = |note: Memory| {
+            place(&self.notes, note.id).unwrap_or_else(|| {
+                self.notes.push(note);
+                self.notes.len() - 1
+            }) + 1
+        };
+        Some(notes.into_iter().map(number).collect())
+    }
 }
 
 /// Which memories are wanted. What is not given does not matter.
@@ -664,18 +686,55 @@ impl Engine {
             };
             find(ABOUT, vector, BASICS).await
         };
-        let ((closest, said), basics) = tokio::try_join!(closest, basics)?;
-        let mut found: Vec<Memory> = Vec::new();
+        let ((closest, said), basics, dreams) = tokio::try_join!(closest, basics, self.store.dreams(account))?;
+        let best: Vec<Uuid> = closest.iter().take(BEST).map(|(memory, _)| memory.id).collect();
+        let mut recalled = Recalled { said: said.into_iter().map(|(passage, _)| passage).collect(), ..Recalled::default() };
         let mut room = RECALLED_LENGTH;
         for (memory, _) in closest.into_iter().chain(basics) {
-            let length = text::length(&memory.memory);
-            if length <= room && found.iter().all(|m| m.id != memory.id) {
-                room -= length;
-                found.push(memory);
+            recalled.add(vec![memory], &mut room);
+        }
+        // Whatever else they rest on comes with them. The search does not know what it has to do with the question.
+        let fitting = dreams.into_iter().filter(|dream| dream.rests_on.iter().any(|note| best.contains(&note.id)));
+        for Dream { dream, rests_on, .. } in fitting.take(DREAMS) {
+            if let Some(numbers) = recalled.add(rests_on, &mut room) {
+                recalled.dreams.push((dream, numbers));
             }
         }
-        Ok(Recalled { notes: found, said: said.into_iter().map(|(passage, _)| passage).collect() })
+        Ok(recalled)
     }
+
+    // ── Dreams ───────────────────────────────────────────────────────────────────────────────────
+
+    /// Goes over the account holder's notes while they are away and keeps what there is to notice. Returns
+    /// how many dreams came of it. `spent` is told what the model used, also when it fails.
+    pub async fn dream(&self, account: Uuid, spent: &mut Spent) -> Result<i32, MemoryError> {
+        let Some(reader) = &self.reader else { return Err(MemoryError::NotSetUp) };
+        let Some((notes, at)) = self.store.dream_over(account).await? else { return Ok(0) };
+        let noticed = self.store.noticed(account).await?;
+        let ideas = match reader.dream(notes, &noticed, text::day_of(at), spent).await {
+            // It would not want to the next time either. So wait until there are other notes.
+            Err(MemoryError::Declined | MemoryError::Unreadable | MemoryError::TooLong(_)) => Vec::new(),
+            ideas => ideas?,
+        };
+        self.store.keep_dreams(account, at, &ideas).await
+    }
+
+    /// What was noticed, the newest first.
+    pub async fn dreams(&self, account: Uuid) -> Result<Vec<Dream>, MemoryError> {
+        self.store.dreams(account).await
+    }
+
+    /// false when there is no such dream.
+    pub async fn delete_dream(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
+        self.store.delete_dream(account, id).await
+    }
+
+    /// Whether it may dream at all. Without that, nothing is left of what it has dreamed before.
+    pub async fn let_dream(&self, account: Uuid, on: bool) -> Result<(), MemoryError> {
+        self.store.let_dream(account, on).await
+    }
+
+    // ── Memories one by one ──────────────────────────────────────────────────────────────────────
 
     /// Undo one change to the account holder's memory. false when the memory says something else by now,
     /// or is gone: then nothing is touched.

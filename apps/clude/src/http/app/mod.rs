@@ -3,6 +3,7 @@
 
 mod chats;
 mod consent;
+mod dreams;
 mod files;
 mod leaving;
 mod memories;
@@ -46,6 +47,7 @@ pub fn routes(app: Shared) -> Router<Shared> {
         .route("/account", delete(leaving::delete))
         .merge(plan::routes())
         .merge(memories::routes())
+        .merge(dreams::routes())
         .merge(chats::routes())
         .merge(files::routes())
         .fallback(|| async { ApiError::not_found("There is nothing at this address") })
@@ -75,7 +77,7 @@ async fn welcome(app: &Shared, session: Option<&Session>, cookie: Option<&str>) 
     });
     if let Some(session) = session {
         let standing = app.accounts.standing(session.account).await?;
-        answer["me"] = json!({ "label": session.label, "instructions": standing.instructions });
+        answer["me"] = json!({ "label": session.label, "instructions": standing.instructions, "dreams": standing.may_dream });
         answer["usage"] = shown(&standing);
     }
     let mut response = Json(answer).into_response();

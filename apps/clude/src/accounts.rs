@@ -117,6 +117,8 @@ pub struct Standing {
     pub customer: bool,
     pub subscription: Option<Subscription>,
     pub instructions: String,
+    /// Whether Clude goes over their notes while they are away.
+    pub may_dream: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,9 +174,9 @@ impl Accounts {
         Ok(self.db.one("SELECT clude.count_reading($1, $2, $3, $4, $5, $6)", params).await?.get(0))
     }
 
-    /// The same for a conversation that failed on our side. That is our loss.
-    pub async fn count_loss(&self, caller: &Caller, spent: Spent) -> Result<()> {
-        self.db.rows("SELECT clude.note_cost($1, $2)", params![caller.account, spent.cost]).await?;
+    /// The same for what nobody has asked for, or what failed on our side. That is our loss.
+    pub async fn count_loss(&self, account: Uuid, spent: Spent) -> Result<(), DbError> {
+        self.db.rows("SELECT clude.note_cost($1, $2)", params![account, spent.cost]).await?;
         Ok(())
     }
 
@@ -186,7 +188,8 @@ impl Accounts {
                         a.memories_stored, a.max_memories, coalesce(u.chat_cost, 0), a.chat_budget,
                         p.start, clude.period_end(a.usage_anchor, now()), a.stripe_customer_id IS NOT NULL,
                         a.stripe_subscription_id IS NOT NULL, a.subscription_status, a.subscription_ends_at, a.instructions,
-                        (SELECT count(*) FROM clude.memories m WHERE m.account_id = a.id AND m.user_id = ' me'), a.passages_stored
+                        (SELECT count(*) FROM clude.memories m WHERE m.account_id = a.id AND m.user_id = ' me'), a.passages_stored,
+                        a.may_dream
                    FROM clude.accounts a
                   CROSS JOIN LATERAL (SELECT clude.period_start(a.usage_anchor, now()) AS start) p
                    LEFT JOIN clude.usage u ON u.account_id = a.id AND u.period_start = p.start
@@ -208,7 +211,12 @@ impl Accounts {
             instructions: row.get(15),
             own_memories: row.get(16),
             passages: row.get(17),
+            may_dream: row.get(18),
         })
+    }
+
+    pub async fn pays(&self, account: Uuid) -> Result<bool, DbError> {
+        Ok(self.db.row("SELECT 1 FROM clude.accounts WHERE id = $1 AND plan <> 'free'", params![account]).await?.is_some())
     }
 
     // ── Signing in ───────────────────────────────────────────────────────────────────────────────

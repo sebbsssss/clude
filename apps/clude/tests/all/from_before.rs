@@ -275,7 +275,10 @@ async fn people_are_brought_over_with_all_they_have() {
     assert_eq!(world.how_many("SELECT count(*) FROM clude.memories WHERE embedding IS NULL").await, 33);
     upkeep::round(&world.app).await.unwrap();
     assert_eq!(world.how_many("SELECT count(*) FROM clude.memories WHERE embedding IS NULL").await, 0);
-    assert_eq!(world.how_many("SELECT (SELECT count(*) FROM clude.unread) + (SELECT count(*) FROM clude.jobs)").await, 0);
+    assert_eq!(
+        world.how_many("SELECT (SELECT count(*) FROM clude.unread) + (SELECT count(*) FROM clude.jobs WHERE kind <> 'dream')").await,
+        0
+    );
     let mine = texts(&world.app(&ada, "GET", "/memories", None).await.ok(), "results");
     assert_eq!(mine.len(), 9);
     for fact in ["Has a cat", "Lives in Lisbon", "Is allergic to nuts"] {
@@ -456,7 +459,10 @@ async fn an_old_question_that_cannot_be_read_does_not_hold_up_the_others() {
         })
         .collect();
     assert_eq!(asked, "B?...B?B?", "three times, and in between the others");
-    assert_eq!(world.how_many("SELECT (SELECT count(*) FROM clude.unread) + (SELECT count(*) FROM clude.jobs)").await, 0);
+    assert_eq!(
+        world.how_many("SELECT (SELECT count(*) FROM clude.unread) + (SELECT count(*) FROM clude.jobs WHERE kind <> 'dream')").await,
+        0
+    );
 }
 
 #[tokio::test]
@@ -563,7 +569,7 @@ async fn somebody_with_two_old_wallets_gets_both_accounts_as_one() {
     }
     let counted = "SELECT memories_stored = 5 AND max_memories = 10004 FROM clude.accounts WHERE id = $1";
     assert!(world.app.db.one(counted, clude::params![bo.account]).await.unwrap().get::<_, bool>(0));
-    assert_eq!(world.how_many("SELECT count(*) FROM clude.jobs").await, 0);
+    assert_eq!(world.how_many("SELECT count(*) FROM clude.jobs WHERE kind <> 'dream'").await, 0);
 }
 
 #[tokio::test]

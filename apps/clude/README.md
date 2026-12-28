@@ -11,14 +11,15 @@ everything in its own database schema, `clude`.
 ## What it does
 
 People have one memory that all their AI apps share. They can chat in Clude, or connect the apps they
-already use. Everything Clude knows about them is in one list they can read, correct and delete.
+already use. Everything Clude knows about them is in one list they can read, correct and delete. While they
+are away, it goes over that list and points out what goes together.
 Developers use the same memory for the users of their own apps, through the API.
 
 ## How it is built
 
 | Folder | What is in it |
 |---|---|
-| `src/memory` | Learning from conversations, finding, correcting and forgetting |
+| `src/memory` | Learning from conversations, finding, correcting, forgetting and dreaming |
 | `src/accounts.rs`, `src/apps.rs` | People, their keys and plans, and the apps they have connected |
 | `src/http` | Everything that answers requests: pages, app, API, app connections, payments |
 | `src/chat` | Answers in the chat, with memory |
@@ -37,6 +38,9 @@ Rules the code keeps:
 - Next to the facts stands what was said, word for word, in passages of about 1,200 characters. Facts say
   what is true now, passages hold the details that are too small for a fact. What somebody deletes or
   wants to have forgotten goes from both.
+- What Clude dreams is a guess. It never changes a fact, and it is shown apart from them. Whatever writes a
+  dream has seen nothing but the facts that are shown with it, so when one of them is changed or deleted
+  and the dream goes as well, nothing is left of it.
 - Limits and allowances live in the database, because several copies of the program may run at once.
 - Nothing personal in the logs. Errors never show what the database said.
 
@@ -97,7 +101,8 @@ In this order:
 5. `CLUDE_API_KEY=… node checks/memory.mjs https://…` plays 117 invented conversations and shows what
    the memory made of them. It uses the real model, which costs about two cents. Run it again after
    every change of the words in `src/memory/instructions.rs` and after every change of the model. With
-   `claude-haiku-5-5` it was last played three times, and all 351 were right.
+   `claude-haiku-5-5` it was last played three times, and all 351 were right. It does not check the words
+   for dreaming in `src/memory/dreams.rs`.
 6. `node checks/longmemeval.mjs` plays LongMemEval, a public test of memory over long chat histories. The
    top of the file explains how. The last result is in
    [`benchmarks/longmemeval-s-2026-12`](../../benchmarks/longmemeval-s-2026-12/README.md).

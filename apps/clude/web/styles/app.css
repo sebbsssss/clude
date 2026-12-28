@@ -544,6 +544,15 @@ dialog::backdrop {
   max-width: 36em;
   color: var(--ink-2);
 }
+.noticed {
+  max-width: 560px;
+  margin-top: 28px;
+  animation: noted 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.noticed h2 {
+  margin-bottom: 8px;
+  font-size: 17px;
+}
 .beginnings {
   display: flex;
   flex-wrap: wrap;
@@ -791,6 +800,12 @@ dialog::backdrop {
 .card.undone {
   --card: var(--wash);
   --card-ink: var(--ink-3);
+  --card-ink-2: var(--ink-3);
+}
+/* A guess, not a note. */
+.card.dream {
+  --card: var(--wash);
+  --card-ink: var(--ink);
   --card-ink-2: var(--ink-3);
 }
 .learned,
@@ -1107,6 +1122,16 @@ dialog::backdrop {
 }
 .page > .notes {
   margin-top: 16px;
+}
+.page > .dreams {
+  gap: 10px;
+  margin-block: 32px 40px;
+}
+.dreams > p {
+  color: var(--ink-2);
+}
+.dreams > .notes {
+  width: 100%;
 }
 .more {
   display: flex;

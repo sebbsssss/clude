@@ -3,10 +3,10 @@
 use std::{future::Future, time::Duration};
 
 use axum::http::StatusCode;
-use jiff::{Timestamp, tz::TimeZone};
 use tracing::Instrument;
 
 use super::{App, Shared, fields::with_commas};
+pub use crate::memory::text::day_of;
 use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result, storage_full},
@@ -76,7 +76,7 @@ pub async fn learn(app: &Shared, caller: Caller, lesson: Lesson) -> (Caller, Res
             };
             if read {
                 let counted = if result.as_ref().is_err_and(|error| !error.counts) {
-                    app.accounts.count_loss(&began, spent).await
+                    app.accounts.count_loss(account, spent).await.map_err(ApiError::from)
                 } else {
                     app.accounts.count_reading(&began, spent).await.map(|now| used = now)
                 };
@@ -106,8 +106,4 @@ fn used_up(kind: Kind, caller: &Caller) -> ApiError {
         "monthly_limit_reached",
         format!("All {limit} {what} of this month are used. They start again on {day}, or choose a bigger plan"),
     )
-}
-
-pub fn day_of(moment: Timestamp) -> jiff::civil::Date {
-    moment.to_zoned_datetime(TimeZone::UTC).date()
 }

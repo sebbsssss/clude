@@ -20,6 +20,7 @@ export function SettingsPage() {
       </header>
       <Plan />
       <Manner />
+      <Dreaming />
       <Look />
       <Data />
       <section>
@@ -153,6 +154,37 @@ function Manner() {
       <Doing class="button quiet" onClick={save} disabled={text.trim() === before}>
         Save
       </Doing>
+    </section>
+  );
+}
+
+function Dreaming() {
+  const on = me.value?.dreams ?? false;
+  const [busy, setBusy] = useState(false);
+  const change = async () => {
+    setBusy(true);
+    try {
+      await call('PUT', '/dreams', { on: !on });
+      put({ me: { ...me.value!, dreams: !on } });
+      tell(on ? 'Clude does not dream any more' : 'Clude dreams again');
+    } catch (error) {
+      tell(said(error));
+    }
+    setBusy(false);
+  };
+  return (
+    <section>
+      <h2>Dreams</h2>
+      <p>
+        While you're away, Clude goes over your notes and looks for what goes together. It never changes a note, and what it finds
+        disappears when you change or delete a note it came from. If you switch this off, all dreams are deleted.
+      </p>
+      <div class="choice">
+        <label>
+          <input type="checkbox" checked={on} disabled={busy} onChange={() => void change()} />
+          Dream while I'm away
+        </label>
+      </div>
     </section>
   );
 }

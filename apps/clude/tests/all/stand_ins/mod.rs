@@ -37,6 +37,7 @@ struct Memory {
     published: HashMap<String, Value>,
     seen: Vec<(&'static str, Value)>,
     planned: VecDeque<Planned>,
+    planned_dreams: VecDeque<Planned>,
     speeches: VecDeque<Vec<Step>>,
     /// The pause between two pieces of an answer in the chat.
     typing: Duration,
@@ -44,7 +45,8 @@ struct Memory {
     files_ever: usize,
 }
 
-/// What Claude finds in the next conversation, instead of what it would find by itself.
+/// What Claude finds in the next conversation, or answers next while it dreams, instead of what it would
+/// answer by itself.
 pub struct Planned {
     pub wait: Duration,
     pub status: u16,
@@ -109,6 +111,14 @@ impl StandIns {
 
     fn planned(&self) -> Option<Planned> {
         self.memory.lock().unwrap().planned.pop_front()
+    }
+
+    pub fn plan_a_dream(&self, planned: Planned) {
+        self.memory.lock().unwrap().planned_dreams.push_back(planned);
+    }
+
+    fn planned_dream(&self) -> Option<Planned> {
+        self.memory.lock().unwrap().planned_dreams.pop_front()
     }
 
     /// How Claude answers the next message in the chat.

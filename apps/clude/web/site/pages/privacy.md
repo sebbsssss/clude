@@ -20,6 +20,8 @@ Clude exists to remember things about you. So this page says exactly what that m
 
 **Your chats.** What you write in Clude's chat, the answers, and which notes were used for them. A question and its answer are also kept in short pieces that can be searched, so that a later chat finds what you talked about before. These pieces go when you delete the chat, when you delete a note that came from them, and when you ask Clude to forget what they are about. Questions with a password in them are not kept that way. In a chat without memory, nothing becomes a note, and no other chat finds anything of it.
 
+**Dreams.** While you are away, a language model goes over your notes and writes down what some of them may mean together. With each dream we keep which notes it came from. It is deleted when one of these notes is changed or deleted, when you delete the dream itself, and after about three months at the latest. Of a dream that you delete we remember which notes it came from, but not what it said, so that it doesn't come back. You can switch dreaming off in the settings, and then all dreams are deleted.
+
 **Your attachments.** The files themselves are kept by Anthropic, whose model reads them, for as long as the chat exists. We keep the name and a small preview.
 
 **Your account.** The number of your login, the email address or the short form of the wallet you signed in with, your plan, how you want to be answered if you have told us, and how much you use. Of a sign-in, an app connection or an API key we keep only a fingerprint and the time of the last use, and of a key also its first letters, so that you recognise it.
@@ -36,7 +38,7 @@ We set one cookie, which keeps you signed in for 30 days. Your browser also reme
 | --- | --- | --- |
 | Supabase | Our database, in Sydney, Australia | Everything we store |
 | Vercel | Runs our program, in Sydney, Australia | Everything that passes through, and technical logs with internet addresses |
-| Anthropic, USA | Claude answers in the chat and finds the facts worth noting | What you write in the chat, your attachments, the notes and parts of earlier chats that fit, and conversations that developers hand over |
+| Anthropic, USA | Claude answers in the chat, finds the facts worth noting, and dreams | What you write in the chat, your attachments, the notes and parts of earlier chats that fit, up to 300 of your notes for a dream, and conversations that developers hand over |
 | Voyage AI, USA | Makes notes and conversations searchable | Notes, questions, chats with memory, and conversations that developers hand over |
 | Privy, USA | Signing in | Your email address or wallet |
 | Stripe | Payments | Your payment details and what stands on the invoice. We never see your whole card number. |

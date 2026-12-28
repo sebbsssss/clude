@@ -312,7 +312,7 @@ export function Menu({ label, choices, children, class: look = '' }: { label: st
 
 // ── Words for days and numbers ──────────────────────────────────────────────────────────────────
 
-const DAY = 86_400_000;
+export const DAY = 86_400_000;
 export const count = (n: number): string => n.toLocaleString('en-US');
 export const some = (n: number, one: string, many = `${one}s`): string => `${count(n)} ${n === 1 ? one : many}`;
 

@@ -44,6 +44,17 @@ pub async fn answer(State(own): State<StandIns>, Json(request): Json<Value>) -> 
         let words: Vec<&str> = last_text(&request).split_whitespace().take(4).collect();
         return Json(message(model, &format!("About: {}", words.join(" ")), "end_turn")).into_response();
     }
+    let rules = request["system"].to_string();
+    if rules.contains("goes over somebody's notes") {
+        own.see("dreams", &request);
+        return dreamed(&own, model, &json!({ "groups": pairs_in(last_text(&request)) })).await;
+    }
+    if rules.contains("noticed while they were away") {
+        own.see("told", &request);
+        let notes: Vec<String> = notes_in(last_text(&request)).into_iter().map(|note| note.to_lowercase()).collect();
+        let dream = format!("This could go together: {}.", notes.join(", and "));
+        return dreamed(&own, model, &json!({ "dream": dream, "until": null })).await;
+    }
     own.see("claude", &request);
     if let Some(planned) = own.planned() {
         sleep(planned.wait).await;
@@ -52,6 +63,27 @@ pub async fn answer(State(own): State<StandIns>, Json(request): Json<Value>) -> 
     let material = serde_json::from_str(last_text(&request)).unwrap_or_default();
     let found = json!({ "changes": facts_in(&material), "secret_lines": secrets_in(&material) });
     Json(message(model, &found.to_string(), "end_turn")).into_response()
+}
+
+// ── Dreaming ─────────────────────────────────────────────────────────────────────────────────────
+
+/// Unless something else was planned.
+async fn dreamed(own: &StandIns, model: &str, answer: &Value) -> Response {
+    let Some(planned) = own.planned_dream() else { return Json(message(model, &answer.to_string(), "end_turn")).into_response() };
+    sleep(planned.wait).await;
+    (StatusCode::from_u16(planned.status).unwrap(), Json(planned.answer)).into_response()
+}
+
+fn notes_in(material: &str) -> Vec<String> {
+    let lines = material.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    lines.filter_map(|note| Some(note["text"].as_str()?.to_owned())).collect()
+}
+
+/// Somebody who has something and somebody who likes something: that must have to do with each other.
+fn pairs_in(material: &str) -> Vec<Vec<usize>> {
+    let notes = notes_in(material);
+    let place = |start: &str| notes.iter().position(|note| note.starts_with(start)).map(|at| at + 1);
+    place("Has ").zip(place("Likes ")).map(|(has, likes)| vec![has, likes]).into_iter().collect()
 }
 
 fn last_text(request: &Value) -> &str {

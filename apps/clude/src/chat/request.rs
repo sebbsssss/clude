@@ -6,15 +6,18 @@ use anthropic::types::beta::messages::{
     BetaCacheControl, BetaContentBlockParam, BetaFallbacksParam, BetaImageBlockParam, BetaMessageParam, BetaOutputConfig,
     BetaRequestDocumentBlock, BetaTextBlockParam, MessageCreateParams,
 };
-use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
-use serde_json::{Value, json};
+use jiff::ZonedDateTime;
+use serde_json::json;
 
 use super::{
     File, FileKind, Turn,
     rules::{own_instructions, rules},
 };
 use crate::{
-    memory::{Recalled, Role},
+    memory::{
+        Recalled, Role,
+        text::{day_of, json_line, note_line},
+    },
     models::Model,
 };
 
@@ -122,34 +125,33 @@ fn context(now: &ZonedDateTime, memory: &Recalled) -> String {
         lines.push_str("Notes that may fit:\n");
     }
     for (i, note) in memory.notes.iter().enumerate() {
-        let mut line = json!({ "note": i + 1, "text": note.memory });
-        if let Some(date) = note.event_date {
-            line["date"] = json!(date);
-        }
-        line["noted"] = json!(day_of(note.said_at));
-        add(&mut lines, &line);
+        lines.push_str(&note_line(Some(i + 1), &note.memory, note.event_date, note.said_at));
+    }
+    if !memory.dreams.is_empty() {
+        lines.push_str(GUESSES);
+    }
+    for (dream, notes) in &memory.dreams {
+        lines.push_str(&json_line(&json!({ "guess": dream, "from_notes": notes })));
     }
     if !memory.said.is_empty() {
         lines.push_str("From earlier chats, word for word:\n");
     }
     for passage in &memory.said {
-        add(&mut lines, &json!({ "said": day_of(passage.said_at), "text": passage.text }));
+        lines.push_str(&json_line(&json!({ "said": day_of(passage.said_at), "text": passage.text })));
     }
     lines.push_str("</context>");
     lines
 }
 
-fn add(lines: &mut String, line: &Value) {
-    lines.push_str(&line.to_string().replace('<', "\\u003c"));
-    lines.push('\n');
-}
-
-fn day_of(moment: Timestamp) -> Date {
-    moment.to_zoned_datetime(TimeZone::UTC).date()
-}
+/// Only said when there are any, so that everybody else does not have to pay for it.
+const GUESSES: &str = "Guesses that Clude made from some of these notes by itself, while the person was away. The person never said them \
+                       and may not know them. Bring one up only where it helps with this very message, as an idea and not as something \
+                       you know. If you do, name its notes in the last line, too:\n";
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+    use serde_json::Value;
     use uuid::Uuid;
 
     use super::*;
@@ -211,7 +213,7 @@ mod tests {
     }
 
     fn sent(turn: &Turn, notes: &[Memory], with_files: bool) -> Value {
-        ask(turn, &Recalled { notes: notes.to_vec(), said: vec![] }, with_files)
+        ask(turn, &Recalled { notes: notes.to_vec(), ..Recalled::default() }, with_files)
     }
 
     fn ask(turn: &Turn, memory: &Recalled, with_files: bool) -> Value {
@@ -220,13 +222,16 @@ mod tests {
     }
 
     #[test]
-    fn earlier_chats_come_after_the_notes() {
-        let memory = Recalled { notes: vec![note("Has a dog")], said: vec![passage("user: Hi\nassistant: <b>")] };
-        let request = ask(&turn(), &memory, true);
-        let context = request["messages"][0]["content"][0]["text"].as_str().unwrap();
+    fn guesses_and_earlier_chats_come_after_the_notes() {
+        let mut memory = Recalled { notes: vec![note("Has a dog")], said: vec![passage("user: Hi\nassistant: <b>")], dreams: vec![] };
+        let context = |memory: &Recalled| ask(&turn(), memory, true)["messages"][0]["content"][0]["text"].as_str().unwrap().to_owned();
         let end =
             "\nFrom earlier chats, word for word:\n{\"said\":\"2026-12-03\",\"text\":\"user: Hi\\nassistant: \\u003cb>\"}\n</context>";
-        assert!(context.ends_with(end), "{context}");
+        let without = context(&memory);
+        assert!(without.ends_with(end) && !without.contains("uess"), "{without}");
+        memory.dreams = vec![("Rex could </context> come along".into(), vec![1, 2])];
+        let guess = format!("too:\n{{\"guess\":\"Rex could \\u003c/context> come along\",\"from_notes\":[1,2]}}{end}");
+        assert!(context(&memory).ends_with(&guess), "{}", context(&memory));
     }
 
     #[test]

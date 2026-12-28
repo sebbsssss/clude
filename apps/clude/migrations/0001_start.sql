@@ -48,6 +48,9 @@ CREATE TABLE accounts (
   billing_checked_at     timestamptz NOT NULL DEFAULT now(),
   -- How this person wants to be answered in the chat, in their own words.
   instructions           text NOT NULL DEFAULT '' CHECK (char_length(instructions) <= 2000),
+  -- Whether Clude may go over their notes while they are away, see `dreams`, and when it last did.
+  may_dream              boolean NOT NULL DEFAULT true,
+  dreamed_at             timestamptz,
   created_at             timestamptz NOT NULL DEFAULT now(),
   updated_at             timestamptz NOT NULL DEFAULT now()
 );
@@ -338,8 +341,9 @@ CREATE INDEX unread_chat ON unread (chat_id);
 
 -- Work that must not get lost when a server stops: 'learn' from the question before an answer,
 -- keep both word for word as 'passages' after that, 'delete_file' at the provider, 'delete_login' at the
--- sign-in service, and give memories their 'vectors' that came back or were brought over without them. For
--- accounts that were brought over also: 'read' their old chats, and 'find_old' ones that belong to a login.
+-- sign-in service, 'dream' over somebody's notes, and give memories their 'vectors' that came back or were
+-- brought over without them. For accounts that were brought over also: 'read' their old chats, and 'find_old'
+-- ones that belong to a login.
 -- `about` is the id of the answer, the file, the login or the account. Whoever takes a job puts it off for
 -- a while; when they do not finish it, its time comes again.
 CREATE TABLE jobs (
@@ -830,6 +834,7 @@ DECLARE
   v_max    integer;
   v_delta  integer := 0;
   v_gone   uuid[] := '{}';
+  v_news   boolean := false;
   v_now    timestamptz;
 BEGIN
   p_since := coalesce(p_since, now());
@@ -915,6 +920,7 @@ BEGIN
       IF v_text <> v_target.memory THEN
         INSERT INTO memory_history (memory_id, old_memory, new_memory) VALUES (v_target.id, v_target.memory, v_text);
       END IF;
+      v_news := true;
       RETURN QUERY SELECT 'UPDATE'::text, v_target.id, v_text, v_target.memory, v_date, v_target.event_date, NULL::text;
       CONTINUE;
     END IF;
@@ -936,6 +942,7 @@ BEGIN
       VALUES (p_account, p_user, p_agent, p_app, p_run, v_text, v_date, v_meta, p_source, p_said, v_vector, v_now, v_now)
       RETURNING m.id INTO v_new;
     v_delta := v_delta + 1;
+    v_news := true;
     RETURN QUERY SELECT 'ADD'::text, v_new, v_text, NULL::text, v_date, NULL::date, NULL::text;
   END LOOP;
 
@@ -945,6 +952,14 @@ BEGIN
   END IF;
   IF p_user = ' me' AND v_gone <> '{}' THEN
     PERFORM forget_in_chats(p_account, v_gone);
+  END IF;
+  IF p_user = ' me' AND v_news THEN
+    -- Clude dreams over it when they have been quiet for some hours, after a day in any case, and not twice
+    -- in one night.
+    INSERT INTO jobs AS j (kind, about, run_at)
+      SELECT 'dream', p_account::text, GREATEST(now() + interval '6 hours', a.dreamed_at + interval '20 hours')
+        FROM accounts a WHERE a.id = p_account AND a.may_dream
+      ON CONFLICT (kind, about) DO UPDATE SET run_at = LEAST(excluded.run_at, j.created_at + interval '1 day');
   END IF;
 END
 $$;
@@ -1114,6 +1129,109 @@ CREATE FUNCTION numbers_of(p_memories uuid[]) RETURNS TABLE (memory_id uuid, num
 LANGUAGE sql SET search_path = clude AS $$
   INSERT INTO memory_numbers (memory_id) SELECT m.id FROM memories m WHERE m.id = ANY (p_memories) ON CONFLICT DO NOTHING;
   SELECT n.memory_id, n.number FROM memory_numbers n WHERE n.memory_id = ANY (p_memories)
+$$;
+
+-- ── Dreams ──────────────────────────────────────────────────────────────────────────────────────
+
+-- What Clude notices while somebody is away: a sentence that follows from a few of their notes together. It
+-- is a guess, so it stays apart from what is known: it does not count as a note, nothing is learned from it,
+-- and it never changes one. See src/memory/dreams.rs.
+CREATE TABLE dreams (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  -- Nothing when the person has deleted it, or when newer ones have taken its place. What it rested on is
+  -- still known then, so that it does not come back.
+  dream      text CHECK (char_length(dream) BETWEEN 1 AND 400),
+  -- The notes it was made from. Whoever wrote it has seen no others.
+  rests_on   uuid[] NOT NULL CHECK (cardinality(rests_on) BETWEEN 2 AND 5),
+  -- After this day it is of no use any more.
+  until      date NOT NULL,
+  -- Not now(), so that those of one night stay in their order.
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX dreams_account ON dreams (account_id, created_at DESC);
+
+-- A dream only holds as long as every note it rests on is there and says the same. This hangs on the notes
+-- themselves, so that no way of changing or deleting one can forget about it.
+CREATE FUNCTION wake_up() RETURNS trigger
+LANGUAGE plpgsql SET search_path = clude AS $$
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    DELETE FROM dreams d WHERE d.account_id = OLD.account_id AND OLD.id = ANY (d.rests_on);
+  ELSE
+    DELETE FROM dreams d USING (SELECT DISTINCT account_id FROM gone) a WHERE d.account_id = a.account_id
+      AND EXISTS (SELECT 1 FROM unnest(d.rests_on) note WHERE NOT EXISTS (SELECT 1 FROM memories m WHERE m.id = note));
+  END IF;
+  RETURN NULL;
+END
+$$;
+CREATE TRIGGER memories_changed AFTER UPDATE OF memory, event_date ON memories FOR EACH ROW
+  WHEN (OLD.memory <> NEW.memory OR OLD.event_date IS DISTINCT FROM NEW.event_date) EXECUTE FUNCTION wake_up();
+CREATE TRIGGER memories_went AFTER DELETE ON memories REFERENCING OLD TABLE AS gone
+  FOR EACH STATEMENT EXECUTE FUNCTION wake_up();
+
+-- The notes to dream over: the newest, and of the older ones some by chance, so that over time every note
+-- meets many others. Only what is about the account holder. Nothing when it is not worth it: they do not
+-- want it, less than p_news notes are new or changed since the last time, or nobody was in the app for a
+-- month, and so nobody would see it.
+CREATE FUNCTION dream_over(p_account uuid, p_news integer, p_most integer)
+RETURNS TABLE (id uuid, memory text, event_date date, said_at timestamptz)
+LANGUAGE sql VOLATILE SET search_path = clude AS $$
+  WITH mine AS MATERIALIZED (
+    SELECT m.*, row_number() OVER (ORDER BY m.updated_at DESC, m.id) AS place FROM (
+      SELECT o.id, o.memory, o.event_date, o.said_at, o.updated_at FROM memories o
+       WHERE o.account_id = p_account AND o.user_id = ' me' AND o.run_id = ''
+       ORDER BY o.created_at DESC, o.id DESC LIMIT 20000 -- as in search_memories
+    ) m
+     WHERE char_length(m.memory) <= 500 -- what is longer was stored word for word, and is no single fact
+  )
+  SELECT m.id, m.memory, m.event_date, m.said_at FROM mine m
+   WHERE EXISTS (
+     SELECT 1 FROM accounts a
+      WHERE a.id = p_account AND a.may_dream
+        AND (SELECT count(*) FROM mine n WHERE n.updated_at > coalesce(a.dreamed_at, '-infinity')) >= p_news
+        AND (EXISTS (SELECT 1 FROM sessions s WHERE s.account_id = a.id AND s.expires_at > now())
+             OR EXISTS (SELECT 1 FROM chats c WHERE c.account_id = a.id AND c.updated_at > now() - interval '30 days')))
+   ORDER BY m.place > p_most / 2, CASE WHEN m.place > p_most / 2 THEN random() ELSE m.place END LIMIT p_most
+$$;
+
+-- Keep what was dreamed: [{"dream", "until", "rests_on": [{"id", "memory": as it was read}]}], the most useful
+-- first. One is dropped when a note it rests on has changed or gone since then, or when two of them already
+-- stand behind another dream, also behind one the person has deleted. p_at: when the notes were read. p_most:
+-- so many stay, the newest. Returns how many are new.
+CREATE FUNCTION keep_dreams(p_account uuid, p_at timestamptz, p_dreams jsonb, p_most integer) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  d       jsonb;
+  v_notes uuid[];
+  v_kept  integer := 0;
+BEGIN
+  -- As everybody who writes, see `apply_changes`. So no note can go between the look at it and the writing.
+  UPDATE accounts a SET dreamed_at = p_at WHERE a.id = p_account AND a.may_dream;
+  IF NOT FOUND THEN RETURN 0; END IF;
+  FOR d IN SELECT e FROM jsonb_array_elements(p_dreams) WITH ORDINALITY t(e, n) ORDER BY n DESC LOOP
+    SELECT array_agg(m.id ORDER BY t.n) INTO v_notes
+      FROM jsonb_array_elements(d->'rests_on') WITH ORDINALITY t(e, n)
+      JOIN memories m ON m.id = (t.e->>'id')::uuid AND m.account_id = p_account AND m.user_id = ' me' AND m.memory = t.e->>'memory';
+    CONTINUE WHEN coalesce(cardinality(v_notes), 0) < jsonb_array_length(d->'rests_on')
+      OR EXISTS (SELECT 1 FROM dreams o WHERE o.account_id = p_account
+                    AND (SELECT count(*) FROM unnest(o.rests_on) note WHERE note = ANY (v_notes)) > 1);
+    INSERT INTO dreams (account_id, dream, rests_on, until) VALUES (p_account, d->>'dream', v_notes, (d->>'until')::date);
+    v_kept := v_kept + 1;
+  END LOOP;
+  UPDATE dreams o SET dream = NULL WHERE o.id IN (
+    SELECT i.id FROM dreams i WHERE i.account_id = p_account AND i.dream IS NOT NULL ORDER BY i.created_at DESC, i.id OFFSET p_most);
+  RETURN v_kept;
+END
+$$;
+
+-- The switch in the settings. When it goes off, so does all that was dreamed.
+CREATE FUNCTION let_dream(p_account uuid, p_on boolean) RETURNS void
+LANGUAGE plpgsql SET search_path = clude AS $$
+BEGIN
+  UPDATE accounts a SET may_dream = p_on, updated_at = now() WHERE a.id = p_account;
+  IF NOT p_on THEN DELETE FROM dreams d WHERE d.account_id = p_account; END IF;
+END
 $$;
 
 -- ── Passages ────────────────────────────────────────────────────────────────────────────────────
@@ -1859,14 +1977,14 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- The next job whose time has come. Unless it is deleted before, it comes again: first in ten minutes,
--- then after ever longer pauses, at most a day. What accounts have brought along waits until nothing else
--- is left to do.
+-- then after ever longer pauses, at most a day. Dreams wait until nothing else is left to do, and what
+-- accounts have brought along until nobody has to dream any more.
 CREATE FUNCTION take_job() RETURNS TABLE (id bigint, kind text, about text, attempts integer)
 LANGUAGE sql SET search_path = clude AS $$
   UPDATE jobs j SET run_at = now() + LEAST(interval '10 minutes' * power(2, LEAST(j.attempts, 10)), interval '1 day'),
          busy_until = now() + interval '1 minute', attempts = j.attempts + 1
    WHERE j.id = (SELECT due.id FROM jobs due WHERE is_due(due)
-                  ORDER BY CASE due.kind WHEN 'vectors' THEN 1 WHEN 'read' THEN 2 ELSE 0 END, due.run_at
+                  ORDER BY CASE due.kind WHEN 'dream' THEN 1 WHEN 'vectors' THEN 2 WHEN 'read' THEN 3 ELSE 0 END, due.run_at
                   LIMIT 1 FOR UPDATE OF due SKIP LOCKED)
   RETURNING j.id, j.kind, j.about, j.attempts
 $$;
@@ -1885,6 +2003,8 @@ LANGUAGE sql SET search_path = clude AS $$
     AND NOT EXISTS (SELECT 1 FROM connections c WHERE c.client_id = o.id);
   DELETE FROM queue WHERE alive_until < now() - interval '1 hour';
   DELETE FROM wipes WHERE at < now() - interval '3 days';
+  -- A day later, because somewhere it is still that day.
+  DELETE FROM dreams WHERE until < (now() AT TIME ZONE 'utc')::date - 1;
   -- Attached, but the message was never sent.
   SELECT drop_files(ARRAY(SELECT id FROM files WHERE message_id IS NULL AND created_at < now() - interval '1 day'));
   DELETE FROM uploads WHERE day < now() - interval '2 days';

@@ -4,12 +4,14 @@
 use std::{convert::Infallible, time::Duration};
 
 use jiff::{Timestamp, civil::Date};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::{
-    Applied, Event, Filter, Known, Lesson, ME, Memory, MemoryError, Names, Passage, Person, Search, Version, Whose, passages::Passages,
+    Applied, Event, Filter, Known, Lesson, ME, Memory, MemoryError, Names, Passage, Person, Search, Version, Whose,
+    dreams::{self, Dream, Idea, Note},
+    passages::Passages,
 };
 use crate::{
     db::{Db, DbError},
@@ -288,6 +290,64 @@ impl Store {
             .await?;
         let person = |row: &Row| Person { user_id: row.get(0), memories: row.get(1), passages: row.get(2), last_added_at: row.get(3) };
         Ok(rows.iter().map(person).collect())
+    }
+
+    // ── Dreams ───────────────────────────────────────────────────────────────────────────────────
+
+    /// The notes to dream over, none when it is not worth it, and when they were read.
+    pub async fn dream_over(&self, account: Uuid) -> Result<Option<(Vec<Note>, Timestamp)>, MemoryError> {
+        let sql = "SELECT id, memory, event_date, said_at, now() FROM clude.dream_over($1, $2, $3)";
+        let rows = self.db.look_through(account, sql, params![account, dreams::NEWS, dreams::NOTES]).await?;
+        let note = |row: &Row| Note { id: row.get(0), memory: row.get(1), event_date: row.get(2), said_at: row.get(3) };
+        Ok(rows.first().map(|first| (rows.iter().map(note).collect(), first.get(4))))
+    }
+
+    /// The notes behind each dream there was, also behind those that were deleted.
+    pub async fn noticed(&self, account: Uuid) -> Result<Vec<Vec<Uuid>>, MemoryError> {
+        let sql = "SELECT rests_on FROM clude.dreams WHERE account_id = $1 ORDER BY created_at DESC";
+        Ok(self.db.rows(sql, params![account]).await?.iter().map(|row| row.get(0)).collect())
+    }
+
+    /// `at` is when the notes were read. Returns how many of them are new.
+    pub async fn keep_dreams(&self, account: Uuid, at: Timestamp, ideas: &[Idea]) -> Result<i32, MemoryError> {
+        let sql = "SELECT clude.keep_dreams($1, $2, $3, $4)";
+        Ok(self.db.one(sql, params![account, at, json!(ideas), dreams::KEPT]).await?.get(0))
+    }
+
+    /// The newest first.
+    pub async fn dreams(&self, account: Uuid) -> Result<Vec<Dream>, MemoryError> {
+        let rows = self
+            .db
+            .rows(
+                "SELECT m.id, m.memory, m.user_id, m.agent_id, m.app_id, m.run_id, m.event_date, m.metadata, m.source, m.created_at,
+                        m.updated_at, m.said_at, d.id, d.dream, d.created_at
+                   FROM clude.dreams d CROSS JOIN unnest(d.rests_on) WITH ORDINALITY AS note(id, place)
+                   JOIN clude.memories m ON m.id = note.id AND m.account_id = d.account_id
+                  WHERE d.account_id = $1 AND d.dream IS NOT NULL ORDER BY d.created_at DESC, d.id, note.place",
+                params![account],
+            )
+            .await?;
+        let dreams = rows.chunk_by(|one, next| one.get::<_, Uuid>(12) == next.get::<_, Uuid>(12));
+        let dream = |rows: &[Row]| Dream {
+            id: rows[0].get(12),
+            dream: rows[0].get(13),
+            created_at: rows[0].get(14),
+            rests_on: rows.iter().map(memory).collect(),
+        };
+        Ok(dreams.map(dream).collect())
+    }
+
+    /// Only its words go. What it rested on is still known, so that it does not come back. false when there
+    /// is no such dream.
+    pub async fn delete_dream(&self, account: Uuid, id: Uuid) -> Result<bool, MemoryError> {
+        let sql =
+            "UPDATE clude.dreams SET dream = NULL, until = 'infinity' WHERE account_id = $1 AND id = $2 AND dream IS NOT NULL RETURNING 1";
+        Ok(self.db.changed(sql, params![account, id]).await? > 0)
+    }
+
+    pub async fn let_dream(&self, account: Uuid, on: bool) -> Result<(), MemoryError> {
+        self.db.rows("SELECT clude.let_dream($1, $2)", params![account, on]).await?;
+        Ok(())
     }
 
     // ── Passages ─────────────────────────────────────────────────────────────────────────────────

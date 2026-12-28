@@ -2,6 +2,9 @@
 
 use std::borrow::Cow;
 
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use serde_json::{Map, Value, json};
+
 /// The first `length` characters.
 pub fn cut(text: &str, length: usize) -> &str {
     text.char_indices().nth(length).map_or(text, |(end, _)| &text[..end])
@@ -48,6 +51,26 @@ pub fn one_line(raw: &str, max: usize) -> String {
         Some(space) if length(&start[..space]) > max / 2 => start[..space].to_owned(),
         _ => start.trim_end().to_owned(),
     }
+}
+
+/// JSON on a line of its own, so that nothing in it can pass itself off as the next line, or as the end of
+/// the list.
+pub fn json_line(line: &Value) -> String {
+    format!("{}\n", line.to_string().replace('<', "\\u003c"))
+}
+
+/// A note the way models get to see it.
+pub fn note_line(number: Option<usize>, text: &str, date: Option<Date>, said_at: Timestamp) -> String {
+    let mut line = Map::new();
+    line.extend(number.map(|number| ("note".into(), json!(number))));
+    line.insert("text".into(), json!(text));
+    line.extend(date.map(|date| ("date".into(), json!(date))));
+    line.insert("noted".into(), json!(day_of(said_at)));
+    json_line(&line.into())
+}
+
+pub fn day_of(moment: Timestamp) -> Date {
+    moment.to_zoned_datetime(TimeZone::UTC).date()
 }
 
 /// Two sentences that differ only in case, spacing or a final full stop say the same.

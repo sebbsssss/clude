@@ -7,6 +7,7 @@ mod app;
 mod busy;
 mod chat;
 mod connect;
+mod dreams;
 mod from_before;
 mod leaving;
 mod passages;

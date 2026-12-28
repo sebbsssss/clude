@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { call, Problem, said } from '../api';
+import { allDreams, DreamCard, without } from '../dreams';
 import { Icon, Waiting } from '../icons';
 import { Card, counted, forgetWithRegret, from, keepNote, NoteForm } from '../notes';
 import { pieces } from '../pieces';
 import { go } from '../router';
 import { usage } from '../state';
-import type { Change, Memory, Page } from '../types';
+import type { Change, Dream, Memory, Page } from '../types';
 import { civil, day, Copy, Dialog, Menu, More, some, sure, tell, useBackTo } from '../ui';
 
 export function MemoryPage() {
   const [notes, setNotes] = useState<Memory[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
+  const [dreams, setDreams] = useState<Dream[]>([]);
   const [failed, setFailed] = useState(false);
   const [found, setFound] = useState<Memory[] | null>(null);
   const [words, setWords] = useState('');
@@ -22,9 +24,10 @@ export function MemoryPage() {
   const load = async () => {
     setFailed(false);
     try {
-      const page = await call<Page<Memory>>('GET', '/memories');
+      const [page, noticed] = await Promise.all([call<Page<Memory>>('GET', '/memories'), allDreams()]);
       setNotes(page.results);
       setNext(page.next_cursor);
+      setDreams(noticed);
     } catch {
       setFailed(true);
     }
@@ -60,6 +63,7 @@ export function MemoryPage() {
     const apply = (all: Memory[]) => all.flatMap((it) => (it.id === id ? (how(it) ?? []) : it));
     setNotes((all) => all && apply(all));
     setFound((all) => all && apply(all));
+    setDreams((all) => without(all, id));
   };
   const add = (note: Memory) => setNotes((all) => [note, ...(all ?? []).filter((it) => it.id !== note.id)]);
   const wipe = async () => {
@@ -75,6 +79,7 @@ export function MemoryPage() {
       counted(-own);
       setNotes([]);
       setNext(null);
+      setDreams([]);
       setFound(null);
       setWords('');
       tell('Clude has forgotten everything');
@@ -136,6 +141,12 @@ export function MemoryPage() {
           </button>
         </p>
       )}
+      {!found && !!dreams.length && (
+        <>
+          <Dreams dreams={dreams} set={setDreams} />
+          <h2>Notes</h2>
+        </>
+      )}
       {!shown && !failed && <Waiting />}
       {shown && (
         <ul class="notes">
@@ -172,6 +183,31 @@ export function MemoryPage() {
         />
       )}
     </main>
+  );
+}
+
+/** So many are shown at first. The notes should not have to be looked for. */
+const AT_FIRST = 3;
+
+function Dreams({ dreams, set }: { dreams: Dream[]; set: (how: (all: Dream[]) => Dream[]) => void }) {
+  const [all, setAll] = useState(false);
+  return (
+    <section class="dreams">
+      <h2>Dreams</h2>
+      <p>While you're away, Clude goes over your notes and looks for what goes together. These are guesses, not notes.</p>
+      <ul class="notes">
+        {(all ? dreams : dreams.slice(0, AT_FIRST)).map((dream) => (
+          <li key={dream.id}>
+            <DreamCard dream={dream} onDeleted={() => set((now) => now.filter((it) => it.id !== dream.id))} />
+          </li>
+        ))}
+      </ul>
+      {!all && dreams.length > AT_FIRST && (
+        <button type="button" class="plain" onClick={() => setAll(true)}>
+          Show all {dreams.length}
+        </button>
+      )}
+    </section>
   );
 }
 

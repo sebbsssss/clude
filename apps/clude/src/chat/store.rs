@@ -498,6 +498,12 @@ impl Store {
         Ok(())
     }
 
+    pub async fn job_waits_until_tomorrow(&self, id: i64) -> Result<(), DbError> {
+        let sql = "UPDATE clude.jobs SET run_at = date_trunc('day', now(), 'utc') + interval '1 day', attempts = 0 WHERE id = $1";
+        self.db.rows(sql, params![id]).await?;
+        Ok(())
+    }
+
     pub async fn job_done(&self, id: i64) -> Result<(), DbError> {
         self.db.rows("DELETE FROM clude.jobs WHERE id = $1", params![id]).await?;
         Ok(())

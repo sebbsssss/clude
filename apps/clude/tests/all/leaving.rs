@@ -28,6 +28,9 @@ async fn deleting_the_account_leaves_nothing() {
     let subscription = world.outside.bank.pay(url.rsplit('/').next().unwrap());
     world.app(&who, "POST", "/usage/refresh", json!({})).await.ok();
 
+    let dream = "INSERT INTO clude.dreams (account_id, dream, rests_on, until) VALUES ($1, 'x', ARRAY[$1, $1]::uuid[], 'infinity')";
+    world.sql(&who, dream).await;
+
     // Not by accident.
     for body in [json!({}), json!({ "confirm": true }), json!({ "confirm": "yes" })] {
         assert_eq!(world.app(&who, "DELETE", "/account", body).await.refused(400), "invalid_request");
@@ -48,7 +51,7 @@ async fn deleting_the_account_leaves_nothing() {
     let bank = &world.outside.bank;
     assert_eq!(bank.get(subscription["id"].as_str().unwrap()).unwrap()["status"], "canceled");
     assert_eq!(bank.get(subscription["customer"].as_str().unwrap()).unwrap()["deleted"], true);
-    for table in ["memories", "chats", "files", "sessions", "api_keys", "usage"] {
+    for table in ["memories", "dreams", "chats", "files", "sessions", "api_keys", "usage"] {
         assert_eq!(world.left(&who, table).await, 0, "{table}");
     }
     assert_eq!(world.app(&who, "GET", "/usage", None).await.refused(401), "not_signed_in");
@@ -78,7 +81,7 @@ async fn everything_can_be_taken_along() {
     let who = world.customer().await;
     world.app(&who, "PUT", "/instructions", json!({ "instructions": "Say \"hello\" first" })).await;
     let empty = world.app(&who, "GET", "/export", None).await.ok();
-    for list in ["memories", "memories_of_your_users", "passages_of_your_users", "chats"] {
+    for list in ["memories", "dreams", "memories_of_your_users", "passages_of_your_users", "chats"] {
         assert_eq!(empty[list], json!([]), "{list}");
     }
     assert_eq!(empty["account"], json!({ "signed_in_as": "test", "plan": "free", "instructions": "Say \"hello\" first" }));
@@ -116,6 +119,10 @@ async fn everything_can_be_taken_along() {
                     now() - make_interval(secs => n % 7) FROM generate_series(1, 1201) n",
         )
         .await;
+    let dreams = "INSERT INTO clude.dreams (account_id, dream, rests_on, until)
+                  SELECT $1, word, array_agg(id ORDER BY memory DESC), 'infinity' FROM clude.memories, unnest(ARRAY['They could meet', NULL]) word
+                   WHERE account_id = $1 AND user_id = ' me' GROUP BY word";
+    world.sql(&who, dreams).await;
     let answer = world.app(&who, "GET", "/export", None).await;
     assert!(answer.header("content-disposition").starts_with("attachment; filename=\"clude-20"));
     assert_eq!(answer.header("cache-control"), "no-store");
@@ -128,6 +135,9 @@ async fn everything_can_be_taken_along() {
     assert_eq!((&mine["memory"], &mine["event_date"]), (&json!("Lives in \"Porto\"\nsince May"), &json!("2026-03-01")));
     assert_eq!(mine["before"][0]["memory"], "Lives in Lisbon");
     assert!(["user_id", "agent_id", "run_id", "about"].iter().all(|name| mine.get(*name).is_none()));
+
+    let [dream] = all["dreams"].as_array().unwrap().as_slice() else { panic!("{}", all["dreams"]) };
+    assert_eq!((&dream["dream"], &dream["from"]), (&json!("They could meet"), &json!(["Lives in \"Porto\"\nsince May", "Likes chess"])));
 
     let theirs = all["memories_of_your_users"].as_array().unwrap();
     let mut numbers: Vec<i64> = theirs.iter().map(|it| it["metadata"]["n"].as_i64().unwrap()).collect();

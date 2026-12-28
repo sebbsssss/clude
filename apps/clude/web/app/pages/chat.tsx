@@ -3,6 +3,7 @@ import { memo } from 'preact/compat';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { call, type Problem, said } from '../api';
 import { type Conversation, conversation, fresh } from '../chats';
+import { Noticed } from '../dreams';
 import { asFile, attach, type Attached, MOST } from '../files';
 import { Icon, Waiting } from '../icons';
 import { Markdown } from '../markdown';
@@ -154,6 +155,7 @@ function Welcome({ chat }: { chat: Conversation }) {
         <p>
           Clude knows <a href="/app/memory">{some(known, 'thing')} about you</a> and answers with that in mind.
         </p>
+        <Noticed />
       </div>
     );
   }

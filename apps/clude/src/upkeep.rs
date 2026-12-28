@@ -1,19 +1,22 @@
 //! What has to be done without anybody asking: lessons nobody got to, files and logins that have to be
-//! deleted elsewhere, accounts that were brought over, plans to compare with the payment service, and old
-//! entries nobody needs any more.
+//! deleted elsewhere, notes to dream over, accounts that were brought over, plans to compare with the payment
+//! service, and old entries nobody needs any more.
 
 use std::time::Duration;
 
 use futures_util::future::join_all;
 use rand::RngExt;
 use tokio::time::{Instant, sleep};
+use uuid::Uuid;
 
-use crate::{chat::store::Job, db::DbError, http::Shared, memory::MemoryError};
+use crate::{chat::store::Job, db::DbError, http::Shared, memory::MemoryError, models::Spent};
 
 /// A question is looked through for facts so often before that is given up, which is about two days.
 /// Everything else is tried longer.
 const LEARN_TRIES: i32 = 9;
 const OTHER_TRIES: i32 = 12;
+/// Nobody waits for a dream, and the next new note is another occasion.
+const DREAM_TRIES: i32 = 5;
 
 /// This many jobs are done at the same time, and no new one is begun after this time.
 const HANDS: usize = 4;
@@ -77,6 +80,7 @@ async fn work(app: &Shared, end: Instant) -> Result<(), DbError> {
         match do_it(app, &job).await? {
             End::Done => app.jobs.job_done(job.id).await?,
             End::GoesOn => app.jobs.job_goes_on(job.id).await?,
+            End::Tomorrow => app.jobs.job_waits_until_tomorrow(job.id).await?,
             End::Later => {}
         }
     }
@@ -87,6 +91,8 @@ enum End {
     Done,
     /// A piece of it is done, and there is more.
     GoesOn,
+    /// Not today.
+    Tomorrow,
     /// It did not work. Its time comes again by itself.
     Later,
 }
@@ -110,6 +116,13 @@ async fn do_it(app: &Shared, job: &Job) -> Result<End, DbError> {
             let found = async { app.accounts.hand_over(&privy.wallets(&job.about).await?, &job.about).await };
             (found.await.is_ok(), OTHER_TRIES)
         }
+        ("dream", Some(_), _, Ok(account)) => {
+            // Free accounts have a day's money together, and this is not what it is for in the first place.
+            if !app.accounts.pays(account).await? && !app.free.is_open().await {
+                return Ok(End::Tomorrow);
+            }
+            (dream(app, account).await?, DREAM_TRIES)
+        }
         // These two are never given up.
         ("vectors", Some(chat), _, Ok(account)) => return Ok(piece_of(job, chat.fill_in_vectors(account).await)),
         ("read", Some(chat), _, Ok(account)) => return Ok(piece_of(job, chat.read_old_chat(account).await)),
@@ -121,6 +134,17 @@ async fn do_it(app: &Shared, job: &Job) -> Result<End, DbError> {
         return Ok(End::Done);
     }
     Ok(if done { End::Done } else { End::Later })
+}
+
+/// What it costs is not taken from what the person may use: they have not asked for it.
+async fn dream(app: &Shared, account: Uuid) -> Result<bool, DbError> {
+    let mut spent = Spent::default();
+    let dreamed = app.engine.dream(account, &mut spent).await;
+    app.accounts.count_loss(account, spent).await?;
+    if let Err(error) = &dreamed {
+        tracing::warn!(%error, "somebody's notes could not be dreamed over");
+    }
+    Ok(dreamed.is_ok())
 }
 
 fn piece_of(job: &Job, done: Result<bool, MemoryError>) -> End {

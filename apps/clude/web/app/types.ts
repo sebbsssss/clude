@@ -21,6 +21,8 @@ export interface Model {
 export interface Me {
   label: string;
   instructions: string;
+  /** Whether Clude goes over the notes while the person is away. */
+  dreams: boolean;
 }
 
 export interface Usage {
@@ -57,6 +59,13 @@ export interface Memory {
   about: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface Dream {
+  id: string;
+  dream: string;
+  created_at: string;
+  rests_on: { id: string; memory: string }[];
 }
 
 export interface Change {
