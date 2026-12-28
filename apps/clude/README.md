@@ -98,6 +98,9 @@ In this order:
    the memory made of them. It uses the real model, which costs about two cents. Run it again after
    every change of the words in `src/memory/instructions.rs` and after every change of the model. With
    `claude-haiku-5-5` it was last played three times, and all 351 were right.
+6. `node checks/longmemeval.mjs` plays LongMemEval, a public test of memory over long chat histories. The
+   top of the file explains how. The last result is in
+   [`benchmarks/longmemeval-s-2026-12`](../../benchmarks/longmemeval-s-2026-12/README.md).
 
 ## Bring people over
 
