@@ -24,6 +24,8 @@ pub struct Plan {
     /// What the chat may cost us in a month. People see it in percent.
     #[serde(skip_serializing)]
     pub chat_usd: f64,
+    /// Where a new chat starts, see `models::CHAT`. People can choose another one.
+    pub first_model: String,
     pub adds: i32,
     pub searches: i32,
     pub memories: i32,
@@ -51,11 +53,14 @@ pub fn find(id: &str) -> Option<&'static Plan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models;
 
     #[test]
     fn plans_make_sense() {
         assert_eq!(free().id, "free");
         assert!(!free().is_paid());
+        let first = |plan: &Plan| models::chat(&plan.first_model).expect("a model on offer").name;
+        assert_eq!(PLANS.iter().map(first).collect::<Vec<_>>(), ["Haiku 5.5", "Opus 5.6", "Opus 5.6"]);
         for pair in PLANS.windows(2) {
             let (small, big) = (&pair[0], &pair[1]);
             assert!(big.is_paid() && big.monthly_usd > small.monthly_usd);

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     stand_ins::Planned,
-    world::{Answer, World},
+    world::{Answer, MODEL, World},
 };
 
 fn texts(answer: &Value) -> Vec<&str> {
@@ -297,11 +297,11 @@ async fn free_accounts_share_what_a_day_may_cost() {
         (row.get::<_, i64>(0), row.get::<_, i64>(1))
     };
     world.api(&pays, "POST", "/memories", say("I live in Berlin")).await.ok();
-    world.app(&pays, "POST", "/chats", json!({ "text": "Hello" })).await;
+    world.app(&pays, "POST", "/chats", json!({ "text": "Hello", "model": MODEL })).await;
     assert_eq!(cost().await, (0, 0), "whoever pays is not counted here");
     world.api(&free, "POST", "/memories", say("I live in Berlin")).await.ok();
     assert_eq!(cost().await, (20, 1));
-    world.app(&free, "POST", "/chats", json!({ "text": "Hello" })).await;
+    world.app(&free, "POST", "/chats", json!({ "text": "Hello", "model": MODEL })).await;
     let sql = "SELECT (read_cost + chat_cost)::bigint FROM clude.usage WHERE account_id = $1";
     let theirs: i64 = world.app.db.one(sql, clude::params![free.account]).await.unwrap().get(0);
     assert!(theirs > 20);
@@ -318,7 +318,7 @@ async fn free_accounts_wait_when_the_day_is_used_up() {
     let wait: i64 = refused.header("retry-after").parse().unwrap();
     assert!((1..=86_400).contains(&wait), "{wait}");
     assert_eq!(world.app(&free, "POST", "/memories/learn", json!({ "text": "I live in Berlin" })).await.refused(429), "free_used_up");
-    let chat = world.app(&free, "POST", "/chats", json!({ "text": "Hello" })).await;
+    let chat = world.app(&free, "POST", "/chats", json!({ "text": "Hello", "model": MODEL })).await;
     assert_eq!(chat.refused(429), "free_used_up");
     assert_eq!(world.app(&free, "GET", "/chats", None).await.ok()["results"], json!([]));
     assert!(world.outside.seen("claude").is_empty() && world.outside.seen("chat").is_empty());
@@ -330,7 +330,7 @@ async fn free_accounts_wait_when_the_day_is_used_up() {
     let found = world.api(&free, "POST", "/memories/search", json!({ "user_id": "mia", "query": "Berlin" })).await;
     assert_eq!(texts(&found.ok()), ["Lives in Berlin"]);
     assert_eq!(events(&world.api(&pays, "POST", "/memories", say("I live in Berlin")).await), ["ADD"]);
-    assert_eq!(world.app(&pays, "POST", "/chats", json!({ "text": "Hello" })).await.status, 200);
+    assert_eq!(world.app(&pays, "POST", "/chats", json!({ "text": "Hello", "model": MODEL })).await.status, 200);
 }
 
 #[tokio::test]

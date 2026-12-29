@@ -1,10 +1,11 @@
 // The chats: the list at the side, and the ones that have been opened.
 
 import { batch, computed, signal } from '@preact/signals';
+import plans from 'offers';
 import { call, Problem, said, stream } from './api';
 import type { Attached } from './files';
 import { go, path } from './router';
-import { me, put, recall, remember, start } from './state';
+import { me, put, recall, remember, start, usage } from './state';
 import type { ChatEvent, ChatHead, Message, Page } from './types';
 
 // ── The list ────────────────────────────────────────────────────────────────────────────────────
@@ -318,7 +319,7 @@ export class Conversation {
 
   choose(model: string): void {
     this.chosen.value = model;
-    remember('clude:model', model);
+    remember(lastModel(), model);
   }
 
   // ── Attachments ──
@@ -335,11 +336,15 @@ export class Conversation {
   }
 }
 
-/** The model that was chosen last. */
+/** A choice belongs to the plan it was made on: whoever saved on Free gets the best model once they pay. */
+const lastModel = () => `clude:model:${usage.value?.plan}`;
+
+/** The model that was chosen last, or else the one the plan starts with. */
 function favourite(): string {
   const models = start.value?.models ?? [];
-  const last = recall('clude:model');
-  return models.find((it) => it.id === last)?.id ?? models[0]?.id ?? '';
+  const first = plans.find((it) => it.id === usage.value?.plan)?.first_model;
+  const known = [recall(lastModel()), first].find((id) => models.some((it) => it.id === id));
+  return known ?? models[0]?.id ?? '';
 }
 
 /** Chats that have been open since this page was loaded. Coming back to one is instant. */

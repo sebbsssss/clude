@@ -91,6 +91,9 @@ impl Answer {
     }
 }
 
+/// Who answers in the chat where it does not matter who. The app always says it.
+pub const MODEL: &str = clude::models::CHAT[0].id;
+
 pub struct Customer {
     pub account: Uuid,
     pub key: String,

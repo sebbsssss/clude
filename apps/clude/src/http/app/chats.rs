@@ -65,7 +65,8 @@ struct Asked {
 
 fn asked(fields: &mut Fields) -> Result<Asked> {
     let text = fields.text("text", 32_000)?;
-    let model = fields.take("model", "is not one of the models on offer", |v| models::chat(v.as_str()?))?.unwrap_or(&models::CHAT[0]);
+    let model = fields.take("model", "is not one of the models on offer", |v| models::chat(v.as_str()?))?;
+    let model = Fields::needed("model", model, "is missing")?;
     let zone = fields.text("time_zone", 100)?.unwrap_or_default();
     let now = Timestamp::now();
     // Some browsers do not know where they are.

@@ -2,14 +2,14 @@
 
 use std::time::Duration;
 
-use clude::{models::CHAT, upkeep};
+use clude::upkeep;
 use reqwest::Response;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::{
     stand_ins::{Planned, Step},
-    world::{Customer, World},
+    world::{Customer, MODEL, World},
 };
 
 /// Reads an answer while it is written.
@@ -85,7 +85,8 @@ fn what_was_learned(list: &Value) -> Vec<(String, String)> {
 }
 
 impl World {
-    async fn begin(&self, who: &Customer, path: &str, body: Value) -> Reading {
+    async fn begin(&self, who: &Customer, path: &str, mut body: Value) -> Reading {
+        body.as_object_mut().unwrap().entry("model").or_insert(MODEL.into());
         let request = self.http.post(format!("{}/api/app{path}", self.site)).header("cookie", self.cookie(who));
         let response = request.header("origin", &self.site).body(body.to_string()).send().await.unwrap();
         assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
@@ -149,7 +150,7 @@ async fn an_answer_uses_what_is_known_and_says_so() {
     assert_eq!(messages[1]["content"], json!(text));
     assert_eq!(messages[1]["state"], "done");
     assert_eq!(messages[1]["recalled"], *recalled);
-    assert_eq!(messages[1]["model"], CHAT[0].id);
+    assert_eq!(messages[1]["model"], MODEL);
     let list = world.app(&ana, "GET", "/chats", None).await.ok();
     assert_eq!(list["results"][0]["title"], "About: What should I cook");
     assert_eq!(list["results"][0]["memory"], true);
@@ -621,7 +622,7 @@ async fn an_answer_can_be_stopped() {
     let chat = reading.chat();
     let body = json!({ "answer": reading.id("answer"), "seen": 13 });
     // While it is written, nothing else happens in this chat.
-    assert_eq!(world.app(&gwen, "POST", &chat, json!({ "text": "Hello?" })).await.refused(409), "writing");
+    assert_eq!(world.app(&gwen, "POST", &chat, json!({ "text": "Hello?", "model": MODEL })).await.refused(409), "writing");
     assert_eq!(world.app(&gwen, "POST", &format!("{chat}/stop"), body).await.status, 204);
     let reading = reading.whole().await;
     assert_eq!(reading.state(), "stopped");
@@ -716,7 +717,7 @@ async fn the_budget_holds_and_only_real_costs_count() {
 
     // Four fifths are for the big models.
     world.set(&kim, "chat_budget = 30000").await;
-    let refused = world.app(&kim, "POST", &answer.chat(), json!({ "text": "Hi" })).await;
+    let refused = world.app(&kim, "POST", &answer.chat(), json!({ "text": "Hi", "model": MODEL })).await;
     assert_eq!(refused.refused(402), "model_used_up");
     assert!(refused.text.contains("Haiku 5.5"), "{}", refused.text);
     let fast = json!({ "text": "Hi", "model": "claude-haiku-5-5" });
@@ -849,7 +850,7 @@ async fn files_are_read_shown_and_deleted_with_the_chat() {
     let asked = &world.outside.seen("chat")[1]["messages"];
     assert_eq!(asked[0]["content"][1]["source"], json!({ "type": "file", "file_id": "file_1" }));
     // A file belongs to one message.
-    let twice = world.app(&lea, "POST", "/chats", json!({ "text": "x", "files": [text["id"]] })).await;
+    let twice = world.app(&lea, "POST", "/chats", json!({ "text": "x", "files": [text["id"]], "model": MODEL })).await;
     assert_eq!(twice.refused(409), "files_gone");
 
     // One of them is lost at Anthropic. The rest can be answered all the same.
@@ -943,10 +944,10 @@ async fn other_people_get_nowhere() {
 
     let nothing = [
         ("GET", chat.clone(), None),
-        ("POST", chat.clone(), Some(json!({ "text": "Hi" }))),
+        ("POST", chat.clone(), Some(json!({ "text": "Hi", "model": MODEL }))),
         ("PATCH", chat.clone(), Some(json!({ "title": "x" }))),
         ("DELETE", chat.clone(), None),
-        ("POST", format!("{chat}/retry"), Some(json!({ "question": answer.id("question") }))),
+        ("POST", format!("{chat}/retry"), Some(json!({ "question": answer.id("question"), "model": MODEL }))),
         ("POST", format!("{chat}/undo"), Some(json!({ "answer": answer.id("answer"), "memory": memory }))),
         ("GET", format!("/files/{picture}/preview"), None),
         ("GET", "/chats/nonsense".into(), None),
@@ -954,7 +955,7 @@ async fn other_people_get_nowhere() {
     for (method, path, body) in nothing {
         assert_eq!(world.app(&eve, method, &path, body).await.refused(404), "not_found", "{method} {path}");
     }
-    let stolen = world.app(&eve, "POST", "/chats", json!({ "text": "Read this", "files": [file] })).await;
+    let stolen = world.app(&eve, "POST", "/chats", json!({ "text": "Read this", "files": [file], "model": MODEL })).await;
     assert_eq!(stolen.refused(409), "files_gone");
     world.app(&eve, "DELETE", &format!("/files/{}", file.as_str().unwrap()), None).await;
     world.app(&eve, "POST", &format!("{chat}/stop"), json!({ "answer": answer.id("answer"), "seen": 0 })).await;
@@ -979,7 +980,7 @@ async fn a_chat_goes_on_after_its_server_has_died() {
         )
     };
     world.sql(&quinn, &set("now() - interval '10 seconds'")).await;
-    assert_eq!(world.app(&quinn, "POST", &chat, json!({ "text": "Hi" })).await.refused(409), "writing");
+    assert_eq!(world.app(&quinn, "POST", &chat, json!({ "text": "Hi", "model": MODEL })).await.refused(409), "writing");
     assert_eq!(world.messages(&quinn, &chat).await[1]["state"], "writing");
     world.sql(&quinn, &set("now() - interval '2 minutes'")).await;
     assert_eq!(world.messages(&quinn, &chat).await[1]["state"], "failed");
@@ -991,11 +992,12 @@ async fn wrong_calls_are_explained() {
     let world = World::new().await;
     let rui = world.customer().await;
     for (body, about) in [
-        (json!({}), "Send a text or a file"),
+        (json!({ "model": MODEL }), "Send a text or a file"),
+        (json!({ "text": "x" }), "model is missing"),
         (json!({ "text": "  " }), "text must be a text of 1 to 32,000"),
         (json!({ "text": "x", "model": "gpt" }), "model is not one of the models"),
         (json!({ "text": "x", "files": ["1"] }), "files must be a list"),
-        (json!({ "text": "x", "file": [] }), "Unknown field: file"),
+        (json!({ "text": "x", "file": [], "model": MODEL }), "Unknown field: file"),
     ] {
         let answer = world.app(&rui, "POST", "/chats", body).await;
         assert_eq!(answer.refused(400), "invalid_request");

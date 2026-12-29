@@ -3,7 +3,7 @@
 use clude::upkeep;
 use serde_json::{Value, json};
 
-use crate::world::{Customer, World};
+use crate::world::{Customer, MODEL, World};
 
 impl World {
     async fn left(&self, who: &Customer, table: &str) -> i64 {
@@ -23,7 +23,7 @@ async fn deleting_the_account_leaves_nothing() {
     }
     let file = world.raw(&who, "POST", "/files?name=a.txt", b"hello".to_vec()).await.ok();
     assert_eq!(world.outside.files(), 1);
-    world.app(&who, "POST", "/chats", json!({ "text": "Hi", "files": [file["id"]] })).await;
+    world.app(&who, "POST", "/chats", json!({ "text": "Hi", "files": [file["id"]], "model": MODEL })).await;
     let url = world.app(&who, "POST", "/checkout", json!({ "plan": "pro" })).await.ok()["url"].as_str().unwrap().to_owned();
     let subscription = world.outside.bank.pay(url.rsplit('/').next().unwrap());
     world.app(&who, "POST", "/usage/refresh", json!({})).await.ok();
@@ -99,7 +99,7 @@ async fn everything_can_be_taken_along() {
     let path = format!("/memories/{}", note["note"]["id"].as_str().unwrap());
     world.app(&who, "PATCH", &path, json!({ "memory": "Lives in \"Porto\"\nsince May" })).await.ok();
     for n in 0..3 {
-        let first = world.app(&who, "POST", "/chats", json!({ "text": format!("Question {n}"), "memory": false })).await;
+        let first = world.app(&who, "POST", "/chats", json!({ "text": format!("Question {n}"), "memory": false, "model": MODEL })).await;
         assert_eq!(first.status, 200);
     }
     // Somebody goes on with the first one. That does not move it.

@@ -13,6 +13,8 @@ declare module 'offers' {
     monthly_usd: number;
     /** How many times the chat of the free plan. */
     chat_times: number;
+    /** The model a new chat starts with. */
+    first_model: string;
     adds: number;
     searches: number;
     memories: number;

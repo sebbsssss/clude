@@ -33,7 +33,7 @@ pub struct Model {
     pub share: f64,
 }
 
-/// The first one is where every new chat starts.
+/// As people see them, the best one first. Where a new chat starts is up to the plan, see `plans.json`.
 pub const CHAT: &[Model] = &[
     Model {
         id: "claude-opus-5-6",
@@ -58,7 +58,7 @@ pub const CHAT: &[Model] = &[
         name: "Haiku 5.5",
         about: "Fastest, hardly uses your budget",
         stand_in: false,
-        effort: BetaEffortLevel::Low,
+        effort: BetaEffortLevel::Medium,
         history: 80_000,
         share: 1.0,
     },

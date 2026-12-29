@@ -6,7 +6,7 @@ use tokio_postgres::NoTls;
 
 use crate::{
     stand_ins::Planned,
-    world::{Answer, Customer, World},
+    world::{Answer, Customer, MODEL, World},
 };
 
 const ADA: &str = "did:privy:ada1";
@@ -403,7 +403,7 @@ async fn an_old_question_that_is_corrected_is_not_learned_as_it_was() {
     let chat = format!("/chats/{}", chats["results"][0]["id"].as_str().unwrap());
     let question = world.app(&ada, "GET", &chat, None).await.ok()["messages"][0].clone();
     assert_eq!(question["content"], "I moved to\n Lisbon and I have a cat");
-    let body = json!({ "question": question["id"], "text": "I moved to Porto" });
+    let body = json!({ "question": question["id"], "text": "I moved to Porto", "model": MODEL });
     assert_eq!(world.app(&ada, "POST", &format!("{chat}/retry"), body).await.status, 200);
     upkeep::round(&world.app).await.unwrap();
     let known = texts(&world.app(&ada, "GET", "/memories", None).await.ok(), "results");

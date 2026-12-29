@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     stand_ins::{Planned, Step},
-    world::{Customer, World},
+    world::{Customer, MODEL, World},
 };
 
 const FIVE: [&str; 5] = ["Has a bike", "Likes rivers", "Speaks Dutch", "Works as a nurse", "Lives in Porto"];
@@ -163,7 +163,7 @@ async fn a_dream_goes_with_any_of_its_notes() {
     world.note(&ana, &["Likes rivers", "Has a bike"]).await;
 
     again().await;
-    let answer = world.app(&ana, "POST", "/chats", json!({ "text": "Please forget everything" })).await;
+    let answer = world.app(&ana, "POST", "/chats", json!({ "text": "Please forget everything", "model": MODEL })).await;
     assert_eq!(answer.status, 200);
     none("forgotten in the chat").await;
 
@@ -336,7 +336,7 @@ async fn the_chat_knows_what_was_noticed_and_that_it_is_a_guess() {
     let world = World::alone().await;
     let mia = world.dreamer().await;
     let context = async |text: &str| -> String {
-        let answer = world.app(&mia, "POST", "/chats", json!({ "text": text })).await;
+        let answer = world.app(&mia, "POST", "/chats", json!({ "text": text, "model": MODEL })).await;
         assert_eq!(answer.status, 200);
         let request = world.outside.seen("chat").pop().unwrap();
         request["messages"][0]["content"][0]["text"].as_str().unwrap().to_owned()

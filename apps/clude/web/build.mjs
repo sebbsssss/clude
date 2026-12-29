@@ -187,18 +187,22 @@ function planTable() {
   // see src/models.rs.
   const about = (n) => count(Number(n.toPrecision(n < 1000 ? 1 : 2)));
   return plans
-    .map(
-      (plan) => `<article class="plan${plan.id === 'starter' ? ' chosen' : ''}">
+    .map((plan) => {
+      const [opus, haiku] = [about((plan.chat_usd * 0.8) / 0.022), about(plan.chat_usd / 0.001)];
+      const chat = plan.first_model.includes('haiku')
+        ? `about ${haiku} answers a month from Haiku, or about ${opus} from Opus`
+        : `about ${opus} answers a month from Opus, or about ${haiku} from Haiku`;
+      return `<article class="plan${plan.id === 'starter' ? ' chosen' : ''}">
   <h2>${plan.name}</h2>
   <p class="price"><b>$${plan.monthly_usd}</b> ${plan.monthly_usd ? 'a month' : 'for as long as you like'}</p>
   <ul>
-    <li><b>Chat</b> about ${about((plan.chat_usd * 0.8) / 0.022)} answers a month from Opus, or about ${about(plan.chat_usd / 0.001)} from Haiku</li>
+    <li><b>Chat</b> ${chat}</li>
     <li><b>Memory</b> ${count(plan.memories)} notes</li>
     <li><b>Apps and API</b> ${count(plan.adds)} additions and ${count(plan.searches)} searches a month</li>
   </ul>
   <a class="button${plan.id === 'starter' ? '' : ' quiet'}" href="/app${plan.monthly_usd ? `/settings?plan=${plan.id}` : ''}">${plan.monthly_usd ? `Choose ${plan.name}` : 'Start free'}</a>
-</article>`,
-    )
+</article>`;
+    })
     .join('\n');
 }
 
