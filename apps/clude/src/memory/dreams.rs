@@ -121,10 +121,10 @@ impl Reader {
     /// dreams, one group for each.
     pub async fn dream(&self, notes: Vec<Note>, noticed: &[Vec<Uuid>], today: Date, spent: &mut Spent) -> Result<Vec<Idea>, MemoryError> {
         let notes = in_order(notes);
-        let found: Found = self.ask(FIND, all(&notes, noticed, today), form_of_groups(), spent).await?;
+        let found: Found = self.ask(FIND, true, all(&notes, noticed, today), form_of_groups(), spent).await?;
         let mut ideas = Vec::new();
         for group in checked(found.groups, &notes, noticed) {
-            match self.ask::<Told>(TELL, few(&group, today), form_of_a_dream(), spent).await {
+            match self.ask::<Told>(TELL, true, few(&group, today), form_of_a_dream(), spent).await {
                 Ok(told) => ideas.extend(told.into_idea(group, today)),
                 // What it does not want to talk about is better left alone.
                 Err(MemoryError::Declined) => {}

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{
     Known, MemoryError, Message,
-    instructions::{instructions, material},
+    instructions::{OURS, instructions, material},
 };
 use crate::models::Spent;
 
@@ -66,12 +66,23 @@ pub struct Reader {
 impl Reader {
     pub async fn find_facts(&self, question: &Question<'_>, spent: &mut Spent) -> Result<Proposal, MemoryError> {
         let rules = instructions(question.about_a_person, question.instructions);
-        self.ask(&rules, material(question.known, question.day, question.conversation), schema(), spent).await
+        let shared = question.instructions.is_none_or(|extra| OURS.contains(&extra));
+        self.ask(&rules, shared, material(question.known, question.day, question.conversation), schema(), spent).await
     }
 
     /// An answer in this form. `spent` is told what each one used, also when it turns out to be useless.
-    pub async fn ask<T: DeserializeOwned>(&self, rules: &str, material: String, form: Value, spent: &mut Spent) -> Result<T, MemoryError> {
-        // The rules are the same for every customer, so they are read from the cache on busy days.
+    ///
+    /// `shared`: the rules are the same for every customer, so they are read from the cache on busy days. After a
+    /// quiet moment somebody has to be the first, for whom they are put there. That counts as if they had been
+    /// there already: the same conversation should not use up more at night than during the day.
+    pub async fn ask<T: DeserializeOwned>(
+        &self,
+        rules: &str,
+        shared: bool,
+        material: String,
+        form: Value,
+        spent: &mut Spent,
+    ) -> Result<T, MemoryError> {
         let rules = TextBlockParam::new(rules).cache_control(CacheControl::ephemeral());
         let params = MessageCreateParams::new(self.model.as_str(), [MessageParam::user(material)], MAX_TOKENS)
             .system([rules])
@@ -87,7 +98,7 @@ impl Reader {
                     MemoryError::Unavailable("The model that reads conversations did not answer")
                 }
             })?;
-            spent.add(Spent::by(&self.model, &answer.usage));
+            spent.add(if shared { Spent::by_many(&self.model, &answer.usage) } else { Spent::by(&self.model, &answer.usage) });
             match answer.stop_reason {
                 Some(StopReason::Refusal) => return Err(MemoryError::Declined),
                 Some(StopReason::MaxTokens) => {

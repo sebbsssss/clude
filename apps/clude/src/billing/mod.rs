@@ -22,8 +22,10 @@ use crate::{
     plans::{self, Plan},
 };
 
-/// Who may use a plan. "past_due": a payment failed, and Stripe is still trying again.
-const ENTITLED: &[&str] = &["active", "trialing", "past_due"];
+/// Who may use a plan.
+const ENTITLED: &[&str] = &["active", "trialing", FAILING];
+/// A payment failed, and Stripe is still trying again.
+const FAILING: &str = "past_due";
 
 pub struct Billing {
     pub stripe: Stripe,
@@ -40,6 +42,7 @@ struct Customer {
     account: Uuid,
     id: String,
     plan: String,
+    allowance: Allowance,
     subscription: Option<String>,
     status: Option<String>,
     ends_at: Option<Timestamp>,
@@ -50,6 +53,35 @@ struct Customer {
 struct Current<'a> {
     plan: &'static str,
     subscription: &'a Subscription,
+    /// The month has begun, but the payment for it does not work.
+    is_unpaid: bool,
+}
+
+/// Of one month.
+#[derive(Debug, Clone, PartialEq)]
+struct Allowance {
+    adds: i32,
+    searches: i32,
+    chat: i64,
+}
+
+impl Allowance {
+    const ANY: Self = Self { adds: i32::MAX, searches: i32::MAX, chat: i64::MAX };
+
+    fn of(plan: &Plan) -> Self {
+        Self { adds: plan.adds, searches: plan.searches, chat: plan.chat_budget() }
+    }
+}
+
+/// What nobody has paid for in this month, see `allowance` in the database.
+#[derive(Debug, PartialEq)]
+struct Unpaid {
+    /// What was missing until now is still missing.
+    as_before: bool,
+    /// And so is what the plan has more than this …
+    above: Allowance,
+    /// … for the whole month, or only for the part of it that is over.
+    whole_month: bool,
 }
 
 impl From<StripeError> for ApiError {
@@ -202,7 +234,12 @@ impl Billing {
     }
 
     async fn subscriptions(&self, customer: &str) -> stripe::Result<Vec<Subscription>> {
-        let query = vec![("customer", customer.to_owned()), ("status", "all".into()), ("limit", "100".into())];
+        let query = vec![
+            ("customer", customer.to_owned()),
+            ("status", "all".into()),
+            ("limit", "100".into()),
+            ("expand[]", "data.latest_invoice".into()),
+        ];
         match self.stripe.get::<List<Subscription>>("subscriptions", query).await {
             Ok(list) => Ok(list.data),
             // Deleted at Stripe, and with them what they paid for.
@@ -278,7 +315,8 @@ impl Billing {
         let row = self
             .db
             .row(
-                "SELECT id, stripe_customer_id, plan, stripe_subscription_id, subscription_status, subscription_ends_at, billing_version
+                "SELECT id, stripe_customer_id, plan, stripe_subscription_id, subscription_status, subscription_ends_at, billing_version,
+                        adds_per_month, searches_per_month, chat_budget
                    FROM clude.accounts WHERE stripe_customer_id = $1",
                 params![customer],
             )
@@ -291,6 +329,7 @@ impl Billing {
             status: row.get(4),
             ends_at: row.get(5),
             version: row.get(6),
+            allowance: Allowance { adds: row.get(7), searches: row.get(8), chat: row.get(9) },
         }))
     }
 
@@ -303,19 +342,36 @@ impl Billing {
         if new.is_some() {
             tracing::info!(account = %known.account, from = known.plan, to = plan, "the plan changes");
         }
+        let unpaid = unpaid(known, current.as_ref());
         let subscription = current.as_ref().map(|it| it.subscription);
         // The month of a paying customer starts on the day they pay.
         let anchor = subscription.filter(|it| known.subscription.as_ref() != Some(&it.id)).and_then(|it| time(it.billing_cycle_anchor));
         let changed = self
             .db
             .changed(
-                "UPDATE clude.accounts
-                    SET plan = $3, stripe_subscription_id = $4, subscription_status = $5, subscription_ends_at = $6,
-                        adds_per_month = coalesce($7, adds_per_month), searches_per_month = coalesce($8, searches_per_month),
-                        -- What was given on top of the plan goes along: old accounts brought more memories with them.
-                        max_memories = coalesce($9 + GREATEST(0, max_memories - $12), max_memories), chat_budget = coalesce($10, chat_budget),
-                        usage_anchor = coalesce($11, usage_anchor), billing_version = billing_version + 1, updated_at = now()
-                  WHERE stripe_customer_id = $1 AND billing_version = $2 RETURNING 1",
+                "WITH account AS (
+                   UPDATE clude.accounts
+                      SET plan = $3, stripe_subscription_id = $4, subscription_status = $5, subscription_ends_at = $6,
+                          adds_per_month = coalesce($7, adds_per_month), searches_per_month = coalesce($8, searches_per_month),
+                          -- What was given on top of the plan goes along: old accounts brought more memories with them.
+                          max_memories = coalesce($9 + GREATEST(0, max_memories - $12), max_memories), chat_budget = coalesce($10, chat_budget),
+                          usage_anchor = coalesce($11, usage_anchor), billing_version = billing_version + 1, updated_at = now()
+                    WHERE stripe_customer_id = $1 AND billing_version = $2 RETURNING *
+                 ), month AS (
+                   SELECT account.*, clude.period_start(usage_anchor, now()) AS start, clude.period_end(usage_anchor, now()) AS next FROM account
+                 ), missing AS (
+                   SELECT month.*, CASE WHEN $16 THEN 1 ELSE extract(epoch FROM now() - start) / extract(epoch FROM next - start) END AS part
+                     FROM month
+                 )
+                 INSERT INTO clude.usage AS u (account_id, period_start, unpaid_adds, unpaid_searches, unpaid_chat)
+                 SELECT id, start, GREATEST(0, (adds_per_month - $13) * part), GREATEST(0, (searches_per_month - $14) * part),
+                        GREATEST(0, (chat_budget - $15) * part)
+                   FROM missing
+                 ON CONFLICT (account_id, period_start) DO UPDATE
+                   SET unpaid_adds     = excluded.unpaid_adds     + CASE WHEN $17 THEN u.unpaid_adds     ELSE 0 END,
+                       unpaid_searches = excluded.unpaid_searches + CASE WHEN $17 THEN u.unpaid_searches ELSE 0 END,
+                       unpaid_chat     = excluded.unpaid_chat     + CASE WHEN $17 THEN u.unpaid_chat     ELSE 0 END
+                 RETURNING 1",
                 params![
                     known.id,
                     known.version,
@@ -328,7 +384,12 @@ impl Billing {
                     new.map(|it| it.memories),
                     new.map(Plan::chat_budget),
                     anchor,
-                    room_before
+                    room_before,
+                    unpaid.above.adds,
+                    unpaid.above.searches,
+                    unpaid.above.chat,
+                    unpaid.whole_month,
+                    unpaid.as_before
                 ],
             )
             .await?;
@@ -370,23 +431,51 @@ fn plan_of(it: &Subscription) -> Option<&'static Plan> {
     it.items.data.iter().filter_map(|item| item.price.metadata.get(stripe::PLAN)).find_map(|id| plans::find(id))
 }
 
+fn price_of(plan: &str) -> i64 {
+    plans::find(plan).map_or(0, |it| it.monthly_usd)
+}
+
+/// Nobody gets more in a month than was paid for, or one day of a bigger plan would buy all that it has in
+/// a month.
+fn unpaid(known: &Customer, current: Option<&Current<'_>>) -> Unpaid {
+    let nothing = Unpaid { as_before: false, above: Allowance::ANY, whole_month: false };
+    // Without a subscription there is the free plan. With a new one a new month begins.
+    let Some(it) = current.filter(|it| known.subscription.as_ref() == Some(&it.subscription.id)) else { return nothing };
+    if it.is_unpaid {
+        return Unpaid { above: Allowance::of(plans::free()), whole_month: true, ..nothing };
+    }
+    let was_just_paid = known.status.as_deref() == Some(FAILING) && it.subscription.status != FAILING;
+    if was_just_paid && it.subscription.is_about_a_month() {
+        return nothing;
+    }
+    let (before, now) = (price_of(&known.plan), price_of(it.plan));
+    Unpaid {
+        as_before: now >= before && !was_just_paid,
+        above: if now > before { known.allowance.clone() } else { Allowance::ANY },
+        whole_month: false,
+    }
+}
+
 /// The best plan among those somebody pays for. While a payment is failing nobody moves up from the plan
 /// they had: Stripe changes the price first and asks for the money after, so a card that is declined would
 /// otherwise give the bigger plan for as long as Stripe keeps trying.
 fn current<'a>(subscriptions: &'a [Subscription], had: &str) -> Option<Current<'a>> {
-    let price = |id: &str| plans::find(id).map_or(0, |plan| plan.monthly_usd);
     let entitled = subscriptions.iter().filter(|it| is_entitled(it)).filter_map(|it| {
         let bought = plan_of(it)?;
-        let plan = if it.status == "past_due" && bought.monthly_usd > price(had) { plans::find(had)? } else { bought };
-        Some(Current { plan: &plan.id, subscription: it })
+        let (fails, is_bigger) = (it.status == FAILING, bought.monthly_usd > price_of(had));
+        let plan = if fails && is_bigger { plans::find(had)? } else { bought };
+        // Whoever only could not pay for the bigger plan has paid for the month before.
+        Some(Current { plan: &plan.id, subscription: it, is_unpaid: fails && (!is_bigger || it.is_about_a_month()) })
     });
     // The first of the best, if there are two alike.
-    entitled.reduce(|best, it| if price(it.plan) > price(best.plan) { it } else { best })
+    entitled.reduce(|best, it| if price_of(it.plan) > price_of(best.plan) { it } else { best })
 }
 
-/// Several notices arrive at once for most changes. Only the first of them has something to write.
+/// Several notices arrive at once for most changes. Only the first of them has something to write. While a
+/// month is not paid, the next one may have begun, and is not paid either.
 fn is_up_to_date(known: &Customer, current: Option<&Current<'_>>) -> bool {
-    known.plan == current.map_or(plans::free().id.as_str(), |it| it.plan)
+    !current.is_some_and(|it| it.is_unpaid)
+        && known.plan == current.map_or(plans::free().id.as_str(), |it| it.plan)
         && known.subscription.as_deref() == current.map(|it| &*it.subscription.id)
         && known.status.as_deref() == current.map(|it| &*it.subscription.status)
         && known.ends_at == current.and_then(|it| end_of(it.subscription))
@@ -418,6 +507,59 @@ mod tests {
 
     fn plan(all: &[Subscription], had: &str) -> &'static str {
         current(all, had).map_or("free", |it| it.plan)
+    }
+
+    /// What is missing in this month after `now`, for somebody who had `had` of the subscription "a".
+    fn missing(had: (&str, &str), now: Option<(&str, &str, &str)>) -> Unpaid {
+        let known = Customer {
+            account: Uuid::nil(),
+            id: "c".into(),
+            plan: had.0.into(),
+            allowance: Allowance::of(plans::find(had.0).unwrap()),
+            subscription: Some("a".into()),
+            status: Some(had.1.into()),
+            ends_at: None,
+            version: 0,
+        };
+        let all: Vec<_> = now
+            .map(|(plan, status, about)| {
+                let mut it = subscription("a", status, plan);
+                it.latest_invoice = Some(stripe::Invoice { billing_reason: Some(format!("subscription_{about}")) });
+                it
+            })
+            .into_iter()
+            .collect();
+        unpaid(&known, current(&all, had.0).as_ref())
+    }
+
+    #[test]
+    fn a_month_has_only_what_was_paid_for() {
+        let of = |plan: &str| Allowance::of(plans::find(plan).unwrap());
+        let nothing = || Unpaid { as_before: false, above: Allowance::ANY, whole_month: false };
+        let as_before = || Unpaid { as_before: true, ..nothing() };
+        let only_free = || Unpaid { above: of("free"), whole_month: true, ..nothing() };
+
+        // A bigger plan, for the rest of the month.
+        assert_eq!(missing(("starter", "active"), Some(("pro", "active", "update"))), Unpaid { above: of("starter"), ..as_before() });
+        // Cancelling it afterwards does not bring the whole month.
+        assert_eq!(missing(("pro", "active"), Some(("pro", "active", "update"))), as_before());
+        // It could not be paid at first.
+        assert_eq!(missing(("starter", "active"), Some(("pro", "past_due", "update"))), as_before());
+        assert_eq!(missing(("starter", "past_due"), Some(("pro", "active", "update"))), Unpaid { above: of("starter"), ..nothing() });
+
+        // A new month that cannot be paid, and then can.
+        assert_eq!(missing(("pro", "active"), Some(("pro", "past_due", "cycle"))), only_free());
+        assert_eq!(missing(("pro", "past_due"), Some(("pro", "active", "cycle"))), nothing());
+        // The same with a smaller plan from this month on.
+        assert_eq!(missing(("pro", "active"), Some(("starter", "past_due", "cycle"))), only_free());
+        assert_eq!(missing(("pro", "active"), Some(("starter", "active", "cycle"))), nothing());
+        // First the bigger plan could not be paid, and then not the new month either.
+        assert_eq!(missing(("starter", "past_due"), Some(("pro", "past_due", "cycle"))), only_free());
+        assert_eq!(missing(("starter", "past_due"), Some(("pro", "active", "cycle"))), nothing());
+
+        // Stripe has given up, or somebody else pays now.
+        assert_eq!(missing(("pro", "past_due"), Some(("pro", "canceled", "cycle"))), nothing());
+        assert_eq!(missing(("pro", "past_due"), None), nothing());
     }
 
     #[test]

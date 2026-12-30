@@ -84,6 +84,19 @@ pub struct Subscription {
     #[serde(default)]
     pub cancel_at_period_end: bool,
     pub items: Items,
+    pub latest_invoice: Option<Invoice>,
+}
+
+impl Subscription {
+    /// What was to be paid last was a new month, and not the change to a bigger plan.
+    pub fn is_about_a_month(&self) -> bool {
+        self.latest_invoice.as_ref().is_some_and(|it| it.billing_reason.as_deref() == Some("subscription_cycle"))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Invoice {
+    pub billing_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

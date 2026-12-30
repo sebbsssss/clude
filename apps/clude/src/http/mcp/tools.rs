@@ -15,6 +15,7 @@ use crate::{
     error::{ApiError, Result},
     http::{Shared, calls, conversation::MAX_MEMORY, fields::Fields},
     memory::{Applied, Event, Filter, How, Lesson, Memory, Message, Names, Search, Whose, instructions::FROM_AN_APP},
+    models::Spent,
 };
 
 pub fn list() -> &'static Value {
@@ -149,7 +150,7 @@ async fn recall(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
         Some(query) => {
             let mut caller = app.accounts.open(guest.account, Kind::Search).await?;
             let search = Search { names: &names, query, filter, limit, min_score: 0.0 };
-            let work = async { Ok(app.engine.search(guest.account, search, 0).await?) };
+            let work = async |spent: &mut Spent| Ok(app.engine.search(guest.account, search, 0, spent).await?);
             calls::counted(app, &mut caller, Kind::Search, work).await?.memories.into_iter().map(|(memory, _)| memory).collect()
         }
     };
@@ -208,8 +209,8 @@ async fn update(app: &Shared, guest: &Guest, mut fields: Fields) -> Result<Value
     fields.done()?;
     let id: Uuid = id.parse().map_err(|_| no_such_memory())?;
     let mut caller = app.accounts.open(guest.account, Kind::Add).await?;
-    let changed = calls::counted(app, &mut caller, Kind::Add, async {
-        app.engine.update(guest.account, Whose::Mine, id, Some(&text), None).await?.ok_or_else(no_such_memory)
+    let changed = calls::counted(app, &mut caller, Kind::Add, async |spent| {
+        app.engine.update(guest.account, Whose::Mine, id, Some(&text), None, spent).await?.ok_or_else(no_such_memory)
     });
     Ok(shown(&changed.await?))
 }

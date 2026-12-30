@@ -30,6 +30,8 @@ const TOKENS_PER_SECOND: f64 = 50.0;
 #[derive(Default)]
 struct Draft {
     text: String,
+    /// What looking in the memory has cost.
+    looked_up: Spent,
     /// Claude has got the question, which costs something from then on.
     asked: bool,
     /// What was read for it, and since when it is written. Known once Claude has begun.
@@ -95,7 +97,8 @@ impl Chat {
             () = self.watch(turn, model, &draft) => Written::broken(State::Stopped, model, None),
         };
         let draft = draft.into_inner().unwrap_or_else(PoisonError::into_inner);
-        let spent = written.spent.unwrap_or_else(|| estimate(turn, &written.model, &draft));
+        let mut spent = written.spent.unwrap_or_else(|| estimate(turn, &written.model, &draft));
+        spent.add(draft.looked_up);
         let recalled = Value::Array(written.recalled);
 
         // It is written and paid for, so do not give up on it easily.
@@ -126,7 +129,9 @@ impl Chat {
             sleep(OFTEN).await;
             let (text, spent) = {
                 let draft = draft.lock().unwrap_or_else(PoisonError::into_inner);
-                (draft.text.clone(), estimate(turn, model.id, &draft))
+                let mut spent = estimate(turn, model.id, &draft);
+                spent.add(draft.looked_up);
+                (draft.text.clone(), spent)
             };
             match self.store.save(turn.answer, text, spent).await {
                 Ok(Some(State::Writing)) => {}
@@ -142,7 +147,10 @@ impl Chat {
         if turn.uses_memory {
             // What stands in the chat itself does not have to be found.
             let shown = turn.history.iter().map(|said| said.id).collect();
-            match self.engine.recall(turn.account, &looked_for(turn), shown).await {
+            let mut spent = Spent::default();
+            let recalled = self.engine.recall(turn.account, &looked_for(turn), shown, &mut spent).await;
+            draft.lock().unwrap_or_else(PoisonError::into_inner).looked_up = spent;
+            match recalled {
                 Ok(found) => memory = found,
                 // An answer without the memory is better than none.
                 Err(error) => {

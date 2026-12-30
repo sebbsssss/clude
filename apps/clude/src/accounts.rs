@@ -113,6 +113,8 @@ pub struct Standing {
     pub chat: (i64, i64),
     pub period_start: Timestamp,
     pub resets_at: Timestamp,
+    /// This month has less than the plan, because not all of it was paid for, see `allowance` in the database.
+    pub partly: bool,
     /// Whether they were ever on their way to pay.
     pub customer: bool,
     pub subscription: Option<Subscription>,
@@ -160,21 +162,35 @@ impl Accounts {
         row.as_ref().map(caller).ok_or_else(account_is_gone)
     }
 
-    /// Customers pay only for calls that worked.
-    pub async fn give_back(&self, caller: &Caller, kind: Kind) -> Result<()> {
-        self.db.rows("SELECT clude.give_back($1, $2, $3)", params![caller.account, caller.period_start, kind.name()]).await?;
-        Ok(())
-    }
-
-    /// Remembers what the model used for a conversation. Returns how many adds are used up by now: very long
-    /// conversations take more than one.
-    pub async fn count_reading(&self, caller: &Caller, spent: Spent) -> Result<i32> {
+    /// Afterwards: takes what the call has really used, or gives it back when it failed on our side. Returns
+    /// how many of this kind are used up by now.
+    pub async fn settle(&self, caller: &Caller, kind: Kind, failed: bool, spent: Spent) -> Result<i32> {
+        if failed && kind != Kind::Nothing && self.give_back(caller, kind, spent).await? {
+            return Ok(caller.used - 1);
+        }
         let Spent { input_tokens, output_tokens, cost } = spent;
-        let params = params![caller.account, caller.period_start, input_tokens, output_tokens, cost, plans::PER_ADD];
-        Ok(self.db.one("SELECT clude.count_reading($1, $2, $3, $4, $5, $6)", params).await?.get(0))
+        let (account, period) = (caller.account, caller.period_start);
+        let row = match kind {
+            Kind::Add if cost > 0 => {
+                let params = params![account, period, input_tokens, output_tokens, cost, plans::PER_ADD];
+                self.db.one("SELECT clude.count_add($1, $2, $3, $4, $5, $6)", params).await?
+            }
+            Kind::Search if cost > plans::PER_SEARCH => {
+                self.db.one("SELECT clude.count_search($1, $2, $3, $4)", params![account, period, cost, plans::PER_SEARCH]).await?
+            }
+            _ => return Ok(caller.used),
+        };
+        Ok(row.get(0))
     }
 
-    /// The same for what nobody has asked for, or what failed on our side. That is our loss.
+    /// Customers pay only for calls that worked. false when this happens to them all the time.
+    async fn give_back(&self, caller: &Caller, kind: Kind, spent: Spent) -> Result<bool> {
+        let sql = "SELECT clude.give_back($1, $2, $3, $4, $5)";
+        let row = self.db.one(sql, params![caller.account, caller.period_start, kind.name(), spent.cost, plans::PER_ADD]).await?;
+        Ok(row.get(0))
+    }
+
+    /// What something has cost that nobody has asked for. That is our loss.
     pub async fn count_loss(&self, account: Uuid, spent: Spent) -> Result<(), DbError> {
         self.db.rows("SELECT clude.note_cost($1, $2)", params![account, spent.cost]).await?;
         Ok(())
@@ -184,14 +200,15 @@ impl Accounts {
         let row = self
             .db
             .row(
-                "SELECT a.plan, coalesce(u.adds, 0), a.adds_per_month, coalesce(u.searches, 0), a.searches_per_month,
-                        a.memories_stored, a.max_memories, coalesce(u.chat_cost, 0), a.chat_budget,
+                "SELECT a.plan, coalesce(u.adds, 0), l.adds, coalesce(u.searches, 0), l.searches,
+                        a.memories_stored, a.max_memories, coalesce(u.chat_cost, 0), l.chat,
                         p.start, clude.period_end(a.usage_anchor, now()), a.stripe_customer_id IS NOT NULL,
                         a.stripe_subscription_id IS NOT NULL, a.subscription_status, a.subscription_ends_at, a.instructions,
                         (SELECT count(*) FROM clude.memories m WHERE m.account_id = a.id AND m.user_id = ' me'), a.passages_stored,
-                        a.may_dream
+                        a.may_dream, (l.adds, l.searches, l.chat) <> (a.adds_per_month, a.searches_per_month, a.chat_budget)
                    FROM clude.accounts a
                   CROSS JOIN LATERAL (SELECT clude.period_start(a.usage_anchor, now()) AS start) p
+                  CROSS JOIN LATERAL clude.allowance(a.id, p.start) l
                    LEFT JOIN clude.usage u ON u.account_id = a.id AND u.period_start = p.start
                   WHERE a.id = $1",
                 params![account],
@@ -212,6 +229,7 @@ impl Accounts {
             own_memories: row.get(16),
             passages: row.get(17),
             may_dream: row.get(18),
+            partly: row.get(19),
         })
     }
 

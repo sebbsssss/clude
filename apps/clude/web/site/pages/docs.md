@@ -322,11 +322,13 @@ Your plan sets how many conversations you can add and how many searches you can 
 
 - One add is one conversation, however many facts come out of it. It also counts when there was nothing to remember, because the model has read it.
 - There is room for as many passages as for memories. When it is used up, new passages take the place of the oldest ones. A memory never has to make room.
-- An add pays for about 8,000 characters of English on average over the month. Only if your conversations are longer than that on the whole do they use up more adds than you made.
+- An add pays for about 2,500 characters of English on average over the month, so short conversations leave something over for long ones. Only if yours are longer than that on the whole do they use up more adds than you made. One of 10,000 characters takes about one and a half, and the longest, with 32,000, about three.
+- With `infer: false` no model reads what you send, so an add pays for about 20,000 characters.
+- A search pays for a question of about 300 characters. The longest, with 2,000, counts as about seven.
 - Changing the text of a memory counts as an add, and listing by `metadata` as a search. Reading, listing without it, deleting and changing metadata cost nothing.
 - Keys that begin with `clk_` keep working, and so do the earlier calls under `/api/cortex` for storing and recalling. New programs should use the calls on this page.
 - What connected apps look up and add counts too. The chat in Clude has its own allowance.
-- A call that fails on our side does not count.
+- A call that fails on our side does not count. Only if this happens very often in one month, for example because a program sends the same conversation again and again although it takes too long to read, do further ones count. Split such a conversation.
 - Adds and searches tell you where you stand: `clude-monthly-limit`, `clude-monthly-remaining` and `clude-monthly-reset` are headers of the answer.
 - When the month is used up, calls answer with `402`. Nothing is deleted, and you never pay more than the price of your plan. You can choose a bigger one at any time.
 

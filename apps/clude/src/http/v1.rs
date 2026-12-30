@@ -26,6 +26,7 @@ use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result},
     memory::{Before, Filter, Found, How, Lesson, Memory, Search, Whose},
+    models::Spent,
 };
 
 pub fn routes() -> Router<Shared> {
@@ -136,7 +137,7 @@ async fn search(State(app): State<Shared>, key: KeyHash, Body(body): Body) -> Re
     let mut caller = open(&app, key, Kind::Search).await?;
     let account = caller.account;
     let search = Search { names: &names, query: &query, filter, limit, min_score: min_score.unwrap_or(0.0) };
-    let work = async { Ok(app.engine.search(account, search, passages).await?) };
+    let work = async |spent: &mut Spent| Ok(app.engine.search(account, search, passages, spent).await?);
     let shown = calls::counted(&app, &mut caller, Kind::Search, work)
         .await
         .map(|Found { memories, passages }| Json(json!({ "results": scored(memories), "passages": scored(passages) })).into_response());
@@ -155,7 +156,7 @@ async fn list(State(app): State<Shared>, key: KeyHash, RawQuery(query): RawQuery
     let kind = if filter.looks_inside() { Kind::Search } else { Kind::Nothing };
     let mut caller = open(&app, key, kind).await?;
     let account = caller.account;
-    let work = async { Ok(app.engine.list(account, &names, &filter, limit, before).await?) };
+    let work = async |_: &mut Spent| Ok(app.engine.list(account, &names, &filter, limit, before).await?);
     let memories = calls::counted(&app, &mut caller, kind, work).await;
     let page = memories.map(|memories| {
         let next = memories.last().filter(|_| memories.len() == limit as usize).map(|m| cursor((m.created_at, m.id)));
@@ -207,8 +208,8 @@ async fn change(State(app): State<Shared>, key: KeyHash, Path(id): Path<String>,
 
     let mut caller = open(&app, key, kind).await?;
     let account = caller.account;
-    let changed = calls::counted(&app, &mut caller, kind, async {
-        let changed = app.engine.update(account, Whose::Theirs, id, text.as_deref(), metadata.as_ref()).await?;
+    let changed = calls::counted(&app, &mut caller, kind, async |spent| {
+        let changed = app.engine.update(account, Whose::Theirs, id, text.as_deref(), metadata.as_ref(), spent).await?;
         changed.map(|m| Json(m).into_response()).ok_or_else(no_such_memory)
     })
     .await;

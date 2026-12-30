@@ -2,7 +2,7 @@
 
 use clude::{
     billing::{setup, stripe::NOTICES},
-    plans, upkeep,
+    params, plans, upkeep,
 };
 use serde_json::{Value, json};
 
@@ -45,6 +45,48 @@ impl World {
     fn price(&self, plan: &str) -> Value {
         self.outside.bank.all("price_", "lookup_key", &format!("clude_{plan}_monthly")).pop().unwrap()
     }
+
+    /// Something changes at Stripe, and we hear of it. `about` is the last invoice: "cycle" for a new month,
+    /// "update" for another plan. Returns what the person sees then.
+    async fn turn(&self, who: &Customer, subscription: &str, plan: &str, status: &str, about: &str) -> Value {
+        let bank = &self.outside.bank;
+        let items = json!({ "data": [{ "price": self.price(plan), "current_period_end": 1_800_000_000 }] });
+        let invoice = json!({ "id": "in_last", "billing_reason": format!("subscription_{about}") });
+        bank.change(subscription, json!({ "items": items, "status": status, "latest_invoice": invoice }));
+        assert_eq!(self.tell("customer.subscription.updated", &bank.get(subscription).unwrap()).await, 204);
+        self.app(who, "GET", "/usage", None).await.ok()
+    }
+
+    /// So much of their month is left, from 0 to 1.
+    async fn rest(&self, who: &Customer) -> f64 {
+        let sql = "SELECT (extract(epoch FROM m.next - now()) / extract(epoch FROM m.next - m.start))::float8 FROM (
+                     SELECT clude.period_start(usage_anchor, now()) AS start, clude.period_end(usage_anchor, now()) AS next
+                       FROM clude.accounts WHERE id = $1) m";
+        self.accounts().db.one(sql, params![who.account]).await.unwrap().get(0)
+    }
+
+    /// Their month began so long ago, and this is what they have used.
+    async fn use_up(&self, who: &Customer, days: u32, adds: i32, chat: i64) {
+        self.set(who, &format!("usage_anchor = now() - interval '{days} days'")).await;
+        self.sql(
+            who,
+            &format!(
+                "INSERT INTO clude.usage (account_id, period_start, adds, chat_cost)
+                 SELECT id, clude.period_start(usage_anchor, now()), {adds}, {chat} FROM clude.accounts WHERE id = $1"
+            ),
+        )
+        .await;
+    }
+}
+
+/// The numbers a month has with this plan, as people see them.
+fn whole(plan: &str) -> [i64; 2] {
+    let plan = plans::find(plan).unwrap();
+    [plan.adds.into(), plan.searches.into()]
+}
+
+fn limits(usage: &Value) -> [i64; 2] {
+    ["adds", "searches"].map(|kind| usage[kind]["limit"].as_i64().unwrap())
 }
 
 #[tokio::test]
@@ -183,6 +225,106 @@ async fn changing_and_cancelling() {
     world.set(&who, "plan = 'friends', adds_per_month = 7").await;
     let usage = after(json!({ "status": "active" })).await;
     assert_eq!((&usage["plan"], &usage["adds"]["limit"]), (&json!("friends"), &json!(7)));
+}
+
+/// Somebody could pay for the last day of a month with a bigger plan, and use up what it has in a whole one.
+#[tokio::test]
+async fn a_bigger_plan_in_the_middle_of_a_month_has_a_part_of_it() {
+    let world = World::new().await;
+    world.open_shop().await;
+    let note = |n: u32| json!({ "messages": [{ "role": "user", "content": format!("Note {n}") }], "user_id": "kim", "infer": false });
+    let (small, big) = (plans::find("starter").unwrap(), plans::find("pro").unwrap());
+    for days in [0, 15, 27] {
+        let (who, subscription) = world.payer("starter").await;
+        world.use_up(&who, days, small.adds, small.chat_budget()).await;
+        assert_eq!(world.api(&who, "POST", "/memories", note(1)).await.refused(402), "monthly_limit_reached");
+
+        let usage = world.turn(&who, &subscription, "pro", "active", "update").await;
+        let rest = world.rest(&who).await;
+        assert!((0.03..=1.0).contains(&rest), "{rest}");
+        let part = |small: f64, big: f64| small + (big - small) * rest;
+        for (is, [small, big]) in limits(&usage).into_iter().zip([[small.adds, big.adds], [small.searches, big.searches]]) {
+            let should = part(small.into(), big.into());
+            assert!((is as f64 - should).abs() < 20.0, "after {days} days {is} instead of {should}");
+        }
+        let chat = small.chat_usd / part(small.chat_usd, big.chat_usd);
+        assert!((usage["chat"].as_f64().unwrap() - chat).abs() < 0.001, "after {days} days {} instead of {chat}", usage["chat"]);
+        assert_eq!((&usage["plan"], &usage["adds"]["used"]), (&json!("pro"), &json!(small.adds)));
+        assert_eq!(usage["memories"]["limit"], big.memories);
+        assert_eq!(usage["partly"], days > 0);
+        // It is what counts, and not only what is shown.
+        let answer = world.api(&who, "POST", "/memories", note(2)).await;
+        answer.ok();
+        assert_eq!(answer.header("clude-monthly-limit"), usage["adds"]["limit"].to_string());
+
+        // Cancelling, and changing one's mind, do not bring the rest of it. A new month does.
+        for cancelled in [true, false] {
+            world.outside.bank.change(&subscription, json!({ "cancel_at_period_end": cancelled }));
+            let then = world.turn(&who, &subscription, "pro", "active", "update").await;
+            assert_eq!(then["subscription"]["ends_at"].is_string(), cancelled);
+            assert_eq!(limits(&then), limits(&usage));
+        }
+        world.set(&who, "usage_anchor = now() - interval '1 minute'").await;
+        let next = world.turn(&who, &subscription, "pro", "active", "cycle").await;
+        assert_eq!((limits(&next), &next["partly"]), (whole("pro"), &json!(false)));
+        // From then on there is a smaller one.
+        let last = world.turn(&who, &subscription, "starter", "active", "cycle").await;
+        assert_eq!((limits(&last), &last["partly"]), (whole("starter"), &json!(false)));
+    }
+}
+
+/// Stripe tries a card for weeks before it gives up. Nobody gets a month as a present meanwhile.
+#[tokio::test]
+async fn a_month_that_cannot_be_paid_has_what_is_free() {
+    let world = World::new().await;
+    world.open_shop().await;
+    let (who, subscription) = world.payer("pro").await;
+    let failing = async || {
+        let usage = world.turn(&who, &subscription, "pro", "past_due", "cycle").await;
+        assert_eq!((limits(&usage), &usage["partly"]), (whole("free"), &json!(true)));
+        assert_eq!((&usage["plan"], &usage["memories"]["limit"]), (&json!("pro"), &json!(plans::find("pro").unwrap().memories)));
+        usage
+    };
+    // Half of what the chat has for free.
+    world.use_up(&who, 0, plans::free().adds, plans::free().chat_budget() / 2).await;
+    assert_eq!(failing().await["chat"], 0.5);
+    let answer = world.api(&who, "POST", "/memories", json!({ "messages": "Likes tea", "user_id": "kim" })).await;
+    assert_eq!(answer.refused(402), "monthly_limit_reached");
+    assert!(answer.text.contains("All 2,000 adds of this month are used"), "{}", answer.text);
+    // It fails again, and in the end another month begins like this.
+    failing().await;
+    world.set(&who, "usage_anchor = now() - interval '1 minute'").await;
+    failing().await;
+
+    // It is paid, a new month fails again, and Stripe gives up: then there is the free plan with all it has.
+    let paid = world.turn(&who, &subscription, "pro", "active", "cycle").await;
+    assert_eq!((limits(&paid), &paid["partly"]), (whole("pro"), &json!(false)));
+    failing().await;
+    let over = world.turn(&who, &subscription, "pro", "canceled", "cycle").await;
+    assert_eq!((&over["plan"], limits(&over), &over["partly"]), (&json!("free"), whole("free"), &json!(false)));
+}
+
+/// The month was paid. Only the bigger plan could not be.
+#[tokio::test]
+async fn whoever_cannot_pay_for_a_bigger_plan_keeps_what_they_have() {
+    let world = World::new().await;
+    world.open_shop().await;
+    let (who, subscription) = world.payer("starter").await;
+    world.use_up(&who, 15, 0, 0).await;
+    let same = world.turn(&who, &subscription, "pro", "past_due", "update").await;
+    assert_eq!((&same["plan"], limits(&same), &same["partly"]), (&json!("starter"), whole("starter"), &json!(false)));
+    // Later the card works.
+    let bigger = world.turn(&who, &subscription, "pro", "active", "update").await;
+    let should = 12_000.0 + 48_000.0 * world.rest(&who).await;
+    assert!((bigger["adds"]["limit"].as_f64().unwrap() - should).abs() < 20.0, "{bigger} instead of {should}");
+
+    // Or it never does, and the new month cannot be paid either.
+    let (who, subscription) = world.payer("starter").await;
+    world.turn(&who, &subscription, "pro", "past_due", "update").await;
+    let unpaid = world.turn(&who, &subscription, "pro", "past_due", "cycle").await;
+    assert_eq!((&unpaid["plan"], limits(&unpaid)), (&json!("starter"), whole("free")));
+    let paid = world.turn(&who, &subscription, "pro", "active", "cycle").await;
+    assert_eq!((&paid["plan"], limits(&paid), &paid["partly"]), (&json!("pro"), whole("pro"), &json!(false)));
 }
 
 #[tokio::test]

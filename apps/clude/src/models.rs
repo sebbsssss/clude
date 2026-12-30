@@ -1,4 +1,4 @@
-//! The models of Claude this program uses, and what they cost us.
+//! The models of Claude this program uses, and what they cost us. Also what vectors cost.
 
 use anthropic::types::{
     beta::messages::{BetaEffortLevel, BetaMessage},
@@ -96,9 +96,10 @@ fn price(model: &str, request: i64) -> Price {
     }
 }
 
-/// What the answers of the models used.
+/// What the models used.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Spent {
+    /// Those of Claude.
     pub input_tokens: i64,
     pub output_tokens: i64,
     /// Millionths of a dollar.
@@ -114,6 +115,12 @@ impl Spent {
             usage.cache_read_input_tokens.unwrap_or(0),
             usage.output_tokens,
         )
+    }
+
+    /// The same when what is in the cache is for many customers. Nobody pays for putting it there.
+    pub fn by_many(model: &str, usage: &Usage) -> Self {
+        let cached = usage.cache_creation_input_tokens.unwrap_or(0) + usage.cache_read_input_tokens.unwrap_or(0);
+        Self::of(model, usage.input_tokens, 0, cached, usage.output_tokens)
     }
 
     /// An answer of the chat. When one model declined and another stood in, each has its own price.
@@ -148,6 +155,17 @@ impl Spent {
         Self { input_tokens, output_tokens: output, cost: cost.ceil() as i64 }
     }
 
+    /// Texts that were turned into vectors, see `memory::vectors`. Unknown models count as the dearest.
+    pub fn for_vectors(model: &str, tokens: i64) -> Self {
+        let price = match model {
+            "voyage-4-lite" => 0.02,
+            "voyage-4" => 0.06,
+            "voyage-4-large" => 0.12,
+            _ => 0.18,
+        };
+        Self { cost: (price * tokens as f64).ceil() as i64, ..Self::default() }
+    }
+
     pub fn add(&mut self, more: Self) {
         self.input_tokens += more.input_tokens;
         self.output_tokens += more.output_tokens;
@@ -167,5 +185,7 @@ mod tests {
         assert_eq!(Spent::of("claude-haiku-5-5", 1_000, 0, 0, 200).cost, 200);
         assert_eq!(Spent::of("claude-haiku-5-5", 100_001, 0, 0, 0).cost, 50_001);
         assert_eq!(Spent::of("something-new", 1_000, 0, 0, 0).cost, 5_000);
+        assert_eq!(Spent::for_vectors("voyage-4-large", 1_000), Spent { cost: 120, ..Spent::default() });
+        assert_eq!(Spent::for_vectors("voyage-4-lite", 10).cost, 1, "never nothing");
     }
 }

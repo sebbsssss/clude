@@ -7,7 +7,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::MemoryError;
-use crate::config::{Embedding, Provider};
+use crate::{
+    config::{Embedding, Provider},
+    models::Spent,
+};
 
 /// How many numbers a vector has. The database stores exactly this many.
 pub const SIZE: usize = 1024;
@@ -33,6 +36,13 @@ enum Kind {
 #[derive(Deserialize)]
 struct Answer {
     data: Vec<Item>,
+    #[serde(default)]
+    usage: Usage,
+}
+
+#[derive(Default, Deserialize)]
+struct Usage {
+    total_tokens: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -56,24 +66,25 @@ impl Vectors {
 
     /// All vectors in one row, `SIZE` numbers each, in the order of the texts. One that is missing
     /// fails the call: a fact without its vector could never be found, and nobody would notice.
-    pub async fn of_stored(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
-        self.ask(texts, Kind::Stored).await
+    /// `spent` is told what it has cost, here and below.
+    pub async fn of_stored(&self, texts: &[&str], spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
+        self.ask(texts, Kind::Stored, spent).await
     }
 
     /// The same for long texts, with a cheaper model. They can be compared with those above.
-    pub async fn of_passages(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
-        self.ask(texts, Kind::Passage).await
+    pub async fn of_passages(&self, texts: &[&str], spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
+        self.ask(texts, Kind::Passage, spent).await
     }
 
-    pub async fn of_question(&self, text: &str) -> Result<Vec<f32>, MemoryError> {
-        self.of_questions(&[text]).await
+    pub async fn of_question(&self, text: &str, spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
+        self.of_questions(&[text], spent).await
     }
 
-    pub async fn of_questions(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
-        self.ask(texts, Kind::Question).await
+    pub async fn of_questions(&self, texts: &[&str], spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
+        self.ask(texts, Kind::Question, spent).await
     }
 
-    async fn ask(&self, texts: &[&str], kind: Kind) -> Result<Vec<f32>, MemoryError> {
+    async fn ask(&self, texts: &[&str], kind: Kind, spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -106,7 +117,12 @@ impl Vectors {
             }
         });
         match answer.await {
-            Ok(Ok(answer)) => in_order(answer, texts.len()),
+            Ok(Ok(answer)) => {
+                // Not every service that imitates these says how many tokens it were. One has about three bytes.
+                let tokens = answer.usage.total_tokens.unwrap_or_else(|| texts.iter().map(|t| t.len() as i64).sum::<i64>() / 3);
+                spent.add(Spent::for_vectors(model, tokens));
+                in_order(answer, texts.len())
+            }
             Ok(Err(_)) => Err(NO_ANSWER),
             Err(_) => {
                 tracing::warn!("the vector service took too long");

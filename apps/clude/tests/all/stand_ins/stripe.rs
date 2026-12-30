@@ -47,7 +47,7 @@ const KNOWN: &[(&str, &[&str])] = &[
     ),
     ("GET prices", &["lookup_keys[", "active", "limit"]),
     ("POST customers", &["metadata["]),
-    ("GET subscriptions", &["customer", "status", "limit"]),
+    ("GET subscriptions", &["customer", "status", "limit", "expand["]),
     ("GET checkout/sessions", &["customer", "status", "limit"]),
     (
         "POST checkout/sessions",
@@ -128,6 +128,7 @@ impl Bank {
         self.put(json!({
             "id": self.next("sub"), "object": "subscription", "customer": customer, "status": "active",
             "billing_cycle_anchor": now, "cancel_at": null, "cancel_at_period_end": false,
+            "latest_invoice": { "id": self.next("in"), "billing_reason": "subscription_create" },
             "items": { "object": "list", "data": [{
                 "id": self.next("si"), "price": self.get(price).unwrap(), "current_period_end": now + 30 * 86_400,
             }] },
@@ -223,7 +224,12 @@ impl Bank {
             ("GET", ["subscriptions"]) => {
                 let customer = needed("customer")?;
                 assert_eq!(field("status"), Some("all"));
-                list(self.all("sub_", "customer", customer))
+                let mut all = self.all("sub_", "customer", customer);
+                // Whoever does not ask for more gets only its id.
+                if field("expand[]") != Some("data.latest_invoice") {
+                    all.iter_mut().for_each(|it| it["latest_invoice"] = it["latest_invoice"]["id"].clone());
+                }
+                list(all)
             }
             ("POST", ["checkout", "sessions"]) => {
                 let price = needed("line_items[0][price]")?;
@@ -363,7 +369,8 @@ async fn manage_page(State(own): State<StandIns>, Path(id): Path<String>) -> Htm
         button("cancel", "Cancel at the end of the month"),
         button("starter", "Change to Starter"),
         button("pro", "Change to Pro"),
-        button("decline", "Let the next payment fail"),
+        button("decline", "Let the payment for the next month fail"),
+        button("settle", "Pay what is open"),
     ];
     Html(format!("{LOOK}<h1>Your plan</h1>{}<a href='{back}'>Back</a>", buttons.concat()))
 }
@@ -375,11 +382,15 @@ async fn managed(State(own): State<StandIns>, Path((id, what)): Path<(String, St
     let Some(subscription) = subscriptions.last() else { return Redirect::to(back) };
     let changes = match &*what {
         "cancel" => json!({ "cancel_at_period_end": true }),
-        "decline" => json!({ "status": "past_due" }),
+        "decline" => json!({ "status": "past_due", "latest_invoice": { "id": "in_month", "billing_reason": "subscription_cycle" } }),
+        "settle" => json!({ "status": "active" }),
         plan => {
             let price = own.bank.all("price_", "lookup_key", &stripe::lookup_key(plan)).pop().unwrap_or_default();
             let end = subscription["items"]["data"][0]["current_period_end"].clone();
-            json!({ "status": "active", "cancel_at_period_end": false, "items": { "data": [{ "price": price, "current_period_end": end }] } })
+            json!({
+                "status": "active", "cancel_at_period_end": false, "items": { "data": [{ "price": price, "current_period_end": end }] },
+                "latest_invoice": { "id": "in_change", "billing_reason": "subscription_update" },
+            })
         }
     };
     own.bank.change(subscription["id"].as_str().unwrap(), changes);

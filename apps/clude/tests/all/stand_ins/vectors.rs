@@ -47,5 +47,7 @@ pub async fn answer(State(own): State<StandIns>, Json(request): Json<Value>) -> 
         .rev()
         .map(|(index, text)| json!({ "index": index, "embedding": vector_of(text.as_str().unwrap_or_default()) }))
         .collect();
-    Json(json!({ "data": data }))
+    // A token is about four letters.
+    let tokens: usize = texts.iter().map(|text| text.as_str().unwrap_or_default().chars().count().div_ceil(4)).sum();
+    Json(json!({ "data": data, "usage": { "total_tokens": tokens } }))
 }

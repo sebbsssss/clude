@@ -145,6 +145,7 @@ fn shown(s: &Standing) -> Value {
         // From 0 to 1. What it is in money is nobody's concern but ours.
         "chat": if s.chat.1 > 0 { (s.chat.0 as f64 / s.chat.1 as f64).clamp(0.0, 1.0) } else { 1.0 },
         "resets_at": s.resets_at,
+        "partly": s.partly,
         "customer": s.customer,
         "subscription": s.subscription,
     })

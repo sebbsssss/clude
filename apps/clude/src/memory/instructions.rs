@@ -58,6 +58,9 @@ pub const FROM_AN_APP: &str = r#"The text was noted by an AI app the person uses
 /// What somebody brings over from another assistant.
 pub const FROM_A_PASTED_TEXT: &str = r#"The person has pasted a text about themselves, for example what another assistant has noted about them. Whoever the text calls "the user" or by name without saying otherwise is this person. Keep every lasting fact in it, their name included. Such lists grow over years, and a newer line can correct an older one, without saying so: then only the newer one is true. Write what is true now, and never store the outdated line as a fact of its own."#;
 
+/// Those above, which are the same for every customer.
+pub const OURS: &[&str] = &[FROM_THE_CHAT, FROM_AN_APP, FROM_A_PASTED_TEXT];
+
 pub fn instructions(about_a_person: bool, extra: Option<&str>) -> String {
     let mut text = format!("{}\n\n{RULES}", if about_a_person { PERSON } else { AGENT });
     if let Some(extra) = extra.map(str::trim).filter(|e| !e.is_empty()) {

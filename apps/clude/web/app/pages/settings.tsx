@@ -61,6 +61,7 @@ function Plan() {
   if (!now) return null;
   const mine = plans.find((it) => it.id === now.plan) ?? plans[0]!;
   const ends = now.subscription?.ends_at;
+  const failed = now.subscription?.status === 'past_due';
   return (
     <section>
       <h2>Your plan is {mine.name}</h2>
@@ -69,9 +70,12 @@ function Plan() {
           {news}
         </p>
       )}
-      {now.subscription?.status === 'past_due' && (
+      {failed && (
         <p class="refused" role="alert">
-          The last payment did not work. Check your card, so that your plan stays as it is.
+          The last payment did not work.{' '}
+          {now.partly
+            ? `Nothing is deleted, but until it is paid, this month has only as much as ${plans[0]!.name}. Check your card.`
+            : 'Check your card, so that your plan stays as it is.'}
         </p>
       )}
       {ends && (
@@ -83,7 +87,10 @@ function Plan() {
       <Meter name="Memory" used={now.memories.used} limit={now.memories.limit} />
       <Meter name="Additions outside the chat" {...now.adds} />
       <Meter name="Searches outside the chat" {...now.searches} />
-      <p class="hint">Everything but the memory starts again on {date(now.resets_at)}. You never pay more than the price of your plan.</p>
+      <p class="hint">
+        {now.partly && !failed && `${mine.name} began in the middle of this month, so this month has a part of what it offers. `}
+        Everything but the memory starts again on {date(now.resets_at)}. You never pay more than the price of your plan.
+      </p>
       {start.value!.payments && (
         <div class="offers">
           {plans.map((it) => (

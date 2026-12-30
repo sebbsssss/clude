@@ -19,7 +19,7 @@ You need to be at least 18 years old. You are responsible for what happens in yo
 
 Paid plans are billed monthly in advance, in US dollars, through Stripe. Tax is added where it applies. A plan goes on every month until you cancel, which you can do at any time in the settings. It then runs to the end of the month you have paid for. We give no money back for a month that has begun, unless the law says otherwise.
 
-When something in your plan is used up, it waits for the next month. There are never extra charges. If a price goes up, we tell you at least 30 days before, and you can cancel.
+When something in your plan is used up, it waits for the next month. There are never extra charges. If you change to a bigger plan in the middle of a month, you pay the difference for the rest of it and get the same part of what the bigger plan has more. If a payment fails, nothing is deleted, but until the new month is paid, it has only as much as the Free plan. If a price goes up, we tell you at least 30 days before, and you can cancel.
 
 ## Your content stays yours
 

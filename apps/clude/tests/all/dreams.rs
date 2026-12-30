@@ -291,7 +291,7 @@ async fn free_accounts_only_dream_when_there_is_something_left_for_the_day() {
         world.note(who, &FIVE).await;
     }
     world.set(&pro, "plan = 'pro'").await;
-    world.app.db.rows("INSERT INTO clude.free_days (day, cost) VALUES ((now() AT TIME ZONE 'utc')::date, 1000000000)", &[]).await.unwrap();
+    world.app.db.rows("UPDATE clude.free_days SET cost = 1000000000", &[]).await.unwrap();
     world.night().await;
     assert_eq!((world.dreams(&free).await.len(), world.dreams(&pro).await.len()), (0, 1));
     let waits =

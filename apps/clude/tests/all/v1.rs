@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::{
     stand_ins::Planned,
-    world::{Answer, MODEL, World},
+    world::{Answer, Customer, MODEL, World},
 };
 
 fn texts(answer: &Value) -> Vec<&str> {
@@ -20,6 +20,12 @@ fn events(answer: &Answer) -> Vec<String> {
 
 fn say(text: &str) -> Value {
     json!({ "user_id": "mia", "messages": text })
+}
+
+/// What the adds of this account have cost so far, in millionths of a dollar.
+async fn add_cost(world: &World, dev: &Customer) -> i64 {
+    let sql = "SELECT add_cost FROM clude.usage WHERE account_id = $1";
+    world.app.db.one(sql, clude::params![dev.account]).await.unwrap().get(0)
 }
 
 #[tokio::test]
@@ -253,11 +259,40 @@ async fn what_fails_on_our_side_is_our_loss() {
         world.outside.plan(Planned::failed(500));
     }
     assert_eq!(world.api(&dev, "POST", "/memories", say("I live in Berlin")).await.refused(503), "unavailable");
-    let used = "SELECT adds, read_cost FROM clude.usage WHERE account_id = $1";
+    let used = "SELECT adds, add_cost, lost_cost FROM clude.usage WHERE account_id = $1";
     let row = world.app.db.one(used, clude::params![dev.account]).await.unwrap();
-    assert_eq!((row.get::<_, i32>(0), row.get::<_, i64>(1)), (0, 0));
+    // 20 for the answer, and 1 for the vectors of what was said.
+    assert_eq!((row.get::<_, i32>(0), row.get::<_, i64>(1), row.get::<_, i64>(2)), (0, 0, 21));
     let day: i64 = world.app.db.one("SELECT sum(cost)::bigint FROM clude.free_days", &[]).await.unwrap().get(0);
-    assert_eq!(day, 20);
+    assert_eq!(day, 21);
+}
+
+#[tokio::test]
+async fn what_fails_again_and_again_counts_in_the_end() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    // One add in twenty may be lost: with four adds of 600 millionths of a dollar that are 120.
+    world.set(&dev, "adds_per_month = 4").await;
+    let mut costly = Planned::text("Sure! Here are the facts:");
+    costly.answer["usage"]["input_tokens"] = json!(400);
+    let mut left = Vec::new();
+    for _ in 0..4 {
+        world.outside.plan(costly.clone());
+        for _ in 0..3 {
+            world.outside.plan(Planned::failed(500));
+        }
+        let failed = world.api(&dev, "POST", "/memories", say("I live in Berlin")).await;
+        assert_eq!(failed.refused(503), "unavailable");
+        left.push(failed.header("clude-monthly-remaining").to_owned());
+    }
+    // Each of them has cost 51.
+    assert_eq!(left, ["4", "4", "3", "2"]);
+    // An outage costs nothing and is given back however long it takes.
+    for _ in 0..3 {
+        world.outside.plan(Planned::failed(500));
+    }
+    let nothing = world.api(&dev, "POST", "/memories", json!({ "user_id": "mia", "messages": "I live in Berlin", "passages": false }));
+    assert_eq!(nothing.await.header("clude-monthly-remaining"), "2");
 }
 
 #[tokio::test]
@@ -266,9 +301,9 @@ async fn very_long_conversations_take_more_than_one() {
     let dev = world.customer().await;
     let left = |answer: &Answer| answer.header("clude-monthly-remaining").to_owned();
     assert_eq!(left(&world.api(&dev, "POST", "/memories", say("I live in Berlin")).await), "1999");
-    // An add pays for 800 millionths of a dollar on average. This one costs 4,000, and 20 were used before.
+    // An add pays for 600 millionths of a dollar on average. This one costs 3,000, and a few were used before.
     let mut long = Planned::changes(json!([]));
-    long.answer["usage"]["input_tokens"] = json!(39_900);
+    long.answer["usage"]["input_tokens"] = json!(29_900);
     world.outside.plan(long);
     assert_eq!(left(&world.api(&dev, "POST", "/memories", say("Once upon a time")).await), "1995");
     // Short ones after it are free until that is made up for.
@@ -287,6 +322,73 @@ async fn very_long_conversations_take_more_than_one() {
 }
 
 #[tokio::test]
+async fn long_texts_without_a_model_count_for_more_too() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let cost = async || add_cost(&world, &dev).await;
+    // Four texts as long as they may be are 8,000 tokens, at 0.12 dollars for a million.
+    let long = |of: &str| {
+        let messages: Vec<_> = (0..4).map(|n| json!({ "role": "user", "content": format!("{n}{}", of.repeat(7_999)) })).collect();
+        json!({ "user_id": "mia", "messages": messages, "infer": false })
+    };
+    let first = world.api(&dev, "POST", "/memories", long("a")).await;
+    assert_eq!((first.header("clude-monthly-remaining"), cost().await), ("1999", 960));
+    let second = world.api(&dev, "POST", "/memories", long("b")).await;
+    assert_eq!((second.header("clude-monthly-remaining"), cost().await), ("1997", 1_920));
+    // A new text for one of them.
+    let id = second.ok()["results"][0]["id"].as_str().unwrap().to_owned();
+    let changed = world.api(&dev, "PATCH", &format!("/memories/{id}"), json!({ "memory": "c".repeat(8_000) })).await;
+    assert_eq!((changed.header("clude-monthly-remaining"), cost().await), ("1996", 2_160));
+}
+
+#[tokio::test]
+async fn long_questions_count_as_several_searches() {
+    let world = World::alone().await;
+    let dev = world.customer().await;
+    let ask = async |letters: usize| {
+        let answer = world.api(&dev, "POST", "/memories/search", json!({ "user_id": "mia", "query": "a".repeat(letters) })).await;
+        answer.ok();
+        answer.header("clude-monthly-remaining").to_owned()
+    };
+    assert_eq!(ask(20).await, "9999");
+    // 66 tokens cost just under 8 millionths of a dollar, which is what a search pays for.
+    assert_eq!(ask(264).await, "9998");
+    assert_eq!(ask(280).await, "9996");
+    assert_eq!(ask(2_000).await, "9988");
+    let day: i64 = world.app.db.one("SELECT sum(cost)::bigint FROM clude.free_days", &[]).await.unwrap().get(0);
+    assert_eq!(day, 9 + 60);
+    // It never becomes more than all of them.
+    world.set(&dev, "searches_per_month = 15").await;
+    assert_eq!(ask(2_000).await, "0");
+    let refused = world.api(&dev, "POST", "/memories/search", json!({ "user_id": "mia", "query": "tea" })).await;
+    assert_eq!(refused.refused(402), "monthly_limit_reached");
+}
+
+#[tokio::test]
+async fn a_conversation_counts_the_same_at_any_time_of_day() {
+    let world = World::new().await;
+    let dev = world.customer().await;
+    let cost = async || add_cost(&world, &dev).await;
+    // After a quiet moment, somebody is the first for whom our rules are put into the cache.
+    let mut first = Planned::changes(json!([]));
+    first.answer["usage"]["cache_creation_input_tokens"] = json!(2_000);
+    let mut next = Planned::changes(json!([]));
+    next.answer["usage"]["cache_read_input_tokens"] = json!(2_000);
+    let mut seen = vec![0];
+    for (planned, instructions) in [(first.clone(), None), (next, None), (first, Some("Only what has to do with food"))] {
+        world.outside.plan(planned);
+        let mut add = json!({ "user_id": "mia", "messages": "I live in Berlin", "passages": false });
+        if let Some(own) = instructions {
+            add["instructions"] = own.into();
+        }
+        world.api(&dev, "POST", "/memories", add).await.ok();
+        seen.push(cost().await - seen.iter().sum::<i64>());
+    }
+    // Their own rules are only for them, so they pay for that.
+    assert_eq!(seen, [0, 40, 40, 270]);
+}
+
+#[tokio::test]
 async fn free_accounts_share_what_a_day_may_cost() {
     let world = World::alone().await;
     let (free, pays) = (world.customer().await, world.customer().await);
@@ -300,9 +402,9 @@ async fn free_accounts_share_what_a_day_may_cost() {
     world.app(&pays, "POST", "/chats", json!({ "text": "Hello", "model": MODEL })).await;
     assert_eq!(cost().await, (0, 0), "whoever pays is not counted here");
     world.api(&free, "POST", "/memories", say("I live in Berlin")).await.ok();
-    assert_eq!(cost().await, (20, 1));
+    assert_eq!(cost().await, (22, 1), "one more each for the vectors of the fact and of what was said");
     world.app(&free, "POST", "/chats", json!({ "text": "Hello", "model": MODEL })).await;
-    let sql = "SELECT (read_cost + chat_cost)::bigint FROM clude.usage WHERE account_id = $1";
+    let sql = "SELECT (add_cost + chat_cost)::bigint FROM clude.usage WHERE account_id = $1";
     let theirs: i64 = world.app.db.one(sql, clude::params![free.account]).await.unwrap().get(0);
     assert!(theirs > 20);
     assert_eq!(cost().await, (theirs, 1), "the chat and what is learned from it");

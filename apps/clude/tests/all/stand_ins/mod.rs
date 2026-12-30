@@ -47,6 +47,7 @@ struct Memory {
 
 /// What Claude finds in the next conversation, or answers next while it dreams, instead of what it would
 /// answer by itself.
+#[derive(Clone)]
 pub struct Planned {
     pub wait: Duration,
     pub status: u16,

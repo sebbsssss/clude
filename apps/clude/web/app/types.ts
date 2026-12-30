@@ -36,6 +36,8 @@ export interface Usage {
   /** From 0 to 1. */
   chat: number;
   resets_at: string;
+  /** This month has less than the plan, because not all of it was paid for. */
+  partly: boolean;
   /** Known at the payment service. */
   customer: boolean;
   subscription: {

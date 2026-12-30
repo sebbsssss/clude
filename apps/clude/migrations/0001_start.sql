@@ -91,10 +91,16 @@ CREATE TABLE usage (
   chat_messages integer NOT NULL DEFAULT 0,
   -- Millionths of a dollar, everything the chat used: answers, and learning from them.
   chat_cost     bigint NOT NULL DEFAULT 0,
-  -- What reading conversations used outside the chat, and what that has cost, see `count_reading`.
+  -- What Claude read and wrote for the adds outside the chat, and what they have cost in all, see `count_add`.
   input_tokens  bigint NOT NULL DEFAULT 0,
   output_tokens bigint NOT NULL DEFAULT 0,
-  read_cost     bigint NOT NULL DEFAULT 0,
+  add_cost      bigint NOT NULL DEFAULT 0,
+  -- What was lost on calls that failed on our side, see `give_back`.
+  lost_cost     bigint NOT NULL DEFAULT 0,
+  -- What this month has less than the plan, because it was not paid for, see `allowance`.
+  unpaid_adds     integer NOT NULL DEFAULT 0,
+  unpaid_searches integer NOT NULL DEFAULT 0,
+  unpaid_chat     bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (account_id, period_start)
 );
 
@@ -508,6 +514,21 @@ LANGUAGE sql IMMUTABLE AS $$
   WHERE candidate > GREATEST(p_at, p_anchor)
 $$;
 
+-- What an account may use in this month: what its plan has, as far as it was paid for.
+-- Whoever changes to a bigger plan in the middle of a month pays the difference for the rest of the month, and
+-- gets the same part of what the plan has more. Otherwise a single day of it would buy a whole month.
+-- When the payment for a new month fails, there is as much as in the free plan until it is paid.
+-- Both are written down by src/billing/mod.rs.
+CREATE FUNCTION allowance(p_account uuid, p_period_start timestamptz)
+RETURNS TABLE (adds integer, searches integer, chat bigint)
+LANGUAGE sql STABLE SET search_path = clude AS $$
+  SELECT GREATEST(0, a.adds_per_month - coalesce(u.unpaid_adds, 0)),
+         GREATEST(0, a.searches_per_month - coalesce(u.unpaid_searches, 0)),
+         GREATEST(0, a.chat_budget - coalesce(u.unpaid_chat, 0))
+    FROM accounts a LEFT JOIN usage u ON u.account_id = a.id AND u.period_start = p_period_start
+   WHERE a.id = p_account
+$$;
+
 -- For 'add' and 'search', take one from the monthly allowance. Checking and counting is one step, so
 -- many calls at once can never go over it. '' only says where the account stands. `opened_at` is the
 -- moment the call began, see `wipes`.
@@ -530,14 +551,14 @@ BEGIN
   v_start := period_start(v_account.usage_anchor, now());
 
   IF p_kind = 'add' THEN
-    v_limit := v_account.adds_per_month;
+    SELECT l.adds INTO v_limit FROM allowance(p_account, v_start) l;
     IF v_limit > 0 THEN
       INSERT INTO usage AS u (account_id, period_start, adds) VALUES (p_account, v_start, 1)
       ON CONFLICT ON CONSTRAINT usage_pkey DO UPDATE SET adds = u.adds + 1 WHERE u.adds < v_limit
       RETURNING u.adds INTO v_used;
     END IF;
   ELSIF p_kind = 'search' THEN
-    v_limit := v_account.searches_per_month;
+    SELECT l.searches INTO v_limit FROM allowance(p_account, v_start) l;
     IF v_limit > 0 THEN
       INSERT INTO usage AS u (account_id, period_start, searches) VALUES (p_account, v_start, 1)
       ON CONFLICT ON CONSTRAINT usage_pkey DO UPDATE SET searches = u.searches + 1 WHERE u.searches < v_limit
@@ -606,15 +627,6 @@ BEGIN
 END
 $$;
 
--- Give one back when a call failed on our side: customers pay only for calls that worked.
-CREATE FUNCTION give_back(p_account uuid, p_period_start timestamptz, p_kind text) RETURNS void
-LANGUAGE sql SET search_path = clude AS $$
-  UPDATE usage
-     SET adds     = GREATEST(0, adds     - CASE WHEN p_kind = 'add'    THEN 1 ELSE 0 END),
-         searches = GREATEST(0, searches - CASE WHEN p_kind = 'search' THEN 1 ELSE 0 END)
-   WHERE account_id = p_account AND period_start = p_period_start
-$$;
-
 -- Something for this account has cost us so much. Always the last step, because all free accounts write to
 -- the same row, and whoever holds it holds up the others.
 CREATE FUNCTION note_cost(p_account uuid, p_cost bigint) RETURNS void
@@ -624,24 +636,59 @@ LANGUAGE sql SET search_path = clude AS $$
   ON CONFLICT (day) DO UPDATE SET cost = d.cost + excluded.cost
 $$;
 
--- What reading a conversation has used. Over the month an add pays for p_per_add, which is enough for
--- conversations of common length. Whoever only sends very long ones uses up more than one add with each,
--- so nobody can cost more than their plan is made for. Returns how many are used now.
-CREATE FUNCTION count_reading(
+-- Give one back when a call failed on our side: customers pay only for calls that worked. What it has cost
+-- all the same is our loss, but not without end. A program can send a text again and again that is too much
+-- for the model, and would cost more than it pays. So in one month we lose no more than one add in twenty may
+-- cost. false when that is reached: then the call counts like any other.
+CREATE FUNCTION give_back(p_account uuid, p_period_start timestamptz, p_kind text, p_cost bigint, p_per_add bigint) RETURNS boolean
+LANGUAGE plpgsql SET search_path = clude AS $$
+BEGIN
+  UPDATE usage u
+     SET adds      = GREATEST(0, u.adds     - CASE WHEN p_kind = 'add'    THEN 1 ELSE 0 END),
+         searches  = GREATEST(0, u.searches - CASE WHEN p_kind = 'search' THEN 1 ELSE 0 END),
+         lost_cost = u.lost_cost + p_cost
+   WHERE u.account_id = p_account AND u.period_start = p_period_start
+     AND (p_cost = 0 OR u.lost_cost + p_cost <= (SELECT l.adds * p_per_add / 20 FROM allowance(p_account, p_period_start) l));
+  IF NOT FOUND THEN RETURN false; END IF;
+  PERFORM note_cost(p_account, p_cost);
+  RETURN true;
+END
+$$;
+
+-- What an add has really cost. Over the month one pays for p_per_add, which is enough for conversations of
+-- common length. Whoever only sends long ones uses up more than one add with each, so nobody can cost more
+-- than their plan is made for. Returns how many are used now.
+CREATE FUNCTION count_add(
   p_account uuid, p_period_start timestamptz, p_input bigint, p_output bigint, p_cost bigint, p_per_add bigint
 ) RETURNS integer
 LANGUAGE plpgsql SET search_path = clude AS $$
 DECLARE
   v_adds integer;
 BEGIN
-  INSERT INTO usage AS u (account_id, period_start, input_tokens, output_tokens, read_cost)
+  INSERT INTO usage AS u (account_id, period_start, input_tokens, output_tokens, add_cost)
     VALUES (p_account, p_period_start, p_input, p_output, p_cost)
   ON CONFLICT ON CONSTRAINT usage_pkey DO UPDATE
-    SET input_tokens = u.input_tokens + p_input, output_tokens = u.output_tokens + p_output, read_cost = u.read_cost + p_cost,
-        adds = GREATEST(u.adds, LEAST((u.read_cost + p_cost) / p_per_add, (SELECT adds_per_month FROM accounts WHERE id = p_account)))
+    SET input_tokens = u.input_tokens + p_input, output_tokens = u.output_tokens + p_output, add_cost = u.add_cost + p_cost,
+        adds = GREATEST(u.adds, LEAST((u.add_cost + p_cost) / p_per_add, (SELECT l.adds FROM allowance(p_account, p_period_start) l)))
   RETURNING u.adds INTO v_adds;
   PERFORM note_cost(p_account, p_cost);
   RETURN v_adds;
+END
+$$;
+
+-- The same for a search that has cost more than the p_per_search it pays for, because the question was long. It
+-- counts as several. Most are short, and nobody has to wait for this.
+CREATE FUNCTION count_search(p_account uuid, p_period_start timestamptz, p_cost bigint, p_per_search bigint) RETURNS integer
+LANGUAGE plpgsql SET search_path = clude AS $$
+DECLARE
+  v_searches integer;
+BEGIN
+  UPDATE usage u
+     SET searches = GREATEST(u.searches, LEAST(u.searches + (p_cost - 1) / p_per_search,
+                                               (SELECT l.searches FROM allowance(p_account, p_period_start) l)))
+   WHERE u.account_id = p_account AND u.period_start = p_period_start RETURNING u.searches INTO v_searches;
+  PERFORM note_cost(p_account, p_cost);
+  RETURN coalesce(v_searches, 0);
 END
 $$;
 
@@ -1642,6 +1689,7 @@ DECLARE
   c          chats%ROWTYPE;
   q          messages%ROWTYPE;
   v_start    timestamptz;
+  v_budget   bigint;
   v_used     bigint;
   v_asking   bigint;
   v_reserved bigint;
@@ -1740,9 +1788,10 @@ BEGIN
                                                      THEN 0.3 ELSE 1.25 END));
   v_reserved := v_asking + ceil(p_output * 800);
   v_start := period_start(a.usage_anchor, now());
+  SELECT l.chat INTO v_budget FROM allowance(p_account, v_start) l;
   SELECT coalesce((SELECT chat_cost FROM usage WHERE account_id = p_account AND period_start = v_start), 0) INTO v_used;
-  IF v_used + v_reserved > a.chat_budget * p_share THEN
-    RETURN jsonb_build_object('problem', 'budget', 'used', v_used, 'budget', a.chat_budget,
+  IF v_used + v_reserved > v_budget * p_share THEN
+    RETURN jsonb_build_object('problem', 'budget', 'used', v_used, 'budget', v_budget,
                               'resets_at', period_end(a.usage_anchor, now()));
   END IF;
   IF a.plan = 'free' AND NOT p_free THEN RETURN '{"problem": "free"}'; END IF;
@@ -1807,7 +1856,7 @@ BEGIN
     'mended', v_mended,
     'said_at', v_said, 'day', v_day,
     -- At most three answers are written at the same time, see above. Together they cannot use more than there is.
-    'asking', v_asking, 'left', GREATEST(0, floor(a.chat_budget * p_share)::bigint - v_used - v_reserved) / 3,
+    'asking', v_asking, 'left', GREATEST(0, floor(v_budget * p_share)::bigint - v_used - v_reserved) / 3,
     'period', v_start);
 END
 $$;

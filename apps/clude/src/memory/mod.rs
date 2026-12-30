@@ -242,7 +242,7 @@ pub struct Report {
     pub passages: usize,
     /// It held a password or the like, or the wish to have something forgotten.
     pub private: bool,
-    /// What the model used.
+    /// What the models used.
     pub spent: Spent,
 }
 
@@ -380,7 +380,7 @@ impl Engine {
         let conversation = [Message::user("I live in Lisbon.")];
         let question = Question { conversation: &conversation, known: &[], day, about_a_person: true, instructions: None };
         reader.find_facts(&question, &mut Spent::default()).await?;
-        self.stored_vectors(&["Lives in Lisbon"]).await.map(drop)
+        self.stored_vectors(&["Lives in Lisbon"], &mut Spent::default()).await.map(drop)
     }
 
     /// Store what is new, replace what is outdated, forget what was asked, and keep what was said if that is
@@ -436,8 +436,10 @@ impl Engine {
         let How::Read { passages: keep, .. } = lesson.how else { return Ok(()) };
         // The vectors are made while the model is reading. So nobody waits for them.
         let mut said = if keep { passages(&lesson.conversation, &[]) } else { Passages::default() };
+        let mut besides = Spent::default();
         let (private, vectors) =
-            tokio::join!(self.read(account, lesson, reader, turn, deadline, report), self.passage_vectors(&said.texts));
+            tokio::join!(self.read(account, lesson, reader, turn, deadline, report), self.passage_vectors(&said.texts, &mut besides));
+        report.spent.add(besides);
         let private = private?;
         if !keep || private.wish {
             return Ok(());
@@ -445,7 +447,7 @@ impl Engine {
         let mut vectors = vectors?;
         if !private.lines.is_empty() {
             said = passages(&lesson.conversation, &private.lines);
-            vectors = self.passage_vectors(&said.texts).await?;
+            vectors = self.passage_vectors(&said.texts, &mut report.spent).await?;
         }
         if !said.texts.is_empty() {
             let taught = report.applied.iter().filter(|a| a.event != Event::Delete).map(|a| a.id).collect();
@@ -468,7 +470,7 @@ impl Engine {
         let How::Read { day, instructions, .. } = &lesson.how else { return Ok(private) };
         let mut forgotten: Vec<String> = Vec::new();
         for round in 1.. {
-            let (known, more) = self.what_is_known(account, lesson).await?;
+            let (known, more) = self.what_is_known(account, lesson, &mut report.spent).await?;
             let question = Question {
                 conversation: &lesson.conversation,
                 known: &known,
@@ -493,7 +495,7 @@ impl Engine {
             let mut topics = check::topics(&proposal.changes);
             topics.retain(|topic| !forgotten.contains(topic));
             if !topics.is_empty() {
-                self.forget_topics(account, lesson, &topics).await?;
+                self.forget_topics(account, lesson, &topics, &mut report.spent).await?;
                 forgotten.append(&mut topics);
             }
             let forgets = changes.iter().any(|c| matches!(c, Change::Forget { .. }));
@@ -513,9 +515,9 @@ impl Engine {
     }
 
     /// Deletes what was said about this. The memories about it are deleted one by one, see `write`.
-    async fn forget_topics(&self, account: Uuid, lesson: &Lesson, topics: &[String]) -> Result<(), MemoryError> {
+    async fn forget_topics(&self, account: Uuid, lesson: &Lesson, topics: &[String], spent: &mut Spent) -> Result<(), MemoryError> {
         let vectors = match &self.vectors {
-            Some(vectors) => vectors.of_questions(&topics.iter().map(String::as_str).collect::<Vec<_>>()).await?,
+            Some(vectors) => vectors.of_questions(&topics.iter().map(String::as_str).collect::<Vec<_>>(), spent).await?,
             None => Vec::new(),
         };
         self.store.forget_topics(account, lesson, topics, vectors).await
@@ -540,7 +542,7 @@ impl Engine {
                 Change::Forget { .. } => None,
             })
             .collect();
-        let vectors = self.stored_vectors(&texts).await?;
+        let vectors = self.stored_vectors(&texts, &mut report.spent).await?;
         let mut places = 0..;
         let mut place = || if vectors.is_empty() { None } else { places.next() };
         let written = changes
@@ -575,16 +577,16 @@ impl Engine {
     }
 
     /// Everything known about the person when that is little, otherwise what is closest to the conversation.
-    async fn what_is_known(&self, account: Uuid, lesson: &Lesson) -> Result<(Vec<Known>, bool), MemoryError> {
+    async fn what_is_known(&self, account: Uuid, lesson: &Lesson, spent: &mut Spent) -> Result<(Vec<Known>, bool), MemoryError> {
         let newest = limited(self.store.known(account, &lesson.names, KNOWN_MAX, Vec::new()).await?);
         let Some(vectors) = self.vectors.as_ref().filter(|_| newest.1) else { return Ok(newest) };
         let pieces = lookup_pieces(&lesson.conversation);
-        let near = vectors.of_passages(&pieces.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+        let near = vectors.of_passages(&pieces.iter().map(String::as_str).collect::<Vec<_>>(), spent).await?;
         Ok(limited(self.store.known(account, &lesson.names, KNOWN_MAX, near).await?))
     }
 
     /// Gives some of the memories that were brought over their vectors, the newest first. false when all
-    /// have one.
+    /// have one. What that costs is not counted: nobody has asked for it.
     pub async fn fill_in_vectors(&self, account: Uuid) -> Result<bool, MemoryError> {
         let Some(vectors) = &self.vectors else { return Ok(false) };
         let memories = self.store.without_vector(account, 100).await?;
@@ -598,29 +600,30 @@ impl Engine {
         if ids.is_empty() {
             return Ok(false);
         }
-        let numbers = vectors.of_stored(&texts).await?;
+        let numbers = vectors.of_stored(&texts, &mut Spent::default()).await?;
         self.store.set_vectors(ids, numbers).await?;
         Ok(true)
     }
 
-    async fn stored_vectors(&self, texts: &[&str]) -> Result<Vec<f32>, MemoryError> {
+    async fn stored_vectors(&self, texts: &[&str], spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
         match &self.vectors {
-            Some(vectors) => vectors.of_stored(texts).await,
+            Some(vectors) => vectors.of_stored(texts, spent).await,
             None => Ok(Vec::new()),
         }
     }
 
-    async fn passage_vectors(&self, texts: &[String]) -> Result<Vec<f32>, MemoryError> {
+    async fn passage_vectors(&self, texts: &[String], spent: &mut Spent) -> Result<Vec<f32>, MemoryError> {
         match &self.vectors {
-            Some(vectors) => vectors.of_passages(&texts.iter().map(String::as_str).collect::<Vec<_>>()).await,
+            Some(vectors) => vectors.of_passages(&texts.iter().map(String::as_str).collect::<Vec<_>>(), spent).await,
             None => Ok(Vec::new()),
         }
     }
 
-    /// What best answers a question: memories, and so many passages.
-    pub async fn search(&self, account: Uuid, search: Search<'_>, passages: i32) -> Result<Found, MemoryError> {
+    /// What best answers a question: memories, and so many passages. `spent` is told what it used, here and
+    /// below.
+    pub async fn search(&self, account: Uuid, search: Search<'_>, passages: i32, spent: &mut Spent) -> Result<Found, MemoryError> {
         let vector = match &self.vectors {
-            Some(vectors) => Some(vectors.of_question(search.query).await?),
+            Some(vectors) => Some(vectors.of_question(search.query, spent).await?),
             None => None,
         };
         let memories = self.store.search(account, &search, vector.clone());
@@ -643,9 +646,10 @@ impl Engine {
         said: Vec<Message>,
         taught: Vec<Uuid>,
         at: Timestamp,
+        spent: &mut Spent,
     ) -> Result<usize, MemoryError> {
         let passages = passages(&said, &[]);
-        let vectors = self.passage_vectors(&passages.texts).await?;
+        let vectors = self.passage_vectors(&passages.texts, spent).await?;
         let lesson = Lesson {
             names: Names::me(),
             conversation: said,
@@ -661,7 +665,7 @@ impl Engine {
     /// What to keep in mind while answering the account holder: what is closest to the question, then the
     /// basics about them. Without a question only those. And what was said in earlier chats that fits, except
     /// in these answers.
-    pub async fn recall(&self, account: Uuid, question: &str, except: Vec<Uuid>) -> Result<Recalled, MemoryError> {
+    pub async fn recall(&self, account: Uuid, question: &str, except: Vec<Uuid>, spent: &mut Spent) -> Result<Recalled, MemoryError> {
         let me = Names::me();
         let find = async |query: &str, vector: Option<Vec<f32>>, limit: i32| {
             let filter = Filter { about_me: true, ..Filter::default() };
@@ -672,7 +676,7 @@ impl Engine {
                 return Ok((Vec::new(), Vec::new()));
             }
             let vector = match &self.vectors {
-                Some(vectors) => Some(vectors.of_question(question).await?),
+                Some(vectors) => Some(vectors.of_question(question, spent).await?),
                 None => None,
             };
             let said = Search { names: &me, query: question, filter: Filter::default(), limit: 0, min_score: SAID_MIN_SCORE };
@@ -681,7 +685,11 @@ impl Engine {
         };
         let basics = async {
             let vector = match &self.vectors {
-                Some(vectors) => Some(self.about.get_or_try_init(|| vectors.of_question(ABOUT)).await?.clone()),
+                // Once for everybody, so nobody pays for it.
+                Some(vectors) => {
+                    let about = async || vectors.of_question(ABOUT, &mut Spent::default()).await;
+                    Some(self.about.get_or_try_init(about).await?.clone())
+                }
                 None => None,
             };
             find(ABOUT, vector, BASICS).await
@@ -740,7 +748,7 @@ impl Engine {
     /// or is gone: then nothing is touched.
     pub async fn take_back(&self, account: Uuid, done: &Applied) -> Result<bool, MemoryError> {
         let old = done.previous_memory.as_deref().filter(|_| done.event != Event::Add);
-        let vectors = self.stored_vectors(&old.into_iter().collect::<Vec<_>>()).await?;
+        let vectors = self.stored_vectors(&old.into_iter().collect::<Vec<_>>(), &mut Spent::default()).await?;
         let vector = if vectors.is_empty() { None } else { Some(0) };
         let change = match (done.event, &done.was) {
             (Event::Delete, Some(was)) => {
@@ -788,6 +796,7 @@ impl Engine {
         id: Uuid,
         text: Option<&str>,
         metadata: Option<&Value>,
+        spent: &mut Spent,
     ) -> Result<Option<Memory>, MemoryError> {
         let mut vector = None;
         if let Some(text) = text {
@@ -795,7 +804,7 @@ impl Engine {
             if self.get(account, whose, id).await?.is_none() {
                 return Ok(None);
             }
-            vector = Some(self.stored_vectors(&[text]).await?).filter(|v| !v.is_empty());
+            vector = Some(self.stored_vectors(&[text], spent).await?).filter(|v| !v.is_empty());
         }
         if !self.store.update(account, whose, id, text, vector, metadata).await? {
             return Ok(None);

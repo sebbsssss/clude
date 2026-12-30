@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use clude::upkeep;
+use clude::{models::Spent, upkeep};
 use reqwest::Response;
 use serde_json::{Value, json};
 use tokio::time::sleep;
@@ -528,11 +528,14 @@ async fn what_could_not_be_kept_at_once_is_kept_later() {
     world.outside.plan(Planned::failed(400));
     let answer = world.ask(&gus, "/chats", json!({ "text": "I live in Turin." })).await;
     assert_eq!((answer.lesson(), world.number(&gus, PASSAGES).await), ("later", 0));
+    let cost = async || world.number(&gus, "SELECT chat_cost FROM clude.usage WHERE account_id = $1").await;
+    let before = (cost().await, vectors(&world));
     for _ in 0..2 {
         world.app.db.rows("UPDATE clude.jobs SET run_at = now()", &[]).await.unwrap();
         upkeep::round(&world.app).await.unwrap();
     }
     assert_eq!((world.known(&gus).await, world.number(&gus, PASSAGES).await), (vec!["Lives in Turin".to_owned()], 1));
+    assert_eq!(cost().await - before.0, 20 + vectors(&world) - before.1, "it is paid from the chat all the same");
     let taught = "SELECT count(*) FROM clude.passages p JOIN clude.memories m ON p.taught = ARRAY[m.id] WHERE p.account_id = $1";
     let left = "SELECT count(*) FROM clude.jobs WHERE kind <> 'dream' AND $1::uuid IS NOT NULL";
     assert_eq!((world.number(&gus, taught).await, world.number(&gus, left).await), (1, 0));
@@ -727,6 +730,39 @@ async fn the_budget_holds_and_only_real_costs_count() {
     assert_eq!(refused.refused(402), "chat_used_up");
     // Nothing was put down for the refused ones.
     assert_eq!(world.messages(&kim, &answer.chat()).await.len(), 4);
+}
+
+/// What all texts have cost together that were turned into vectors so far.
+fn vectors(world: &World) -> i64 {
+    let tokens = |text: &Value| text.as_str().unwrap().chars().count().div_ceil(4) as i64;
+    let cost = |asked: &Value| {
+        let tokens = asked["input"].as_array().unwrap().iter().map(tokens).sum();
+        Spent::for_vectors(asked["model"].as_str().unwrap(), tokens).cost
+    };
+    world.outside.seen("vectors").iter().map(cost).sum()
+}
+
+#[tokio::test]
+async fn everything_an_answer_needs_is_paid_from_the_chat() {
+    let world = World::new().await;
+    let kim = world.customer().await;
+    world.remember(&kim, "Is allergic to peanuts").await;
+    // With the first question of all, the server also prepares something for itself.
+    world.ask(&kim, "/chats", json!({ "text": "Hi" })).await;
+    let counted = async || world.number(&kim, "SELECT chat_cost FROM clude.usage WHERE account_id = $1").await;
+    let before = (counted().await, vectors(&world), world.outside.seen("chat").len());
+
+    for _ in 0..2 {
+        world.outside.say([Step::Say("Yes.".into()), Step::Stop("end_turn")]);
+    }
+    let chat = world.ask(&kim, "/chats", json!({ "text": "I live in Oslo. Can I get peanuts there?" })).await.chat();
+    world.ask(&kim, &chat, json!({ "text": "And almonds?" })).await;
+    let answer = |asked: &Value| Spent::of(MODEL, asked["messages"].to_string().len() as i64 / 4, 0, 0, 2).cost;
+    let answers: i64 = world.outside.seen("chat").iter().skip(before.2).map(answer).sum();
+    let vectors = vectors(&world) - before.1;
+    assert!(vectors >= 5, "both questions, the fact, and what was said each time");
+    // Finding the title, and twice what there was to learn, are 20 each.
+    assert_eq!(counted().await - before.0, answers + 3 * 20 + vectors);
 }
 
 #[tokio::test]

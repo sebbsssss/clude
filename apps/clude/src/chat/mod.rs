@@ -304,11 +304,7 @@ impl Chat {
             Err(MemoryError::Declined | MemoryError::TooLong(_) | MemoryError::Unstorable) => Outcome::Failed,
             Err(_) => otherwise,
         };
-        if spent != Spent::default()
-            && let Err(error) = self.store.charge(account, period, answer, spent).await
-        {
-            tracing::error!(%error, "what a lesson used could not be counted");
-        }
+        self.charge(account, period, answer, spent).await;
         match self.store.note_lesson(account, answer, &new, outcome, private).await {
             Ok(all) => (all, outcome),
             // Then it is repeated, which does no harm.
@@ -316,6 +312,15 @@ impl Chat {
                 tracing::error!(%error, "what was learned could not be noted down");
                 (new, Outcome::Later)
             }
+        }
+    }
+
+    /// What was used for an answer besides the answer itself.
+    async fn charge(&self, account: Uuid, period: Timestamp, answer: Uuid, spent: Spent) {
+        if spent != Spent::default()
+            && let Err(error) = self.store.charge(account, period, answer, spent).await
+        {
+            tracing::error!(%error, "what a lesson used could not be counted");
         }
     }
 
@@ -333,13 +338,16 @@ impl Chat {
     /// the answer and the lesson have ended: false when that has to be waited for.
     pub async fn keep(&self, answer: Uuid) -> Result<bool, MemoryError> {
         // Otherwise it is not to be kept, or it is gone.
-        let Some(Exchange { ended, account, question, text, taught, at }) = self.store.exchange(answer).await? else { return Ok(true) };
+        let Some(exchange) = self.store.exchange(answer).await? else { return Ok(true) };
+        let Exchange { ended, account, period, question, text, taught, at } = exchange;
         if !ended {
             return Ok(false);
         }
         let said = vec![Message::user(&question), Message::assistant(&text)];
-        self.engine.keep_answer(account, answer, said, taught, at).await?;
-        Ok(true)
+        let mut spent = Spent::default();
+        let kept = self.engine.keep_answer(account, answer, said, taught, at, &mut spent).await;
+        self.charge(account, period, answer, spent).await;
+        kept.map(|_| true)
     }
 
     /// The same right after an answer. When it does not work now, there is a job for it.

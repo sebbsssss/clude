@@ -104,6 +104,8 @@ pub struct Exchange {
     /// Neither the answer nor learning from the question is still under way.
     pub ended: bool,
     pub account: Uuid,
+    /// When this month of the account began.
+    pub period: Timestamp,
     pub question: String,
     pub text: String,
     /// The memories it has changed.
@@ -297,11 +299,13 @@ impl Store {
         let row = self
             .db
             .row(
-                "SELECT a.state <> 'writing' AND a.lesson <> 'later', c.account_id, q.content, a.content,
+                "SELECT a.state <> 'writing' AND a.lesson <> 'later', c.account_id, clude.period_start(o.usage_anchor, now()),
+                        q.content, a.content,
                         ARRAY(SELECT (e->>'id')::uuid FROM jsonb_array_elements(a.learned) e
                                WHERE e->>'event' <> 'DELETE' AND e->'undone' IS NULL), a.created_at
                    FROM clude.messages a
                    JOIN clude.chats c ON c.id = a.chat_id
+                   JOIN clude.accounts o ON o.id = c.account_id
                    JOIN clude.messages q ON q.chat_id = a.chat_id AND q.position = a.position - 1 AND q.role = 'user'
                   WHERE a.id = $1 AND c.uses_memory AND q.content <> ''
                     AND NOT a.private AND a.lesson <> 'failed' AND a.state NOT IN ('declined', 'failed')",
@@ -311,10 +315,11 @@ impl Store {
         Ok(row.map(|row| Exchange {
             ended: row.get(0),
             account: row.get(1),
-            question: row.get(2),
-            text: row.get(3),
-            taught: row.get(4),
-            at: row.get(5),
+            period: row.get(2),
+            question: row.get(3),
+            text: row.get(4),
+            taught: row.get(5),
+            at: row.get(6),
         }))
     }
 

@@ -23,6 +23,7 @@ use crate::{
         fields::{Body, Fields, body_of, cursor},
     },
     memory::{Before, Filter, How, Lesson, ME, Memory, Message, Names, Search, Whose, check::clean_date, instructions::FROM_A_PASTED_TEXT},
+    models::Spent,
 };
 
 /// A note that was deleted comes back with its last twenty versions, which can have 8,000 characters each.
@@ -94,7 +95,8 @@ async fn search(State(app): State<Shared>, session: Session, Body(body): Body) -
     fields.done()?;
     let mut caller = app.accounts.open(session.account, Kind::Search).await?;
     let search = Search { names: &names, query: &query, filter: Filter::default(), limit: 30, min_score: 0.0 };
-    let found = calls::counted(&app, &mut caller, Kind::Search, async { Ok(app.engine.search(session.account, search, 0).await?) }).await?;
+    let work = async |spent: &mut Spent| Ok(app.engine.search(session.account, search, 0, spent).await?);
+    let found = calls::counted(&app, &mut caller, Kind::Search, work).await?;
     Ok(Json(json!({ "results": found.memories.into_iter().map(|(memory, _)| Shown::from(memory)).collect::<Vec<_>>() })))
 }
 
@@ -155,8 +157,8 @@ async fn change(
     fields.done()?;
     let id = id_in(&id)?;
     let mut caller = app.accounts.open(session.account, Kind::Add).await?;
-    let changed = calls::counted(&app, &mut caller, Kind::Add, async {
-        app.engine.update(session.account, whose, id, Some(&text), None).await?.ok_or_else(gone)
+    let changed = calls::counted(&app, &mut caller, Kind::Add, async |spent| {
+        app.engine.update(session.account, whose, id, Some(&text), None, spent).await?.ok_or_else(gone)
     });
     Ok(Json(changed.await?.into()))
 }

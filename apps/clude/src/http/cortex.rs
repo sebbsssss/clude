@@ -31,6 +31,7 @@ use crate::{
     accounts::{Caller, Kind},
     error::{ApiError, Result},
     memory::{Filter, How, Lesson, ME, Memory, Message, Names, Search, Whose, text},
+    models::Spent,
     params,
 };
 
@@ -73,7 +74,7 @@ async fn open(app: &Shared, KeyHash(hash): KeyHash, kind: Kind) -> Result<Caller
 async fn look_through(app: &Shared, key: KeyHash, sql: &str) -> Result<(Uuid, Vec<Row>)> {
     let mut caller = open(app, key, Kind::Search).await?;
     let account = caller.account;
-    let work = async { Ok(app.db.look_through(account, sql, params![account, ME]).await?) };
+    let work = async |_: &mut Spent| Ok(app.db.look_through(account, sql, params![account, ME]).await?);
     Ok((account, calls::counted(app, &mut caller, Kind::Search, work).await?))
 }
 
@@ -188,12 +189,12 @@ async fn find(app: &Shared, key: KeyHash, wanted: Wanted, limit: usize) -> Resul
     let kind = if query.is_some() || filter.looks_inside() { Kind::Search } else { Kind::Nothing };
     let mut caller = open(app, key, kind).await?;
     let (account, me, limit) = (caller.account, Names::me(), limit as i32);
-    let work = async {
+    let work = async |spent: &mut Spent| {
         let Some(query) = &query else {
             let newest = app.engine.list(account, &me, &filter, limit, None).await?;
             return Ok(newest.into_iter().map(|memory| (memory, None)).collect());
         };
-        let found = app.engine.search(account, Search { names: &me, query, filter, limit, min_score: 0.0 }, 0).await?;
+        let found = app.engine.search(account, Search { names: &me, query, filter, limit, min_score: 0.0 }, 0, spent).await?;
         Ok(found.memories.into_iter().map(|(memory, score)| (memory, Some(score))).collect())
     };
     calls::counted(app, &mut caller, kind, work).await
