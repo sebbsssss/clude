@@ -43,7 +43,7 @@ pub struct Config {
     /// the background.
     pub on_vercel: bool,
     /// In bytes, for attachments in the chat. Vercel lets no more than 4.5 MB through, unless the project
-    /// asks for 20 MiB with `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`.
+    /// asks for 20 MiB with `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`, which only the larger machine can do.
     pub largest_file: usize,
     /// `CLUDE_WEB_DIR`: read the pages from this folder instead of those built in. For development.
     pub web_dir: Option<String>,

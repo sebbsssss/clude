@@ -67,10 +67,13 @@ cargo run --example stand-ins
 It is one program without files of its own, so it runs wherever a program can run. `vercel.json` and
 `Dockerfile` are for the two usual ways.
 
-On Vercel, the root directory of the project is this folder. Three things have to be set in the project,
+On Vercel, the root directory of the project is this folder. Two things have to be set in the project,
 because `vercel.json` cannot: the longest time a function may run (800 seconds, for long answers in the
-chat), "Performance" as its memory, and `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` among its variables.
-Without the last two, files for the chat may not be larger than 4 MB. With them it is 20 MB.
+chat), and "Standard" as its memory. More than that is not needed, and the plans are made for what this
+one costs, see the test in `src/plans.rs`.
+
+Files for the chat can have 4 MB there. With "Performance" and `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` among
+the variables it is 20 MB, but waiting for the models then costs twice as much.
 
 What is missing switches a part off, and the program says so when it starts. `src/config.rs` explains
 every setting. These are the ones a real server needs:

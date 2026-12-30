@@ -80,7 +80,8 @@ mod tests {
             let each = |count: i32, cost: f64| f64::from(count) * cost / 1e6;
             // For the payment, with a card from abroad and in another currency.
             let payment = price * 0.066 + 0.39;
-            // Wherever something is added, that is what the servers cost while they wait for the models.
+            // Wherever something is added, that is what the servers cost while they wait for the models: one with
+            // 2 GB at Vercel in Sydney. With 4 GB it is twice as much.
             let chat = plan.chat_usd * 1.1;
             // One add in twenty may be lost on our side, see `give_back` in the database.
             let adds = each(plan.adds, PER_ADD as f64 * 1.05 + 50.0);
