@@ -182,13 +182,13 @@ function document(text) {
 
 function planTable() {
   const count = (n) => n.toLocaleString('en-US');
-  // What the month's chat is enough for, roughly: about 2.2 cents for an answer of the big model with
+  // What the month's chat is enough for, roughly: about 2.5 cents for an answer of the big model with
   // its history, and a tenth of a cent for one of the fast model. The big one may use four fifths of it,
   // see src/models.rs.
   const about = (n) => count(Number(n.toPrecision(n < 1000 ? 1 : 2)));
   return plans
     .map((plan) => {
-      const [opus, haiku] = [about((plan.chat_usd * 0.8) / 0.022), about(plan.chat_usd / 0.001)];
+      const [opus, haiku] = [about((plan.chat_usd * 0.8) / 0.025), about(plan.chat_usd / 0.001)];
       const chat = plan.first_model.includes('haiku')
         ? `about ${haiku} answers a month from Haiku, or about ${opus} from Opus`
         : `about ${opus} answers a month from Opus, or about ${haiku} from Haiku`;
