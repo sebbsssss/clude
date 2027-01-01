@@ -39,6 +39,9 @@ async fn attach(State(app): State<Shared>, session: Session, RawQuery(query): Ra
         return Err(guard::too_fast());
     }
     let largest = app.config.largest_file;
+    if largest == 0 {
+        return Err(ApiError::not_set_up("Attaching files is not set up on this server"));
+    }
     let too_large = format!("This file is too large. {} MB are the most", largest / 1_000_000);
     let bytes = bytes_of(request, largest, too_large).await?;
     let (chat, name) = (super::chats::chat(&app)?, name.unwrap_or_else(|| "File".into()));

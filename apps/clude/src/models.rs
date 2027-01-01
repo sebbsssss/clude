@@ -4,6 +4,7 @@ use anthropic::types::{
     beta::messages::{BetaEffortLevel, BetaMessage},
     messages::Usage,
 };
+use serde_json::{Value, json};
 
 /// Dollars per million tokens, which is the same as millionths of a dollar per token.
 struct Price {
@@ -69,6 +70,39 @@ pub const HELPER: &str = "claude-haiku-5-5";
 
 pub fn chat(id: &str) -> Option<&'static Model> {
     CHAT.iter().find(|m| m.id == id)
+}
+
+/// Who takes our questions to Claude.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Direct,
+    /// Vercel's AI Gateway. It has names of its own for the models, and keeps no files for us.
+    Gateway,
+}
+
+impl Way {
+    /// What a model is called there: "claude-opus-5-6", or "anthropic/claude-opus-5.6".
+    pub fn name(self, model: &str) -> String {
+        let number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+        match (self, model.rsplit_once('-')) {
+            (Self::Direct, _) => model.to_owned(),
+            (Self::Gateway, Some((start, minor))) if number(minor) && start.ends_with(|c: char| c.is_ascii_digit()) => {
+                format!("anthropic/{start}.{minor}")
+            }
+            (Self::Gateway, _) => format!("anthropic/{model}"),
+        }
+    }
+
+    /// What every question has to say on top. Several companies offer the same models there, but only
+    /// Anthropic may read what people write: that is what the privacy page says.
+    pub fn options(self) -> Option<Value> {
+        (self == Self::Gateway).then(|| json!({ "gateway": { "only": ["anthropic"] } }))
+    }
+}
+
+/// Our own name for a model, however it was called by whoever answered.
+pub fn ours(model: &str) -> String {
+    model.rsplit('/').next().unwrap_or(model).replace('.', "-")
 }
 
 impl Model {
@@ -148,7 +182,7 @@ impl Spent {
 
     pub fn of(model: &str, fresh: i64, cache_write: i64, cache_read: i64, output: i64) -> Self {
         let input_tokens = fresh + cache_write + cache_read;
-        let price = price(model, input_tokens);
+        let price = price(&ours(model), input_tokens);
         let cost = price.input * (fresh as f64 + cache_write as f64 * CACHE_WRITE)
             + price.cache_read * cache_read as f64
             + price.output * output as f64;
@@ -157,7 +191,7 @@ impl Spent {
 
     /// Texts that were turned into vectors, see `memory::vectors`. Unknown models count as the dearest.
     pub fn for_vectors(model: &str, tokens: i64) -> Self {
-        let price = match model {
+        let price = match ours(model).as_str() {
             "voyage-4-lite" => 0.02,
             "voyage-4" => 0.06,
             "voyage-4-large" => 0.12,
@@ -187,5 +221,18 @@ mod tests {
         assert_eq!(Spent::of("something-new", 1_000, 0, 0, 0).cost, 5_000);
         assert_eq!(Spent::for_vectors("voyage-4-large", 1_000), Spent { cost: 120, ..Spent::default() });
         assert_eq!(Spent::for_vectors("voyage-4-lite", 10).cost, 1, "never nothing");
+    }
+
+    #[test]
+    fn every_model_has_a_name_at_the_gateway_and_costs_the_same_there() {
+        let names = ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "anthropic/claude-haiku-5.5"];
+        for (model, name) in CHAT.iter().zip(names) {
+            assert_eq!((Way::Gateway.name(model.id).as_str(), Way::Direct.name(model.id).as_str()), (name, model.id));
+            assert_eq!(ours(name), model.id);
+            assert_eq!(Spent::of(name, 1_000, 100, 10, 1_000), Spent::of(model.id, 1_000, 100, 10, 1_000));
+        }
+        assert_eq!(Way::Gateway.name("claude-opus-6"), "anthropic/claude-opus-6");
+        assert_eq!(ours("claude-opus-5-6"), "claude-opus-5-6");
+        assert_eq!(Spent::for_vectors("voyage/voyage-4-lite", 1_000).cost, 20);
     }
 }

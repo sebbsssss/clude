@@ -94,18 +94,20 @@ impl Vectors {
             Kind::Passage => &self.settings.passage_model,
             Kind::Question => &self.settings.query_model,
         };
-        let mut body = json!({ "model": model, "input": texts, "encoding_format": "base64" });
-        match self.settings.provider {
+        let role = match kind {
+            Kind::Stored | Kind::Passage => "document",
+            Kind::Question => "query",
+        };
+        let body = match self.settings.provider {
             Provider::Voyage => {
-                body["output_dimension"] = SIZE.into();
-                body["input_type"] = match kind {
-                    Kind::Stored | Kind::Passage => "document",
-                    Kind::Question => "query",
-                }
-                .into();
+                json!({ "model": model, "input": texts, "encoding_format": "base64", "output_dimension": SIZE, "input_type": role })
             }
-            Provider::OpenAi => body["dimensions"] = SIZE.into(),
-        }
+            Provider::OpenAi => json!({ "model": model, "input": texts, "encoding_format": "base64", "dimensions": SIZE }),
+            // It does not promise the shorter form of the numbers.
+            Provider::Gateway => {
+                json!({ "model": model, "input": texts, "dimensions": SIZE, "providerOptions": { "voyage": { "inputType": role } } })
+            }
+        };
 
         let answer = tokio::time::timeout(LONGEST_WAIT, async {
             match self.send(&body).await {

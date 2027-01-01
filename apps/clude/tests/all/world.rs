@@ -8,6 +8,7 @@ use clude::{
     config::{Config, Embedding, Privy, Provider, Stripe, Tax},
     db::Db,
     http::{self, App, Shared},
+    models::Way,
     params,
 };
 use reqwest::{Method, header::HeaderMap, redirect::Policy};
@@ -129,6 +130,7 @@ impl World {
             migrate: false,
             anthropic_key: Some("test".into()),
             anthropic_url: Some(format!("{}/claude", outside.url)),
+            way: Way::Direct,
             free_usd_per_day: 1_000.0,
             embedding: Some(Embedding {
                 provider: Provider::Voyage,

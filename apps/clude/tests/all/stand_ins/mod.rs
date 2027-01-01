@@ -2,6 +2,7 @@
 //! They are simple on purpose, see each of them.
 
 mod claude;
+pub mod gateway;
 pub mod privy;
 pub mod stripe;
 mod vectors;
@@ -25,7 +26,7 @@ pub use self::claude::Step;
 
 #[derive(Clone)]
 pub struct StandIns {
-    /// Where they listen. Each service has its own folder: `/claude`, `/vectors`, `/privy`, `/stripe`.
+    /// Where they listen. Each service has its own folder: `/claude`, `/vectors`, `/gateway`, `/privy`, `/stripe`.
     pub url: String,
     pub privy: Arc<privy::Desk>,
     pub bank: stripe::Bank,
@@ -95,6 +96,8 @@ impl StandIns {
             .route("/claude/v1/files", post(claude::keep_file))
             .route("/claude/v1/files/{id}", delete(claude::drop_file))
             .route("/vectors", post(vectors::answer))
+            .route("/gateway/v1/messages", post(gateway::claude))
+            .route("/gateway/v1/embeddings", post(gateway::vectors))
             .route("/privy/api/v1/apps/{app}/jwks.json", get(privy::keys))
             .nest("/privy/api/v1", privy::routes())
             .route("/privy/v1/users/{id}", get(privy::user).delete(privy::delete_user))

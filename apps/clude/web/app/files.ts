@@ -22,6 +22,9 @@ export interface Attached {
 
 let counter = 0;
 
+/** Some servers cannot take any, see `largest_file` in src/config.rs. */
+export const attachable = (): boolean => start.value!.largest_file > 0;
+
 /** Something that was chosen, dropped or pasted. `change` is told whatever happens to it. */
 export function attach(file: File, change: (it: Attached) => void): Attached {
   const kind = file.type.startsWith('image/') ? 'image' : file.type === 'application/pdf' ? 'pdf' : 'text';

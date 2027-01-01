@@ -2,6 +2,8 @@
 
 use std::{env, fmt::Display, str::FromStr};
 
+use crate::models::Way;
+
 pub struct Config {
     /// `PORT`
     pub port: u16,
@@ -20,6 +22,9 @@ pub struct Config {
     pub anthropic_key: Option<String>,
     /// `ANTHROPIC_BASE_URL`: only for tests.
     pub anthropic_url: Option<String>,
+    /// `AI_GATEWAY_API_KEY`: one key of Vercel's AI Gateway in place of the two for Claude and for comparing
+    /// meanings. They cost the same there. Where one of the two is set as well, it is used.
+    pub way: Way,
     /// `FREE_USD_PER_DAY`: so much all free accounts together may cost on one day (UTC). Then they wait until
     /// the next. Whoever pays goes on.
     pub free_usd_per_day: f64,
@@ -44,6 +49,7 @@ pub struct Config {
     pub on_vercel: bool,
     /// In bytes, for attachments in the chat. Vercel lets no more than 4.5 MB through, unless the project
     /// asks for 20 MiB with `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1`, which only the larger machine can do.
+    /// 0 when nothing can be attached: Anthropic keeps the files, and that needs a key from there.
     pub largest_file: usize,
     /// `CLUDE_WEB_DIR`: read the pages from this folder instead of those built in. For development.
     pub web_dir: Option<String>,
@@ -70,6 +76,8 @@ pub struct Embedding {
 pub enum Provider {
     Voyage,
     OpenAi,
+    /// Voyage by way of Vercel's AI Gateway.
+    Gateway,
 }
 
 #[derive(Clone)]
@@ -120,7 +128,7 @@ pub struct ConfigError(String);
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         let port = parsed("PORT", 3000)?;
-        Ok(Self {
+        let mut config = Self {
             port,
             site: site(port)?,
             database_url: text("DATABASE_URL")
@@ -132,6 +140,7 @@ impl Config {
             migrate: flag("DATABASE_MIGRATE")?,
             anthropic_key: text("ANTHROPIC_API_KEY"),
             anthropic_url: text("ANTHROPIC_BASE_URL"),
+            way: Way::Direct,
             free_usd_per_day: parsed("FREE_USD_PER_DAY", 20.0)?,
             embedding: embedding()?,
             privy: text("PRIVY_APP_ID").map(|app_id| Privy {
@@ -158,7 +167,32 @@ impl Config {
                 _ => 20_000_000,
             },
             web_dir: text("CLUDE_WEB_DIR"),
-        })
+        };
+        if let Some(key) = text("AI_GATEWAY_API_KEY") {
+            // `AI_GATEWAY_URL`: only for tests.
+            config.use_gateway(&key, &address("AI_GATEWAY_URL").unwrap_or_else(|| "https://ai-gateway.vercel.sh".into()));
+        }
+        Ok(config)
+    }
+
+    /// For what has no key of its own.
+    pub fn use_gateway(&mut self, key: &str, url: &str) {
+        if self.anthropic_key.is_none() {
+            self.anthropic_key = Some(key.into());
+            self.anthropic_url = Some(url.into());
+            self.way = Way::Gateway;
+            self.largest_file = 0;
+        }
+        if self.embedding.is_none() {
+            self.embedding = Some(Embedding {
+                provider: Provider::Gateway,
+                key: key.into(),
+                model: "voyage/voyage-4-large".into(),
+                query_model: "voyage/voyage-4-large".into(),
+                passage_model: "voyage/voyage-4-lite".into(),
+                url: format!("{url}/v1/embeddings"),
+            });
+        }
     }
 }
 

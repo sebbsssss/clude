@@ -80,7 +80,7 @@ impl App {
         let http =
             reqwest::Client::builder().user_agent("clude").connect_timeout(Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
         let claude = claude(&config)?;
-        let reader = claude.clone().map(|client| Reader { client, model: models::HELPER.into() });
+        let reader = claude.clone().map(|client| Reader { client, way: config.way, model: models::HELPER.into() });
         let vectors = config.embedding.clone().map(|settings| Vectors::new(http.clone(), settings));
         let engine = Arc::new(Engine::new(db.clone(), reader, vectors));
         let site = Arc::new(site::Site::new(&config)?);
@@ -92,7 +92,7 @@ impl App {
             site,
             billing,
             jobs: Store { db: db.clone() },
-            chat: claude.map(|claude| Arc::new(Chat { store: Store { db: db.clone() }, claude, engine: engine.clone() })),
+            chat: claude.map(|claude| Arc::new(Chat { store: Store { db: db.clone() }, claude, way: config.way, engine: engine.clone() })),
             engine,
             privy: config.privy.clone().map(|settings| Privy::new(http, settings)),
             accounts: Accounts { db: db.clone() },

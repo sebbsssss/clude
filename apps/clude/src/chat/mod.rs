@@ -27,7 +27,7 @@ use crate::{
     db::DbError,
     error::{ApiError, Result},
     memory::{Applied, Engine, Event as Change, How, Lesson, MemoryError, Message, Names, Report, Role, instructions::FROM_THE_CHAT, text},
-    models::{self, Model, Spent},
+    models::{self, Model, Spent, Way},
 };
 
 /// So often is put down what is written so far, and looked whether the person wants to read on.
@@ -229,6 +229,7 @@ pub type Listener = UnboundedSender<Event>;
 pub struct Chat {
     pub store: Store,
     pub claude: anthropic::Client,
+    pub way: Way,
     pub engine: Arc<Engine>,
 }
 
@@ -428,9 +429,12 @@ impl Chat {
             return;
         }
         let question = MessageParam::user(&*text::ends(&turn.text, 2_000));
-        let params = MessageCreateParams::new(models::HELPER, [question], 1_000)
+        let mut params = MessageCreateParams::new(self.way.name(models::HELPER), [question], 1_000)
             .system(rules::TITLE)
             .output_config(OutputConfig::new().effort(EffortLevel::Low));
+        if let Some(options) = self.way.options() {
+            params = params.extra_field("providerOptions", options);
+        }
         let answer = match tokio::time::timeout(TITLE, self.claude.messages().create(&params)).await {
             Ok(Ok(answer)) => answer,
             // The first line is good enough.

@@ -1,5 +1,7 @@
 //! The chat: answers with memory, learning, taking back, stopping, files and the budget.
 
+mod gateway;
+
 use std::time::Duration;
 
 use clude::{models::Spent, upkeep};

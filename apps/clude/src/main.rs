@@ -12,6 +12,7 @@ use clude::{
     config::{self, Config},
     db::Db,
     http::{self, App},
+    models::Way,
     upkeep,
 };
 use tokio::{net::TcpListener, signal};
@@ -89,6 +90,7 @@ async fn migrate(db: &Db) -> Result<(), String> {
 fn say_what_is_missing(config: &Config) {
     let parts = [
         (config.anthropic_key.is_none(), "ANTHROPIC_API_KEY", "no chat, and nothing is learned from conversations"),
+        (config.way == Way::Gateway, "ANTHROPIC_API_KEY", "nothing can be attached in the chat"),
         (config.embedding.is_none(), "EMBEDDING_API_KEY", "memories are found by their words only, not by meaning"),
         (config.privy.is_none(), "PRIVY_APP_ID", "nobody can sign in"),
         (config.stripe.is_none(), "STRIPE_SECRET_KEY", "nobody can pay"),

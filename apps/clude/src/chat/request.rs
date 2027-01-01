@@ -18,7 +18,7 @@ use crate::{
         Recalled, Role,
         text::{day_of, json_line, note_line},
     },
-    models::Model,
+    models::{Model, Way},
 };
 
 /// The longest an answer may get, in tokens and with what the model thinks before.
@@ -26,7 +26,7 @@ const LONGEST: i64 = 16_000;
 
 /// `now` is the time where the person is. Without `with_files` the attachments are only mentioned: the
 /// provider may have lost one.
-pub fn request(turn: &Turn, model: &Model, now: &ZonedDateTime, memory: &Recalled, with_files: bool) -> MessageCreateParams {
+pub fn request(turn: &Turn, model: &Model, way: Way, now: &ZonedDateTime, memory: &Recalled, with_files: bool) -> MessageCreateParams {
     let mut messages = history(turn, with_files);
 
     let mut newest = attached(&turn.files, with_files);
@@ -49,10 +49,15 @@ pub fn request(turn: &Turn, model: &Model, now: &ZonedDateTime, memory: &Recalle
 
     // Never more than the person has left. 800 are set aside already.
     let affordable = (turn.left as f64 / model.prices().1) as i64 + 800;
-    let params = MessageCreateParams::new(model.id, messages, affordable.clamp(1_000, LONGEST))
+    let params = MessageCreateParams::new(way.name(model.id), messages, affordable.clamp(1_000, LONGEST))
         .system(system)
         .output_config(BetaOutputConfig::new().effort(model.effort.clone()));
-    if model.stand_in { params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default) } else { params }
+    match way.options() {
+        // Nothing is known of stand-ins there.
+        Some(options) => params.extra_field("providerOptions", options),
+        None if model.stand_in => params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default),
+        None => params,
+    }
 }
 
 const EARLIER: &str = "(This conversation is longer. Its beginning is no longer shown to you.)";
@@ -218,7 +223,7 @@ mod tests {
 
     fn ask(turn: &Turn, memory: &Recalled, with_files: bool) -> Value {
         let now = "2026-12-25T14:05[Asia/Singapore]".parse().unwrap();
-        serde_json::to_value(request(turn, &models::CHAT[0], &now, memory, with_files)).unwrap()
+        serde_json::to_value(request(turn, &models::CHAT[0], Way::Direct, &now, memory, with_files)).unwrap()
     }
 
     #[test]

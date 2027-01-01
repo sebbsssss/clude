@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { call, type Problem, said } from '../api';
 import { type Conversation, conversation, fresh } from '../chats';
 import { Noticed } from '../dreams';
-import { asFile, attach, type Attached, MOST } from '../files';
+import { asFile, attach, attachable, type Attached, MOST } from '../files';
 import { Icon, Waiting } from '../icons';
 import { Markdown } from '../markdown';
 import { Card, counted, forgetWithRegret, NoteForm } from '../notes';
@@ -55,6 +55,7 @@ function Talk({ chat }: { chat: Conversation }) {
     requestAnimationFrame(() => (it.scrollTop = it.scrollHeight - before));
   };
   const add = (files: Iterable<File>) => {
+    if (!attachable()) return tell('Attachments are not available yet');
     for (const file of files) {
       if (chat.files.value.length >= MOST) {
         tell(`${MOST} attachments are the most for one message`);
@@ -85,7 +86,7 @@ function Talk({ chat }: { chat: Conversation }) {
       onDragOver={(event) => {
         if (!event.dataTransfer?.types.includes('Files')) return;
         event.preventDefault();
-        dropping.value = true;
+        dropping.value = attachable();
       }}
       onDragLeave={(event) => event.currentTarget.contains(event.relatedTarget as Node) || (dropping.value = false)}
       onDrop={(event) => {
@@ -442,7 +443,8 @@ function Composer({ chat, add, send }: { chat: Conversation; add: (files: Iterab
       add(data.files);
     } else if (words.length + text.length > 32_000) {
       event.preventDefault();
-      add([asFile(words)]);
+      if (attachable()) add([asFile(words)]);
+      else tell('This text is too long for one message. Send it in parts');
     }
   };
 
@@ -482,7 +484,7 @@ function Composer({ chat, add, send }: { chat: Conversation; add: (files: Iterab
         }}
       />
       <div class="row">
-        <Tool icon="clip" label="Attach a picture, a PDF or a text" onClick={() => chooser.current?.click()} />
+        {attachable() && <Tool icon="clip" label="Attach a picture, a PDF or a text" onClick={() => chooser.current?.click()} />}
         <input
           ref={chooser}
           type="file"

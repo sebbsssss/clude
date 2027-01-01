@@ -16,7 +16,7 @@ use tokio::time::{Instant, sleep, timeout};
 use super::{Chat, Event, Listener, OFTEN, State, Turn, kind_of, marks::Marks, request::request};
 use crate::{
     memory::{Memory, Recalled, Role, text},
-    models::{Model, Spent},
+    models::{Model, Spent, ours},
 };
 
 /// No answer takes longer.
@@ -164,7 +164,7 @@ impl Chat {
         let (mut with_files, mut tries) = (has_files, 0);
         loop {
             tries += 1;
-            let params = request(turn, model, now, &memory, with_files);
+            let params = request(turn, model, self.way, now, &memory, with_files);
             let problem = match self.listen_to_claude(&params, model, draft, listener).await {
                 Ok((answer, used)) => {
                     let mut written = judge(&answer, model, draft);
@@ -244,7 +244,7 @@ fn judge(answer: &BetaMessage, model: &Model, draft: &Mutex<Draft>) -> Written {
         }
     };
     let spent = Some(Spent::by_all(model.id, answer));
-    Written { state, model: answer.model.as_ref().to_owned(), recalled: Vec::new(), without_memory: false, problem, spent }
+    Written { state, model: ours(answer.model.as_ref()), recalled: Vec::new(), without_memory: false, problem, spent }
 }
 
 /// What an answer has cost that broke off, or is not done yet. Thinking is not shown, so the time counts too.

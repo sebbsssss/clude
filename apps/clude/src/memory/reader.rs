@@ -16,7 +16,7 @@ use super::{
     Known, MemoryError, Message,
     instructions::{OURS, instructions, material},
 };
-use crate::models::Spent;
+use crate::models::{Spent, Way};
 
 /// Room for the model's thinking plus a long list of facts. Not a cost: only used tokens are billed.
 const MAX_TOKENS: i64 = 6_000;
@@ -60,6 +60,7 @@ pub struct Question<'a> {
 
 pub struct Reader {
     pub client: anthropic::Client,
+    pub way: Way,
     pub model: String,
 }
 
@@ -84,9 +85,12 @@ impl Reader {
         spent: &mut Spent,
     ) -> Result<T, MemoryError> {
         let rules = TextBlockParam::new(rules).cache_control(CacheControl::ephemeral());
-        let params = MessageCreateParams::new(self.model.as_str(), [MessageParam::user(material)], MAX_TOKENS)
+        let mut params = MessageCreateParams::new(self.way.name(&self.model), [MessageParam::user(material)], MAX_TOKENS)
             .system([rules])
             .output_config(OutputConfig::new().effort(EffortLevel::Low).format(JsonOutputFormat::new(form)));
+        if let Some(options) = self.way.options() {
+            params = params.extra_field("providerOptions", options);
+        }
 
         // A second try only for an answer that came back in the wrong form.
         for _ in 0..2 {
