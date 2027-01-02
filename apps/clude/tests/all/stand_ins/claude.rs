@@ -139,9 +139,12 @@ async fn chat(own: StandIns, request: Value) -> Response {
         begun["usage"]["input_tokens"] = json!(read);
         begun["usage"]["output_tokens"] = json!(1);
         send(json!({ "type": "message_start", "message": begun }));
-        send(
-            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "", "signature": "" } }),
-        );
+        let mut thinking = json!({ "type": "thinking", "thinking": "", "signature": "" });
+        if request["model"].as_str().is_some_and(|model| model.starts_with("anthropic/")) {
+            // Vercel's gateway leaves it out here, although Claude always sends it.
+            thinking.as_object_mut().unwrap().remove("signature");
+        }
+        send(json!({ "type": "content_block_start", "index": 0, "content_block": thinking }));
         send(json!({ "type": "ping" }));
         send(json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "x" } }));
         send(json!({ "type": "content_block_stop", "index": 0 }));

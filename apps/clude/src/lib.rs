@@ -9,6 +9,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod free;
+pub mod gateway;
 pub mod http;
 pub mod memory;
 pub mod models;

@@ -41,8 +41,9 @@ use crate::{
     db::Db,
     error::{ApiError, Result},
     free::FreeDay,
+    gateway,
     memory::{Engine, reader::Reader, vectors::Vectors},
-    models,
+    models::{self, Way},
     privy::Privy,
     slots::Slots,
 };
@@ -121,6 +122,9 @@ fn claude(config: &Config) -> Result<Option<anthropic::Client>, String> {
     };
     if let Some(url) = &config.anthropic_url {
         builder = builder.base_url(url);
+    }
+    if config.way == Way::Gateway {
+        builder = builder.middleware(anthropic::middleware::from_fn(gateway::complete));
     }
     builder.build().map(Some).map_err(|e| format!("ANTHROPIC_API_KEY: {e}"))
 }
