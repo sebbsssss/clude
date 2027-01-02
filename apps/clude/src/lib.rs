@@ -1,5 +1,6 @@
 //! Clude: one memory for all your AI apps. See README.md.
 
+pub mod access;
 pub mod accounts;
 pub mod apps;
 pub mod billing;

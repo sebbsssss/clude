@@ -2,7 +2,10 @@
 
 use std::{env, fmt::Display, str::FromStr};
 
-use crate::models::Way;
+use crate::{
+    access::{Access, Pass},
+    models::Way,
+};
 
 pub struct Config {
     /// `PORT`
@@ -19,12 +22,15 @@ pub struct Config {
     /// `DATABASE_MIGRATE=true`: bring the tables up to date at the start.
     pub migrate: bool,
     /// `ANTHROPIC_API_KEY`: without it there is no chat, and nothing is learned from conversations.
-    pub anthropic_key: Option<String>,
+    pub anthropic_key: Option<Access>,
     /// `ANTHROPIC_BASE_URL`: only for tests.
     pub anthropic_url: Option<String>,
     /// `AI_GATEWAY_API_KEY`: one key of Vercel's AI Gateway in place of the two for Claude and for comparing
     /// meanings. They cost the same there. Where one of the two is set as well, it is used.
+    /// `AI_GATEWAY=true`, on Vercel: the same without a key.
     pub way: Way,
+    /// What we show the AI Gateway instead of a key. Every request brings it.
+    pub pass: Option<Pass>,
     /// `FREE_USD_PER_DAY`: so much all free accounts together may cost on one day (UTC). Then they wait until
     /// the next. Whoever pays goes on.
     pub free_usd_per_day: f64,
@@ -60,7 +66,7 @@ pub struct Embedding {
     /// `EMBEDDING_PROVIDER`: "voyage" (default) or "openai", which many others imitate.
     pub provider: Provider,
     /// `EMBEDDING_API_KEY`
-    pub key: String,
+    pub key: Access,
     /// `EMBEDDING_MODEL`
     pub model: String,
     /// `EMBEDDING_QUERY_MODEL`: a faster one for questions, if it shares its numbers with the other.
@@ -138,9 +144,10 @@ impl Config {
             database_ca: text("DATABASE_CA").map(|pem| pem.replace("\\n", "\n")),
             database_connections: parsed("DATABASE_CONNECTIONS", 10)?,
             migrate: flag("DATABASE_MIGRATE")?,
-            anthropic_key: text("ANTHROPIC_API_KEY"),
+            anthropic_key: text("ANTHROPIC_API_KEY").map(Access::from),
             anthropic_url: text("ANTHROPIC_BASE_URL"),
             way: Way::Direct,
+            pass: None,
             free_usd_per_day: parsed("FREE_USD_PER_DAY", 20.0)?,
             embedding: embedding()?,
             privy: text("PRIVY_APP_ID").map(|app_id| Privy {
@@ -168,17 +175,26 @@ impl Config {
             },
             web_dir: text("CLUDE_WEB_DIR"),
         };
+        // `AI_GATEWAY_URL`: only for tests.
+        let gateway = address("AI_GATEWAY_URL").unwrap_or_else(|| "https://ai-gateway.vercel.sh".into());
         if let Some(key) = text("AI_GATEWAY_API_KEY") {
-            // `AI_GATEWAY_URL`: only for tests.
-            config.use_gateway(&key, &address("AI_GATEWAY_URL").unwrap_or_else(|| "https://ai-gateway.vercel.sh".into()));
+            config.use_gateway(key, &gateway);
+        } else if flag("AI_GATEWAY")? {
+            let project = text("VERCEL_PROJECT_ID")
+                .ok_or_else(|| ConfigError("AI_GATEWAY=true only works on Vercel. Elsewhere, set AI_GATEWAY_API_KEY".into()))?;
+            config.use_gateway(Pass::of(&project), &gateway);
         }
         Ok(config)
     }
 
     /// For what has no key of its own.
-    pub fn use_gateway(&mut self, key: &str, url: &str) {
+    pub fn use_gateway(&mut self, access: impl Into<Access>, url: &str) {
+        let access = access.into();
+        if let Access::Pass(pass) = &access {
+            self.pass = Some(pass.clone());
+        }
         if self.anthropic_key.is_none() {
-            self.anthropic_key = Some(key.into());
+            self.anthropic_key = Some(access.clone());
             self.anthropic_url = Some(url.into());
             self.way = Way::Gateway;
             self.largest_file = 0;
@@ -186,7 +202,7 @@ impl Config {
         if self.embedding.is_none() {
             self.embedding = Some(Embedding {
                 provider: Provider::Gateway,
-                key: key.into(),
+                key: access,
                 model: "voyage/voyage-4-large".into(),
                 query_model: "voyage/voyage-4-large".into(),
                 passage_model: "voyage/voyage-4-lite".into(),
@@ -238,7 +254,7 @@ fn embedding() -> Result<Option<Embedding>, ConfigError> {
     let model = text("EMBEDDING_MODEL").unwrap_or_else(|| model.into());
     Ok(Some(Embedding {
         provider,
-        key,
+        key: key.into(),
         query_model: text("EMBEDDING_QUERY_MODEL").unwrap_or_else(|| model.clone()),
         // All of this family speak the same language, so the smallest is good enough for the long texts.
         passage_model: text("EMBEDDING_PASSAGE_MODEL")

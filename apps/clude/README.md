@@ -85,6 +85,7 @@ every setting. These are the ones a real server needs:
 | `ANTHROPIC_API_KEY` | The chat, and learning from conversations |
 | `EMBEDDING_API_KEY` | Finding memories by meaning, through Voyage AI unless `EMBEDDING_PROVIDER` says otherwise. Memories and questions go to `EMBEDDING_MODEL`, passages to a cheaper one, `EMBEDDING_PASSAGE_MODEL` |
 | `AI_GATEWAY_API_KEY` | Instead of the two above: one key of Vercel's AI Gateway for both. The models cost the same there, paid from credit bought at Vercel. Nothing can be attached in the chat then, because Anthropic keeps the files. Built from Vercel's documentation and tried with a stand-in only |
+| `AI_GATEWAY` | Only on Vercel: `true` does the same without a key. The program shows the pass that Vercel puts into every request, its OIDC token. That has to be on in the security settings of the project, as it is in new ones |
 | `PRIVY_APP_ID`, `PRIVY_CLIENT_ID` | Signing in. The address of the site has to be allowed at Privy |
 | `PRIVY_APP_SECRET` | Deleting a login together with its account, and giving old accounts to whoever has their wallet |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Paying |

@@ -131,6 +131,7 @@ impl World {
             anthropic_key: Some("test".into()),
             anthropic_url: Some(format!("{}/claude", outside.url)),
             way: Way::Direct,
+            pass: None,
             free_usd_per_day: 1_000.0,
             embedding: Some(Embedding {
                 provider: Provider::Voyage,

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use super::{StandIns, claude::answer, vectors};
 
 pub const KEY: &str = "one-key-for-both";
+/// What Vercel gives the programs of the project "prj_ours", which is written in its middle part.
+pub const PASS: &str = "e30.eyJwcm9qZWN0X2lkIjoicHJqX291cnMifQ.c2lnbmVk";
 const MODELS: &[&str] = &["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "anthropic/claude-haiku-5.5"];
 
 fn refused(status: u16, text: &str) -> Response {
@@ -21,7 +23,7 @@ fn refused(status: u16, text: &str) -> Response {
 
 fn allowed(headers: &HeaderMap) -> bool {
     let is = |name: &str, value: &str| headers.get(name).is_some_and(|it| it == value);
-    is("x-api-key", KEY) || is("authorization", &format!("Bearer {KEY}"))
+    is("x-api-key", KEY) || [KEY, PASS].iter().any(|it| is("authorization", &format!("Bearer {it}")))
 }
 
 pub async fn claude(State(own): State<StandIns>, headers: HeaderMap, Json(request): Json<Value>) -> Response {

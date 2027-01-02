@@ -1,17 +1,18 @@
 //! One key of Vercel's AI Gateway instead of two: everything works as it does without, except attachments.
 
+use clude::access::{self, Access, Pass};
 use serde_json::{Value, json};
 
 use crate::{
-    stand_ins::gateway::KEY,
+    stand_ins::gateway::{KEY, PASS},
     world::{MODEL, World},
 };
 
-async fn world() -> World {
+async fn world(access: impl Into<Access>) -> World {
     World::with(|config| {
         let url = config.anthropic_url.take().expect("the stand-in").replace("/claude", "/gateway");
         (config.anthropic_key, config.embedding) = (None, None);
-        config.use_gateway(KEY, &url);
+        config.use_gateway(access, &url);
     })
     .await
 }
@@ -33,7 +34,7 @@ async fn costs(world: &World) -> (i64, i64) {
 
 #[tokio::test]
 async fn one_key_is_enough_for_the_chat_and_the_memory() {
-    let world = world().await;
+    let world = world(KEY).await;
     let ana = world.customer().await;
     let added = world.api(&ana, "POST", "/memories", json!({ "user_id": "mia", "messages": "I live in Berlin and I have a dog." }));
     assert_eq!(added.await.ok()["results"].as_array().unwrap().len(), 2);
@@ -63,13 +64,35 @@ async fn one_key_is_enough_for_the_chat_and_the_memory() {
 
 #[tokio::test]
 async fn it_costs_the_same_and_takes_no_attachments() {
-    let (world, direct) = tokio::join!(world(), World::alone());
+    let (world, direct) = tokio::join!(world(KEY), World::alone());
     assert_eq!(costs(&world).await, costs(&direct).await);
 
     let ana = world.customer().await;
     let start = world.app(&ana, "GET", "/start", None).await.ok();
     assert_eq!((&start["chat"], &start["largest_file"]), (&json!(true), &json!(0)));
     assert_eq!(world.upload(&ana, "a.txt", "one").await.refused(503), "unavailable");
+}
+
+#[tokio::test]
+async fn on_vercel_it_works_without_a_key() {
+    let world = world(Pass::of("prj_ours")).await;
+    let ana = world.customer().await;
+    let add = async || world.api(&ana, "POST", "/memories", json!({ "user_id": "mia", "messages": "I have a dog." })).await;
+    let comes = async |pass: &str| {
+        world.call("GET", "/health", &[(access::HEADER, pass)], None).await.ok();
+    };
+
+    assert_eq!(add().await.refused(503), "unavailable", "no pass has come yet");
+    // With that of somebody else, they could see what we ask.
+    comes("e30.eyJwcm9qZWN0X2lkIjoicHJqX290aGVyIn0.c2lnbmVk").await;
+    assert_eq!(add().await.refused(503), "unavailable");
+    assert!(world.outside.seen("claude").is_empty());
+
+    comes(PASS).await;
+    assert_eq!(add().await.ok()["results"][0]["memory"], "Has a dog");
+    let found = world.api(&ana, "POST", "/memories/search", json!({ "user_id": "mia", "query": "Is there a pet?" })).await.ok();
+    assert_eq!(found["results"][0]["memory"], "Has a dog");
+    assert_eq!(world.ask(&ana, "/chats", json!({ "text": "What should I cook?" })).await.state(), "done");
 }
 
 #[tokio::test]

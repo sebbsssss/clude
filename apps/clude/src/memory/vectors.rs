@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::MemoryError;
 use crate::{
+    access::NO_PASS,
     config::{Embedding, Provider},
     models::Spent,
 };
@@ -134,7 +135,11 @@ impl Vectors {
     }
 
     async fn send(&self, body: &serde_json::Value) -> Result<Answer, Failure> {
-        let response = self.http.post(&self.settings.url).bearer_auth(&self.settings.key).json(body).send().await.map_err(|error| {
+        let Some(key) = self.settings.key.bearer() else {
+            tracing::warn!(reason = NO_PASS, "the vector service cannot be asked");
+            return Err(Failure::Final);
+        };
+        let response = self.http.post(&self.settings.url).bearer_auth(key).json(body).send().await.map_err(|error| {
             tracing::warn!(error = %error.without_url(), "could not reach the vector service");
             Failure::Passing
         })?;

@@ -32,6 +32,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::{
+    access::{self, Access},
     accounts::Accounts,
     apps::Apps,
     billing::Billing,
@@ -109,7 +110,15 @@ impl App {
 /// The connection to Claude. It tries again by itself when the first try fails.
 fn claude(config: &Config) -> Result<Option<anthropic::Client>, String> {
     let Some(key) = &config.anthropic_key else { return Ok(None) };
-    let mut builder = anthropic::Client::builder().api_key(key).max_retries(2).connect_timeout(Duration::from_secs(8));
+    let mut builder = anthropic::Client::builder().max_retries(2).connect_timeout(Duration::from_secs(8));
+    builder = match key {
+        Access::Key(key) => builder.api_key(key),
+        // Asked before every question, because a newer one may have come.
+        Access::Pass(pass) => {
+            let pass = pass.clone();
+            builder.api_key_provider(move || async move { pass.newest().ok_or(access::NO_PASS) })
+        }
+    };
     if let Some(url) = &config.anthropic_url {
         builder = builder.base_url(url);
     }
@@ -133,6 +142,7 @@ pub fn router(app: Shared) -> Router {
         .fallback(get(site::page).fallback(site::nothing))
         .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(SizeAbove::new(600))))
         .layer(CatchPanicLayer::custom(panicked))
+        .layer(from_fn_with_state(app.clone(), renew_pass))
         .layer(from_fn(traced))
         .layer(from_fn_with_state(app.clone(), security_headers))
         .with_state(app)
@@ -174,6 +184,15 @@ async fn traced(request: Request, next: Next) -> Response {
         response.headers_mut().insert("clude-request-id", id);
     }
     response
+}
+
+/// The pass we show to the AI services comes with the requests, always a fresh one.
+async fn renew_pass(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    let came = request.headers().get(access::HEADER).and_then(|it| it.to_str().ok());
+    if let (Some(pass), Some(came)) = (&app.config.pass, came) {
+        pass.renew(came);
+    }
+    next.run(request).await
 }
 
 async fn no_store(request: Request, next: Next) -> Response {
